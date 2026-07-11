@@ -1,11 +1,35 @@
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  labels:
-    app.kubernetes.io/name: osrm-operator
-    app.kubernetes.io/managed-by: kustomize
   name: manager-role
 rules:
-- apiGroups: [""]
-  resources: ["pods"]
-  verbs: ["get", "list", "watch"]
+- apiGroups:
+  - osrm.juliorenner
+  resources:
+  - osrmdatasets
+  - osrmdeployments
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - osrm.juliorenner
+  resources:
+  - osrmdatasets/finalizers
+  - osrmdeployments/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - osrm.juliorenner
+  resources:
+  - osrmdatasets/status
+  - osrmdeployments/status
+  verbs:
+  - get
+  - patch
+  - update

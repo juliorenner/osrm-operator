@@ -8,4 +8,23 @@ layout:
 - go.kubebuilder.io/v4
 projectName: osrm-operator
 repo: github.com/juliorenner/osrm-operator
+resources:
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: juliorenner
+  group: osrm
+  kind: OSRMDataset
+  path: github.com/juliorenner/osrm-operator/api/v1alpha1
+  version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: juliorenner
+  group: osrm
+  kind: OSRMDeployment
+  path: github.com/juliorenner/osrm-operator/api/v1alpha1
+  version: v1alpha1
 version: "3"

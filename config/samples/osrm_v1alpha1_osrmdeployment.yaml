@@ -1,0 +1,9 @@
+apiVersion: osrm.juliorenner/v1alpha1
+kind: OSRMDeployment
+metadata:
+  labels:
+    app.kubernetes.io/name: osrm-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: osrmdeployment-sample
+spec:
+  # TODO(user): Add fields here
