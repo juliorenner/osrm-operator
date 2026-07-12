@@ -39,10 +39,17 @@ spec:
           spec:
             description: spec defines the desired state of OSRMDataset
             properties:
-              foo:
-                description: foo is an example field of OSRMDataset. Edit osrmdataset_types.go
-                  to remove/update
+              profile:
+                enum:
+                - car
+                - bike
+                - foot
                 type: string
+              region:
+                pattern: ^[a-z-]+(/[a-z-]+)*$
+                type: string
+            required:
+            - region
             type: object
           status:
             description: status defines the observed state of OSRMDataset

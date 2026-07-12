@@ -31,9 +31,20 @@ type OSRMDatasetSpec struct {
 	// The following markers will use OpenAPI v3 schema to validate the value
 	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
 
-	// foo is an example field of OSRMDataset. Edit osrmdataset_types.go to remove/update
+	// Region defines the data region to be made available by the OSRMDataset.
+	// +kubebuilder:validation:Pattern=^[a-z-]+(/[a-z-]+)*$
+	// +required
+	Region string `json:"region"`
+
+	// Profile defines the routing profile to use for the OSRMDataset. Defaults to "car".
+	// +kubebuilder:validation:Enum=car;bicycle;foot
+	// +kubebuilder:default=car
+	// +required
+	Profile string `json:"profile,omitempty"`
+
+	// Storage defines the storage configuration for the OSRMDataset.
 	// +optional
-	Foo *string `json:"foo,omitempty"`
+	Storage *StorageSpec `json:"storage,omitempty"`
 }
 
 // OSRMDatasetStatus defines the observed state of OSRMDataset.

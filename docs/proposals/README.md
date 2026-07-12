@@ -1,0 +1,13 @@
+# Proposals
+
+Design proposals for the OSRM Operator, in the spirit of Kubernetes Enhancement Proposals (KEPs):
+each is a self-contained document capturing a design and its rationale, meant to be reviewed and
+discussed before implementation.
+
+| # | Title | Status |
+| --- | --- | --- |
+| [0001](./0001-osrm-operator.md) | OSRM Operator | Provisional |
+
+Future enhancements (MLD support, selectable load modes, non-GCP block storage, ingress examples,
+richer post-deploy validation) will be added here as their own numbered proposals rather than
+expanding proposal 0001.
