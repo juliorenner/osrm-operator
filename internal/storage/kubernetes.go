@@ -8,7 +8,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
@@ -24,7 +23,7 @@ func newKubernetesHandler(c client.Client, s *runtime.Scheme) *K8SHandler {
 
 func (k *K8SHandler) GetPVC(ctx context.Context, key client.ObjectKey) (*corev1.PersistentVolumeClaim, bool, error) {
 	pvc := &corev1.PersistentVolumeClaim{}
-	err := k.client.Get(ctx, types.NamespacedName{Name: key.Name, Namespace: key.Namespace}, pvc)
+	err := k.client.Get(ctx, key, pvc)
 
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -38,7 +37,7 @@ func (k *K8SHandler) GetPVC(ctx context.Context, key client.ObjectKey) (*corev1.
 
 func (k *K8SHandler) GetPV(ctx context.Context, key client.ObjectKey) (*corev1.PersistentVolume, bool, error) {
 	pv := &corev1.PersistentVolume{}
-	err := k.client.Get(ctx, client.ObjectKey{Name: key.Name}, pv)
+	err := k.client.Get(ctx, key, pv)
 
 	if err != nil {
 		if apierrors.IsNotFound(err) {

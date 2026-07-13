@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -50,7 +51,7 @@ func (s *StorageHandler) SyncBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRM
 	}
 
 	if _, err := s.k8sHandler.CreateBuildPVC(ctx, ds); err != nil {
-		return fmt.Errorf("Error creationg PVC for downloading and compiling OSRM Map Data: %s", err)
+		return fmt.Errorf("error creationg PVC for downloading and compiling OSRM Map Data: %s", err)
 	}
 
 	return nil
@@ -76,10 +77,8 @@ func validateBuildPVC(pvc *corev1.PersistentVolumeClaim, ds *osrmv1alpha1.OSRMDa
 	}
 
 	// 3. AccessModes must contain ReadWriteOnce
-	for _, mode := range pvc.Spec.AccessModes {
-		if mode == corev1.ReadWriteOnce {
-			return nil
-		}
+	if slices.Contains(pvc.Spec.AccessModes, corev1.ReadWriteOnce) {
+		return nil
 	}
 	return fmt.Errorf("missing ReadWriteOnce access mode; got %v", pvc.Spec.AccessModes)
 }

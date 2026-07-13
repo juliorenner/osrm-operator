@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -54,7 +55,17 @@ var _ = Describe("OSRMDataset Controller", func() {
 						Name:      resourceName,
 						Namespace: resourceNamespace,
 					},
-					// TODO(user): Specify other spec details if needed.
+					Spec: osrmv1alpha1.OSRMDatasetSpec{
+						Region:  "europe/germany",
+						Profile: "car",
+						// Algorithm:      "ch",
+						// BackendVersion: "v5.27.0",
+						// SourceDate: "260713",
+						Storage: osrmv1alpha1.StorageSpec{
+							StorageClassName: "standard",
+							Size:             resource.MustParse("10Gi"),
+						},
+					},
 				}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			}

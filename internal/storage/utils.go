@@ -9,7 +9,7 @@ const (
 	writeStoragePattern = "%s-build"
 
 	// 1. %s - OSRMDataset name
-	readOnlyStoragePattern = "%s-serve"
+	// readOnlyStoragePattern = "%s-serve"
 )
 
 func GetBuildStorageName(datasetName string) string {

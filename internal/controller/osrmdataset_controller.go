@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 
-	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/storage"
 
@@ -60,7 +59,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	logger.Info("starting")
 
-	ds := &v1alpha1.OSRMDataset{}
+	ds := &osrmv1alpha1.OSRMDataset{}
 	if err := r.Get(ctx, req.NamespacedName, ds); err != nil {
 		if apierrors.IsNotFound(err) {
 			// If the custom resource is not found then it usually means that it was deleted or not created
@@ -69,7 +68,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return ctrl.Result{}, nil
 		}
 		// Error reading the object - requeue the request.
-		logger.Error(err, "Failed to get OSRMDataset: %s", req.NamespacedName)
+		logger.Error(err, "failed to get OSRMDataset", "resource", req.NamespacedName)
 		return ctrl.Result{}, err
 	}
 
