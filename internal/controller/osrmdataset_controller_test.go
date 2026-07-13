@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/storage"
 )
 
 var _ = Describe("OSRMDataset Controller", func() {
@@ -83,8 +84,9 @@ var _ = Describe("OSRMDataset Controller", func() {
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
 			controllerReconciler := &OSRMDatasetReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
+				Client:         k8sClient,
+				Scheme:         k8sClient.Scheme(),
+				StorageHandler: storage.New(k8sClient, k8sClient.Scheme()),
 			}
 
 			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
