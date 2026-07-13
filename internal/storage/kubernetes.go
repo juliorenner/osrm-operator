@@ -76,5 +76,5 @@ func (k *K8SHandler) CreateBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDa
 	if err := k.client.Create(ctx, pvc); err != nil {
 		return nil, err
 	}
-	return nil, nil
+	return pvc, nil
 }

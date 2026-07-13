@@ -19,25 +19,32 @@ package controller
 import (
 	"context"
 
+	"github.com/juliorenner/osrm-operator/api/v1alpha1"
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/storage"
+
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-
-	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 )
 
 // OSRMDatasetReconciler reconciles a OSRMDataset object
 type OSRMDatasetReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme         *runtime.Scheme
+	StorageHandler *storage.StorageHandler
 }
 
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/finalizers,verbs=update
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get,delete,create,list
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;delete;create;list
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=  get;list;watch;create;update;patch;delete
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -53,8 +60,24 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	logger.Info("starting")
 
-	// Step 1 — Create PVC (RWO, requested size).
+	ds := &v1alpha1.OSRMDataset{}
+	if err := r.Get(ctx, req.NamespacedName, ds); err != nil {
+		if apierrors.IsNotFound(err) {
+			// If the custom resource is not found then it usually means that it was deleted or not created
+			// In this way, we will stop the reconciliation
+			logger.Info("OSRMDataset resource not found. Ignoring since object must be deleted")
+			return ctrl.Result{}, nil
+		}
+		// Error reading the object - requeue the request.
+		logger.Error(err, "Failed to get OSRMDataset: %s", req.NamespacedName)
+		return ctrl.Result{}, err
+	}
 
+	// Step 1 — Create PVC (RWO, requested size).
+	if err := r.StorageHandler.SyncBuildPVC(ctx, ds); err != nil {
+		logger.Error(err, "failed to sync build PVC")
+		return ctrl.Result{}, err
+	}
 	// Details:
 	// - Access mode: ReadWriteOnce (compile Job is one pod on one node).
 	// - StorageClass: from OSRMDataset.spec.storage.storageClassName
@@ -129,6 +152,7 @@ func (r *OSRMDatasetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&osrmv1alpha1.OSRMDataset{}).
 		Owns(&batchv1.Job{}).
+		Owns(&corev1.PersistentVolumeClaim{}).
 		Named("osrmdataset").
 		Complete(r)
 }

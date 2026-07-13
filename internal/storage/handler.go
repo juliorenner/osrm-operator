@@ -2,13 +2,12 @@ package storage
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
-	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -16,12 +15,8 @@ type StorageHandler struct {
 	k8sHandler *K8SHandler
 }
 
-type StorageStrategy string
-
-var K8SError = errors.New("Error communicating with K8S API")
-
-func NewStorageHandler(k *K8SHandler) *StorageHandler {
-	return &StorageHandler{k8sHandler: k}
+func New(c client.Client, s *runtime.Scheme) *StorageHandler {
+	return &StorageHandler{k8sHandler: newKubernetesHandler(c, s)}
 }
 
 // Step 1 — Create PVC (RWO, requested size).
@@ -36,12 +31,12 @@ func NewStorageHandler(k *K8SHandler) *StorageHandler {
 // - Condition during this step: Ready=False, Reason=CreatingBuildVolume.
 
 func (s *StorageHandler) SyncBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
-	key := client.ObjectKey{Name: ds.Name, Namespace: ds.Namespace}
+	key := client.ObjectKey{Name: GetBuildStorageName(ds.Name), Namespace: ds.Namespace}
 
 	pvc, exists, err := s.k8sHandler.GetPVC(ctx, key)
 
 	if err != nil {
-		return errors.New("Error checking if PVC exists")
+		return fmt.Errorf("checking if PVC exists: %w", err)
 	}
 
 	if exists {
@@ -49,7 +44,7 @@ func (s *StorageHandler) SyncBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRM
 			return fmt.Errorf("PVC exists but not owned by dataset")
 		}
 		if err := validateBuildPVC(pvc, ds); err != nil {
-			return fmt.Errorf("Error synching PVC spec: %s", err)
+			return fmt.Errorf("validating build PVC: %w", err)
 		}
 		return nil
 	}
@@ -61,7 +56,7 @@ func (s *StorageHandler) SyncBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRM
 	return nil
 }
 
-func validateBuildPVC(pvc *corev1.PersistentVolumeClaim, ds *v1alpha1.OSRMDataset) error {
+func validateBuildPVC(pvc *corev1.PersistentVolumeClaim, ds *osrmv1alpha1.OSRMDataset) error {
 	// 1. StorageClassName — PVC field is *string, spec field is string
 	if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName != ds.Spec.Storage.StorageClassName {
 		got := "<nil>"
