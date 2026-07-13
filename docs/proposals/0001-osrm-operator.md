@@ -1,10 +1,10 @@
 # Proposal 0001 — OSRM Operator
 
-| | |
-| --- | --- |
-| **Status** | Provisional (draft for discussion) |
-| **Authors** | @juliorenner |
-| **Created** | 2026-07-11 |
+|             |                                    |
+| ----------- | ---------------------------------- |
+| **Status**  | Provisional (draft for discussion) |
+| **Authors** | @juliorenner                       |
+| **Created** | 2026-07-11                         |
 
 > **This is a design proposal, not documentation of shipped behavior.** It is written to be
 > reviewed — including, eventually, by the OSRM community — and to capture the rationale behind each
@@ -85,12 +85,13 @@ the design detail; **Open questions and future work** lists what is deferred.
 
 ### Design decisions (locked)
 
-| Decision | Choice | Rationale |
-| --- | --- | --- |
-| Framework | Go + kubebuilder / controller-runtime | Standard, best-supported operator stack; strong typing and CRD codegen. |
-| Algorithm | CH only (v1) | Easier to start with; `algorithm` field reserved for MLD later. |
-| Storage | Abstract `StorageProvider` interface | GCP regional PD is the first implementation; |
-| Exposure | Out of scope | Operator exposes a Service; the user owns Ingress/Gateway. |
+| Decision          | Choice                                                                       | Rationale                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Framework         | Go + kubebuilder / controller-runtime                                        | Standard, best-supported operator stack; strong typing and CRD codegen.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Algorithm         | CH only (v1)                                                                 | Easier to start with; `algorithm` field reserved for MLD later.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Storage           | Abstract `StorageProvider` interface                                         | GCP regional PD is the first implementation;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Exposure          | Out of scope                                                                 | Operator exposes a Service; the user owns Ingress/Gateway.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Dataset lifecycle | Immutable, dated-snapshot identity, **terminal on both success and failure** | Datasets are identified by opaque names + `spec.sourceDate` (a Geofabrik-published `YYMMDD`) and download from immutable dated URLs (`{region}-YYMMDD.osm.pbf`). Retries within Geofabrik's ~90-day retention window are safe — same URL, same bytes. But if the underlying serving volume is lost after `Ready`, the operator does not attempt to rebuild in place: a rebuild would re-download and could silently substitute different bytes if the snapshot has since expired. Loss is surfaced as `Ready=False, Reason=DataLost`; recovery is "create a new dataset" (the parent `OSRMDeployment` will do this on the next cadence tick, producing a new dataset with a fresh `sourceDate`). |
 
 ---
 
@@ -99,11 +100,12 @@ the design detail; **Open questions and future work** lists what is deferred.
 OSRM splits cleanly into an **offline preprocessing** phase and an **online serving** phase, with
 very different resource profiles. The operator's whole shape follows from this split.
 
-**Preprocessing (CH).** A batch job downloads an OpenStreetMap extract
-(`{region}-latest.osm.pbf`) from Geofabrik, then runs `osrm-extract -p <profile>.lua` followed by
-`osrm-contract`. This is CPU- and memory-heavy — far heavier than serving (e.g. Asia/car needs
-~225Gi to compile but ~48Gi to serve). Because it is CH, **every** map-data change requires a full
-extract + contract; there is no cheap incremental update path.
+**Preprocessing (CH).** A batch job downloads an OpenStreetMap extract from Geofabrik — an
+**immutable dated snapshot** (`{region}-YYMMDD.osm.pbf`), not the mutable `-latest` URL — then runs
+`osrm-extract -p <profile>.lua` followed by `osrm-contract`. This is CPU- and memory-heavy — far
+heavier than serving (e.g. Asia/car needs ~225Gi to compile but ~48Gi to serve). Because it is CH,
+**every** map-data change requires a full extract + contract; there is no cheap incremental update
+path.
 
 **Serving.** `osrm-routed --algorithm ch` loads the compiled dataset and serves HTTP. Two facts
 dominate the design:
@@ -114,9 +116,15 @@ dominate the design:
   GB and only load with the OSRM version that produced them. So *(data version, backend version)*
   is a single indivisible identity.
 
-**Data version identity.** Geofabrik publishes a `.osm.pbf.md5` alongside each extract. The md5 is
-the natural version identifier for the map data. Combined with the backend image tag, the pair
-`(dataMD5, backendVersion)` uniquely identifies a materialized dataset.
+**Data version identity.** Geofabrik publishes daily-dated PBF snapshots at stable URLs
+(`{region}-YYMMDD.osm.pbf`), retained for roughly 90 days. The `YYMMDD` date is the natural version
+identifier for the map data: it uniquely names a byte-for-byte-immutable file. Combined with the
+backend image tag, the pair `(sourceDate, backendVersion)` describes what any given materialized
+dataset was built from. The dataset's Kubernetes object *name* itself is opaque
+(`metav1.GenerateName`-based) — content attributes live on `spec` and in printer columns, not in
+the name. Md5 checksums are still fetched alongside the PBF and verified by the compile Job
+(`md5sum -c`) as a corruption guard, but they are not part of the identity story and never surface
+in the operator's API.
 
 **Upstream changes fast.** Geofabrik republishes most regions daily. Upgrading on every change
 would mean near-constant multi-hundred-GB compile jobs, so upgrades must be gated by a
@@ -147,7 +155,7 @@ flowchart TD
 
     Deploy["<b>OSRMDeployment (CR)</b> — user-facing<br/><br/>region, profile, replicas, backendVersion,<br/>updateInterval / window, resources"]
 
-    Dataset["<b>OSRMDataset (CR)</b> — internal, immutable<br/><br/>region, profile, dataMD5, backend<br/>→ ReadOnly PVC"]
+    Dataset["<b>OSRMDataset (CR)</b> — internal, immutable<br/><br/>region, profile, sourceDate, backend<br/>→ ReadOnly PVC"]
 
     Serving["<b>Serving resources</b><br/>Deployment + Service + HPA + PDB"]
     Build["<b>Compile Job</b> + PVs + PVCs + cloud disk"]
@@ -161,8 +169,10 @@ flowchart TD
 - **`OSRMDeployment`** is the only resource users create. It describes the desired serving state and
   the upgrade cadence.
 - **`OSRMDataset`** is internal (created by the operator, not by users). It is an immutable,
-  content-addressed build artifact identified by `(region, profile, dataMD5, backendVersion)`. It
-  owns the compile job and the storage lifecycle and, when Ready, exposes a ReadOnly PVC.
+  dated-snapshot build artifact described by `(region, profile, sourceDate, backendVersion)`. Its
+  Kubernetes name is opaque (`generateName`-based); those attributes live in `spec` and in printer
+  columns. It owns the compile job and the storage lifecycle and, when Ready, exposes a ReadOnly
+  PVC.
 
 The `OSRMDeployment` controller decides *when* to build a new dataset and *which* dataset is
 currently active; the `OSRMDataset` controller does the actual download → compile → storage-swap
@@ -183,8 +193,8 @@ generated API reference once `types.go` exists):
 - **`region`** — a single Geofabrik path of any depth (`europe`, `europe/croatia`,
   `north-america/us/california`), *not* split into region/subregion, because Geofabrik itself labels
   every level a "region." Shape is pattern-validated; **existence** is verified at reconcile against
-  the upstream `.md5` URL (a 404 becomes `Ready=False, Reason=RegionNotFound`) rather than a static
-  enum that would go stale as Geofabrik's catalog changes.
+  the upstream snapshot URL (a 404 becomes `Ready=False, Reason=RegionNotFound`) rather than a
+  static enum that would go stale as Geofabrik's catalog changes.
 - **`profile`, `backendVersion`, `algorithm`** — editing any of these is an explicit *intent* change
   and triggers an **immediate** upgrade, out of band from the cadence. `algorithm` defaults to `ch`
   and is reserved for `mld`.
@@ -192,39 +202,71 @@ generated API reference once `types.go` exists):
   gated by it; see [Update cadence](#update-cadence).
 - **`pinnedDataset`** — pins the deployment to a specific retained `OSRMDataset` (by name; empty =
   track latest). This doubles as **user-initiated rollback and version freeze**: because datasets are
-  retained, listable objects, the user discovers valid values with `kubectl get osrmdatasets` and
-  pins one, rather than supplying an opaque md5. Setting it disables scheduled data rebuilds.
+  retained, listable objects, the user discovers valid values with `kubectl get osrmdatasets` (which
+  surfaces `sourceDate`, `backend`, and `Ready` as printer columns) and pins one by name. Setting it
+  disables scheduled data rebuilds.
 - **`historyLimit`** — how many previous datasets to retain for rollback.
 - **`loadMode`** — `heap` (default) | `mmap` | `sharedMemory`; a per-deployment memory/performance
   trade-off, see [OSRM data load modes](#osrm-data-load-modes).
 - **`resources`** — optional serve-side overrides; otherwise the sizing policy applies.
-- **`storage` (`storageClassName`, `strategy`)** — **both optional**; when unset they fall back to
-  operator-level defaults, see [Storage abstraction](#storage-abstraction).
+- **`storage` (`storageClassName`, `strategy`, `size`)** — **required**. `strategy` has a
+  CRD-level default of `file`, so a user who omits it still gets a valid object at admission with
+  `strategy: file` filled in by the API server (visible in the stored spec). `storageClassName` and
+  `size` have no defaults and must be set explicitly. There are no operator-level flags for these —
+  see [Storage abstraction](#storage-abstraction).
 - **`placement`** — node selection / tolerations for serving pods and compile jobs.
 
 Status is conditions-first (see [Status: conditions, not phase](#status-conditions-not-phase)); it
-also records the active/pending dataset refs, the resolved data md5/backend, the next/last upgrade
-times, and the Service name.
+also records the active/pending dataset refs, the active dataset's `sourceDate` and backend, the
+next/last upgrade times, and the Service name.
 
 ### OSRMDataset (internal)
 
 Created by the operator, never by users — so it carries no cadence/rollback knobs, only what's
-needed to *build one immutable dataset*. Its spec is the content-addressed identity
-`(region, profile, algorithm, backendVersion, dataMD5)`, plus the resolved storage (class +
-strategy, inherited from the parent deployment and operator defaults), the disk size, and compile-job
-placement/resources. Status is the single `Ready` condition (see below). Full field sketch:
+needed to *build one immutable dataset*. Its spec describes the build inputs
+`(region, profile, algorithm, backendVersion, sourceDate)` plus the resolved storage (class +
+strategy + size, inherited from the parent deployment) and compile-job placement/resources.
+`sourceDate` is Geofabrik's dated-snapshot identifier (`YYMMDD`); combined with `region` it fully
+determines the download URL (`{region}-YYMMDD.osm.pbf`), which is immutable within Geofabrik's ~90-day
+retention window. Status is the single `Ready` condition (see below). Full field sketch:
 [0001-osrm-operator-api-sketch.md](./0001-osrm-operator-api-sketch.md).
 
-**Why a separate, immutable, content-addressed resource?** The dataset name encodes its identity,
-e.g. `osrm-<region>-<profile>-<backend>-<md5-short>`, so a given `(region, profile, backend, md5)`
-maps to exactly one dataset. That single decision buys three things at once:
+**Why a separate, immutable dated-snapshot resource?** The dataset's Kubernetes name is opaque
+(generated by `metav1.GenerateName`, e.g. `osrm-europe-germany-car-a1b2c`) — content attributes
+live in `spec` and printer columns, not in the name. But the underlying object is still logically
+immutable: `spec` never changes after creation, and the `spec.sourceDate` names a byte-frozen file
+on Geofabrik. That gives us three things:
 
-- **Idempotent rebuilds** — requesting a dataset that already exists and is Ready is a no-op, so a
-  scheduled check that fires when the upstream data hasn't actually changed does nothing.
+- **Idempotent rebuilds** — on a cadence tick the deployment reconciler resolves the current
+  `sourceDate` (via a `HEAD` on `-latest.osm.pbf`) and compares it to the active dataset's
+  `spec.sourceDate`. If they match, no-op. So a scheduled check that fires when Geofabrik hasn't
+  published a new snapshot does nothing.
 - **Free rollback history** — previous datasets remain materialized, so rollback is "point the
-  Deployment at the previous dataset" (see [Rollback](#rollback)).
+  Deployment at the previous dataset by name" (see [Rollback](#rollback)).
 - **Isolation of the risky work** — the slow, ordering-dependent build + storage lifecycle lives
   inside one object with one finalizer, separate from the fast serving rollout.
+
+**`Ready` is terminal in both directions.** Once an `OSRMDataset` reaches `Ready=True`, its
+`(sourceDate, region, profile, backend)` tuple is a promise that *the bytes Geofabrik published on
+that date, compiled with that backend* are materialized on the serving volume. If the underlying
+serving volume disappears after `Ready`, the operator **does not attempt to rebuild in place**.
+Reason: the dated snapshot may have expired outside Geofabrik's ~90-day retention window, in which
+case a rebuild would need to substitute a different snapshot silently. Even inside the retention
+window, re-downloading and re-compiling produces effectively-new bytes that were never verified
+against the original serving state. Instead:
+
+- The `OSRMDataset` transitions `Ready=True → Ready=False, Reason=DataLost` and stays there. This
+  is a **terminal** state; the dataset object is now a tombstone recording what used to exist.
+- The parent `OSRMDeployment` observes the dataset is no longer Ready and, on its next reconcile,
+  resolves the current Geofabrik `sourceDate` and creates a **new** `OSRMDataset` (with a fresh
+  opaque name and the current `sourceDate`). The old, degraded object is garbage-collected by
+  retention.
+- Consumers therefore see loud, observable failure (`Degraded` on the deployment, `DataLost` on
+  the dataset, a Kubernetes Event) rather than a silent data swap.
+
+The same principle applies to spec edits: the dataset's spec is immutable, so it is never mutated
+after creation. Any change of intent (new profile, new backend, new upstream snapshot date)
+produces a new dataset — there is no update path on an existing dataset object.
 
 ### Status: conditions, not phase
 
@@ -283,20 +325,22 @@ Deployment to the active dataset, validate, and manage rollback + retention.
 Reconcile logic (per pass):
 
 1. **Resolve the desired data version.**
-   - If `pinnedDataset` is set, use that dataset's identity (rollback / freeze).
-   - Else if it is time to check (see [Update cadence](#update-cadence)) or the spec changed, fetch
-     the latest md5 from the upstream provider.
+   - If `pinnedDataset` is set, use that dataset's `(sourceDate, backend, profile, region)`
+     (rollback / freeze).
+   - Else if it is time to check (see [Update cadence](#update-cadence)) or the spec changed,
+     resolve the current Geofabrik snapshot date: `HEAD https://download.geofabrik.de/{region}-latest.osm.pbf`,
+     parse the `Last-Modified` header, format as `YYMMDD`.
    - Else, requeue at `nextUpgradeTime` and stop.
-2. **Compute the target identity** `(region, profile, algorithm, backendVersion, dataMD5)`.
-   - If it equals `status.activeDatasetRef`'s identity → nothing to do; ensure serving resources
+2. **Compute the target attributes** `(region, profile, algorithm, backendVersion, sourceDate)`.
+   - If they match `status.activeDatasetRef`'s attributes → nothing to do; ensure serving resources
      match spec (replicas, resources), then requeue at `nextUpgradeTime`.
-3. **Ensure the target `OSRMDataset` exists.** Create it if missing (subject to the operator's
-   global build-concurrency cap and the overlap guard). Set `status.pendingDatasetRef` and
-   `Ready = False, Reason = Building`.
+3. **Ensure the target `OSRMDataset` exists.** Create it if missing, using `metav1.GenerateName` for
+   an opaque name; subject to the operator's global build-concurrency cap and the overlap guard.
+   Set `status.pendingDatasetRef` and `Ready = False, Reason = Building`.
 4. **Wait for the dataset to become Ready** (observed via watch, not a blocking loop). While
    pending, keep serving the current active dataset.
-5. **Roll out.** Once the target dataset is Ready, apply/patch the Deployment to mount the dataset's
-   ReadOnly PVC and set the `(dataMD5, backendVersion)` labels. Ensure Service, HPA, PDB.
+5. **Roll out.** Once the target dataset is Ready, apply/patch the Deployment to mount the
+   dataset's ReadOnly PVC and set `(sourceDate, backendVersion)` labels. Ensure Service, HPA, PDB.
    `Ready = False, Reason = Deploying`.
 6. **Validate.** After the rollout reports available replicas, run post-deploy checks (endpoint +
    sample route/data checks). `Ready = False, Reason = Validating`.
@@ -324,17 +368,42 @@ Build steps (each is a `Reason` on the `Ready` condition, not a separate authori
 ```
 Ready=False                                                        Ready=True
 DownloadingData ──▶ Compiling ──▶ SwitchingStorage ─────────────▶ (Reason=Ready)
-      │                 │               │
-      └─────────────────┴───────────────┴──▶ Ready=False, Reason=*Failed (terminal)
+      │                 │               │                                │
+      └─────────────────┴───────────────┴──▶ Ready=False,                │
+                                             Reason=*Failed              │
+                                             (terminal — build failure)  │
+                                                                         ▼
+                                                              (serving volume lost)
+                                                                         │
+                                                                         ▼
+                                                                  Ready=False,
+                                                                  Reason=DataLost
+                                                                  (terminal — a new
+                                                                   OSRMDataset is
+                                                                   required; this
+                                                                   one is not rebuilt
+                                                                   in place)
 ```
+
+Both `Ready=False, Reason=*Failed` (build never succeeded) and `Ready=False, Reason=DataLost` (was
+Ready, then the underlying volume disappeared) are **terminal** — the reconciler observes and
+reports, but does not attempt recovery on the same dataset object. See
+[OSRMDataset (internal)](#osrmdataset-internal) for why in-place rebuild after Ready is unsafe. A
+third terminal reason, `UpstreamSnapshotExpired`, applies when the dated Geofabrik URL derived
+from `spec.sourceDate` returns 404 — only reachable if a dataset has been stuck for longer than
+Geofabrik's ~90-day retention window. Corruption during download is not a separate reason; it
+manifests as `md5sum -c` failing inside the Job, which surfaces as `CompileFailed`.
 
 - **(entry)** — acquire a build slot from the global concurrency limiter; if none is available,
   stay pending and requeue. Once admitted, ask the provider for the build volume
   (`EnsureBuildVolume`: an RWO PVC for `block`, an RWX PVC for `file`), then
   `Reason = DownloadingData`.
-- **DownloadingData / Compiling** — create the compile Job (download PBF, `osrm-extract`,
-  `osrm-contract`) on the compile node pool; watch it. On success → `Reason = SwitchingStorage`. The
-  Job is marked not-safe-to-evict so the autoscaler won't kill a multi-hour compile.
+- **DownloadingData / Compiling** — create the compile Job (download the immutable dated PBF
+  `{region}-<sourceDate>.osm.pbf` and its `.md5` companion, run `md5sum -c` to verify integrity,
+  then `osrm-extract` + `osrm-contract`) on the compile node pool; watch it. On success →
+  `Reason = SwitchingStorage`. On checksum failure or upstream 404 the Job exits non-zero, becoming
+  `CompileFailed` or `UpstreamSnapshotExpired` on the dataset respectively. The Job is marked
+  not-safe-to-evict so the autoscaler won't kill a multi-hour compile.
 - **SwitchingStorage** — make the compiled data available for many read-only serving mounts. This
   is the **provider-specific** step (each sub-step idempotent and checkpointed in status):
   - `block`: the ordered swap — create a ReadOnlyMany PV over the same underlying disk (copy
@@ -424,12 +493,13 @@ The cadence is owned entirely by the `OSRMDeployment` controller — no external
 events. Upstream map data changes fast, so the user controls how often a rebuild happens.
 
 **Timer.** `status.nextUpgradeTime` drives requeues: each reconcile returns
-`RequeueAfter = nextUpgradeTime - now`. When the window arrives, the controller fetches the latest
-upstream md5. If it differs from the active dataset, it starts a new dataset; either way it sets
-`nextUpgradeTime += updateInterval`.
+`RequeueAfter = nextUpgradeTime - now`. When the window arrives, the controller resolves the
+current upstream snapshot date (via `HEAD` on `-latest.osm.pbf` — see the reconciler steps above).
+If it differs from the active dataset's `spec.sourceDate`, it starts a new dataset; either way it
+sets `nextUpgradeTime += updateInterval`.
 
-**Idempotency.** Because datasets are content-addressed by md5, a window that fires when the data
-hasn't actually changed produces a no-op instead of a redundant rebuild.
+**Idempotency.** The comparison is date-vs-date: a window that fires when Geofabrik hasn't
+published a new dated snapshot produces a no-op instead of a redundant rebuild.
 
 **Data cadence vs. spec changes are separate paths.**
 
@@ -466,16 +536,18 @@ Settings that are cluster-wide (not per-deployment) are configured on the **oper
 itself — via flags / environment / a config `ConfigMap`, surfaced as Helm values. These are
 operator-admin concerns, not something individual `OSRMDeployment` authors should set.
 
-| Setting | Flag / value | Default | Purpose |
-| --- | --- | --- | --- |
-| Max parallel upgrades | `--max-parallel-upgrades` / `maxParallelUpgrades` | `2` | Hard cap on concurrent in-flight `OSRMDataset` builds across the whole cluster. Prevents many deployments from spawning huge compile jobs simultaneously and exhausting the compile node pool. |
-| Cadence jitter | `--upgrade-jitter` | `10%` | Random spread applied to `nextUpgradeTime` to desynchronize deployments sharing an interval. |
-| Default storage class | `--default-storage-class` | — (falls back to cluster default) | StorageClass used when a deployment doesn't set `spec.storage.storageClassName`. |
-| Default storage strategy | `--default-storage-strategy` | `file` | Sharing model when a deployment doesn't set `spec.storage.strategy` (see [Storage abstraction](#storage-abstraction)). |
-| Default storage size | `--default-storage-size` | `200Gi` | Disk size for compile/serve volumes when not overridden. |
-| Compile node pool | `--compile-placement` | — | Default node selector / tolerations for compile jobs. |
-| Serve node pool | `--serve-placement` | — | Default node selector / tolerations for serving pods. |
-| Upstream base URL | `--geofabrik-base-url` | `https://download.geofabrik.de` | Allows private mirrors. |
+| Setting               | Flag / value                                      | Default                         | Purpose                                                                                                                                                                                        |
+| --------------------- | ------------------------------------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Max parallel upgrades | `--max-parallel-upgrades` / `maxParallelUpgrades` | `2`                             | Hard cap on concurrent in-flight `OSRMDataset` builds across the whole cluster. Prevents many deployments from spawning huge compile jobs simultaneously and exhausting the compile node pool. |
+| Cadence jitter        | `--upgrade-jitter`                                | `10%`                           | Random spread applied to `nextUpgradeTime` to desynchronize deployments sharing an interval.                                                                                                   |
+| Compile node pool     | `--compile-placement`                             | —                               | Default node selector / tolerations for compile jobs.                                                                                                                                          |
+| Serve node pool       | `--serve-placement`                               | —                               | Default node selector / tolerations for serving pods.                                                                                                                                          |
+| Upstream base URL     | `--geofabrik-base-url`                            | `https://download.geofabrik.de` | Allows private mirrors.                                                                                                                                                                        |
+
+Storage config (`storageClassName`, `strategy`, `size`) is intentionally **not** an operator-level
+concern: it lives on the `OSRMDeployment` CR itself as required fields (with `strategy` defaulted
+to `file` at the CRD schema layer). See [Configuration &
+defaults](#configuration--defaults--what-happens-if-storage-isnt-specified) for the reasoning.
 
 **Build-concurrency limiter.** `maxParallelUpgrades` is enforced as a shared, cluster-wide
 semaphore. A dataset entering `NeedsStorage` must acquire a slot before provisioning storage or
@@ -534,24 +606,24 @@ NFS an acceptable interim on the clouds that lack block ROX. So the strategy is 
 by an explicit selector (`spec.storage.strategy`, since a StorageClass doesn't advertise which access
 modes it honors — never infer it):
 
-| Cloud | Strategy | Mechanism | Serving mount |
-| --- | --- | --- | --- |
-| **GCP** | `block` | block disk: compile RWO → flip to ROX (the swap) | ROX PVC, read-only |
-| **AWS** | `file` | EFS (NFS): one RWX PVC, no swap | same RWX PVC, read-only |
-| **Azure** | `file` | Azure Files (NFS): one RWX PVC, no swap | same RWX PVC, read-only |
+| Cloud     | Strategy | Mechanism                                        | Serving mount           |
+| --------- | -------- | ------------------------------------------------ | ----------------------- |
+| **GCP**   | `block`  | block disk: compile RWO → flip to ROX (the swap) | ROX PVC, read-only      |
+| **AWS**   | `file`   | EFS (NFS): one RWX PVC, no swap                  | same RWX PVC, read-only |
+| **Azure** | `file`   | Azure Files (NFS): one RWX PVC, no swap          | same RWX PVC, read-only |
 
 **`block` vs `file` — trade-offs:**
 
-| Dimension | `block` (block disk) | `file` (NFS filesystem) |
-| --- | --- | --- |
-| **Portability** | GCP only — single-disk ROX-many is a GCP PD capability | Any cloud + on-prem (EFS, Filestore, Azure Files, NFS, CephFS) |
-| **Steady-state query latency** | Excellent — served from RAM | Excellent — served from RAM (equal, because of load mode 1) |
-| **Startup / scale-up load** | Faster — each node reads with its own throughput budget | Slower — pods share the NFS endpoint's throughput; contention when many scale up at once |
-| **Load-mode fit** | Works for all modes; **required for `mmap` (mode 2)** — runtime random paging needs fast local reads | Fine for `heap` (mode 1) & `sharedMemory` (mode 3): disk touched only at load. **Poor for `mmap`** — random paging over NFS hits every cache-miss query |
-| **Storage cost** | Lower — one shared block disk, no snapshots | Higher — managed NFS $/GB, but still one shared volume, no snapshots |
-| **Operational complexity** | Higher — ordered, non-idempotent RWO→ROX swap + finalizer | Lower — one PVC, no swap, no PV surgery |
-| **Multi-zone HA** | Regional PD, max 2 zones | Regional filesystems span zones (EFS regional, Filestore Enterprise) |
-| **Local / kind testing** | Not available (needs `csi-driver-host-path` or a real cloud) | Via an in-cluster NFS provisioner |
+| Dimension                      | `block` (block disk)                                                                                 | `file` (NFS filesystem)                                                                                                                                 |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Portability**                | GCP only — single-disk ROX-many is a GCP PD capability                                               | Any cloud + on-prem (EFS, Filestore, Azure Files, NFS, CephFS)                                                                                          |
+| **Steady-state query latency** | Excellent — served from RAM                                                                          | Excellent — served from RAM (equal, because of load mode 1)                                                                                             |
+| **Startup / scale-up load**    | Faster — each node reads with its own throughput budget                                              | Slower — pods share the NFS endpoint's throughput; contention when many scale up at once                                                                |
+| **Load-mode fit**              | Works for all modes; **required for `mmap` (mode 2)** — runtime random paging needs fast local reads | Fine for `heap` (mode 1) & `sharedMemory` (mode 3): disk touched only at load. **Poor for `mmap`** — random paging over NFS hits every cache-miss query |
+| **Storage cost**               | Lower — one shared block disk, no snapshots                                                          | Higher — managed NFS $/GB, but still one shared volume, no snapshots                                                                                    |
+| **Operational complexity**     | Higher — ordered, non-idempotent RWO→ROX swap + finalizer                                            | Lower — one PVC, no swap, no PV surgery                                                                                                                 |
+| **Multi-zone HA**              | Regional PD, max 2 zones                                                                             | Regional filesystems span zones (EFS regional, Filestore Enterprise)                                                                                    |
+| **Local / kind testing**       | Not available (needs `csi-driver-host-path` or a real cloud)                                         | Via an in-cluster NFS provisioner                                                                                                                       |
 
 In short: **block wins on cost and startup/scale-up speed; NFS wins on portability and simplicity**,
 and they tie on steady-state latency **only in the RAM-served modes** (`heap`, `sharedMemory`). The
@@ -584,38 +656,35 @@ resumable sequence in the `OSRMDataset` `SwitchingStorage` step.
 
 ### Configuration & defaults — what happens if storage isn't specified
 
-Neither `spec.storage.storageClassName` nor `spec.storage.strategy` is mandatory on an `OSRMDeployment`.
-Requiring every user to know their cluster's StorageClass and pick a sharing model would be poor UX,
-so the operator supplies cluster-wide defaults and resolves each at reconcile time.
+**All storage config is required on the `OSRMDeployment` CR.** There is no operator-level flag, no
+resolution chain, and no reconciler-side fallback. Specifically:
 
-**Storage class** resolves in this order:
+- `spec.storage.storageClassName` — **required**, no default. The user must set it explicitly.
+- `spec.storage.strategy` — **required**, with a CRD-level default of `file`. A user who omits it
+  still gets a valid object at admission — the API server fills the value and it is visible in the
+  stored spec (via `kubectl get -o yaml`), not silently applied by the controller. The default is
+  `file` because it works on every cloud + on-prem (RWX is universal), it's the simpler provider
+  (one PVC, no swap), and its NFS latency cost only affects startup/scale-up, not steady-state
+  queries in the RAM-served load modes.
+- `spec.storage.size` — **required**, no default. Sizing is intentionally explicit for now;
+  automatic sizing (per-`(region, profile)` policy) is a plausible follow-up.
 
-1. `spec.storage.storageClassName` on the deployment, if set.
-2. else the operator's `--default-storage-class` (a flag / `ConfigMap` value on the operator
-   Deployment — an admin concern, not a per-deployment one).
-3. else the cluster's **default StorageClass** (the standard `storageclass.kubernetes.io/is-default-class`
-   annotation).
-4. if none of the above resolve, the `OSRMDataset` cannot provision storage and surfaces
-   `Ready=False, Reason=StorageClassNotFound` — an actionable condition, not a crash.
+The `OSRMDeployment` reconciler stamps these values onto the child `OSRMDataset` unchanged. If a
+user tries to create an `OSRMDeployment` without `storageClassName` or `size`, the API server
+rejects at admission with a schema error — a loud, immediate failure that is much easier to
+diagnose than a `Reason=StorageClassNotFound` condition surfacing later.
 
-**Storage strategy** resolves as: `spec.storage.strategy` if set, else the operator's
-`--default-storage-strategy`. The strategy is never inferred from the StorageClass (a class doesn't
-advertise which access modes its driver honors), so it is always an explicit value — just defaulted
-rather than required.
+**Rationale.** Making storage explicit avoids silent misconfiguration and eliminates a whole
+resolution surface (operator flags, per-flag Helm values, condition reasons for unresolved
+defaults, tests). Storage is inherently cluster-specific — the knowledge of "which StorageClass do
+I want" has to live *somewhere*; making it live on the CR (where the user's intent already lives)
+rather than on the operator deployment (a different admin's domain) keeps intent and configuration
+colocated. Cluster-admin conveniences like "on this GCP cluster, default everyone to `block`" can
+be added back later behind a mutating webhook if there's real demand — not needed for v1.
 
-**The default strategy is `file` (network filesystem).** The reasoning:
-
-- **It works anywhere.** RWX is available on every cloud (EFS, Filestore, Azure Files) and on-prem
-  (NFS/CephFS), with no dependency on ROX-capable block storage — which, as noted above, only GCP
-  provides. A default should be the most portable option, not the one that happens to fit one cloud.
-- **It's the simplest provider** — one PVC, no swap, no PV surgery — so the default path is also the
-  least error-prone.
-- **Its cost is tolerable here.** Because serving is from RAM (load mode 1), NFS latency hits
-  startup/scale-up, not steady-state queries.
-
-Operators who want the cheaper/faster single-disk path on GCP opt into `block` explicitly — either
-per deployment or by setting the operator default to `block` for a GCP-only cluster. In other
-words: **portable-by-default, optimize-by-choice.**
+**Portable-by-default, optimize-by-choice.** Since `strategy` defaults to `file`, unconfigured
+deployments land on the portable NFS-based path. Operators who want the cheaper/faster single-disk
+path on GCP set `strategy: block` per deployment.
 
 ---
 
@@ -634,7 +703,7 @@ The serving Deployment uses the following operational settings:
   container, allowing multi-node/multi-zone mounting.
 - **Separate node pools.** Serving pods and the memory-hungry compile jobs run on distinct,
   tainted node pools; scheduling is configurable via `PlacementSpec` rather than hardcoded.
-- **Serve command (CH):** `osrm-routed --algorithm ch --max-table-size <N> /data/<region>-latest.osm`.
+- **Serve command (CH):** `osrm-routed --algorithm ch --max-table-size <N> /data/<region>-<sourceDate>.osm`.
 
 **Sizing policy.** Compile and serve have very different footprints (compile needs multiples of the
 serve memory). The operator ships a default sizing policy keyed by `(profile, region)`, overridable
@@ -663,15 +732,15 @@ footprint and how much the backing storage's performance actually matters:
 
 Practical comparison:
 
-| | Mode 1 — heap | Mode 2 — mmap | Mode 3 — shared memory |
-| --- | --- | --- | --- |
-| Committed RAM per pod | ~full dataset | Low (reclaimable page cache) | ~full dataset, but **one copy shared** by many servers on the node |
-| Boot / scale-up | Slow (full load before Ready) | Fast (lazy paging) | Slow to load once; attach is fast |
-| Query latency | Best, predictable (pure RAM) | Higher/variable on cache misses; near mode 1 if fully cached & warm | Best (RAM), like mode 1 |
-| Backing store in hot path | Startup + scale-up only | **Whole process life** | Load only |
-| Live data reload | No (restart) | No (restart) | **Yes** (re-run `osrm-datastore`) |
-| K8s fit | One container per pod ✅ | One container per pod ✅ | Needs co-located loader+server sharing `/dev/shm` ⚠️ |
-| Best when | Predictable latency, RAM to spare | Cutting memory cost, tolerable paging | Many servers packed per big node; live traffic reloads |
+|                           | Mode 1 — heap                     | Mode 2 — mmap                                                       | Mode 3 — shared memory                                             |
+| ------------------------- | --------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Committed RAM per pod     | ~full dataset                     | Low (reclaimable page cache)                                        | ~full dataset, but **one copy shared** by many servers on the node |
+| Boot / scale-up           | Slow (full load before Ready)     | Fast (lazy paging)                                                  | Slow to load once; attach is fast                                  |
+| Query latency             | Best, predictable (pure RAM)      | Higher/variable on cache misses; near mode 1 if fully cached & warm | Best (RAM), like mode 1                                            |
+| Backing store in hot path | Startup + scale-up only           | **Whole process life**                                              | Load only                                                          |
+| Live data reload          | No (restart)                      | No (restart)                                                        | **Yes** (re-run `osrm-datastore`)                                  |
+| K8s fit                   | One container per pod ✅           | One container per pod ✅                                             | Needs co-located loader+server sharing `/dev/shm` ⚠️                |
+| Best when                 | Predictable latency, RAM to spare | Cutting memory cost, tolerable paging                               | Many servers packed per big node; live traffic reloads             |
 
 **Why mode 3 isn't supported (deprioritized).** Its benefit — one in-RAM copy shared by several
 `osrm-routed` processes — is **node-local** and only materializes when you pack *multiple* servers
@@ -684,7 +753,7 @@ if MLD + live traffic ever lands, since its hot-reload is how OSRM applies live 
 without a restart — but it is the lowest-priority mode to implement.
 
 **This operator runs mode 1 by default** — the serve command is
-`osrm-routed --algorithm ch --max-table-size <N> /data/<region>-latest.osm`, no `--mmap`, no
+`osrm-routed --algorithm ch --max-table-size <N> /data/<region>-<sourceDate>.osm`, no `--mmap`, no
 `--shared-memory`.
 
 Why this matters for the storage choice: because mode 1 serves from RAM, **the backing store's

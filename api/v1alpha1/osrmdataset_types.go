@@ -43,8 +43,9 @@ type OSRMDatasetSpec struct {
 	Profile string `json:"profile,omitempty"`
 
 	// Storage defines the storage configuration for the OSRMDataset.
-	// +optional
-	Storage *StorageSpec `json:"storage,omitempty"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storage is immutable"
+	// +required
+	Storage StorageSpec `json:"storage,omitempty"`
 }
 
 // OSRMDatasetStatus defines the observed state of OSRMDataset.

@@ -7,6 +7,7 @@ discussed before implementation.
 | # | Title | Status |
 | --- | --- | --- |
 | [0001](./0001-osrm-operator.md) | OSRM Operator | Provisional |
+| [0002](./0002-storage-strategy.md) | Storage strategy for v1 | Provisional (supersedes 0001's "Storage abstraction" section) |
 
 Future enhancements (MLD support, selectable load modes, non-GCP block storage, ingress examples,
 richer post-deploy validation) will be added here as their own numbered proposals rather than
