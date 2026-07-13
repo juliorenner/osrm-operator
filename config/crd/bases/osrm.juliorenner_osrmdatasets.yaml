@@ -60,7 +60,6 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
-                    default: file
                     description: |-
                       Strategy selects how the compiled dataset is shared with serving pods.
 

@@ -32,7 +32,6 @@ type StorageSpec struct {
 	// read-only by serving pods — no swap. Portable and simpler; adequate for
 	// the RAM-served "heap" and "sharedMemory" load modes.
 	//
-	// +kubebuilder:default=file
 	// +required
 	Size resource.Quantity `json:"size"`
 
