@@ -4,16 +4,16 @@ template: |
   $CHANGES
 
 categories:
-- title: '🚀 Features'
-  label: 'feature'
-- title: '🐛 Bug Fixes'
-  labels:
-  - 'fix'
-  - 'bugfix'
-  - 'bug'
-- title: '📚 Documentation'
-  label: 'docs'
-- title: '🔧 Maintenance'
-  labels:
-  - 'refactor'
-  - 'chore'
+  - title: "🚀 Features"
+    label: "feature"
+  - title: "🐛 Bug Fixes"
+    labels:
+      - "fix"
+      - "bugfix"
+      - "bug"
+  - title: "📚 Documentation"
+    label: "documentation"
+  - title: "🔧 Maintenance"
+    labels:
+      - "refactor"
+      - "chore"
