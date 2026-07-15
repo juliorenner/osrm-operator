@@ -51,7 +51,7 @@ func (s *StorageHandler) SyncBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRM
 	}
 
 	if _, err := s.k8sHandler.CreateBuildPVC(ctx, ds); err != nil {
-		return fmt.Errorf("error creationg PVC for downloading and compiling OSRM Map Data: %s", err)
+		return fmt.Errorf("creating build PVC: %w", err)
 	}
 
 	return nil
