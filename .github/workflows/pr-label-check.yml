@@ -1,0 +1,25 @@
+name: PR Label Check
+
+on:
+  pull_request:
+    types: [opened, edited, labeled, unlabeled, synchronize, reopened]
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  check-labels:
+    permissions:
+      pull-requests: read
+    name: Require release-drafter category label
+    runs-on: ubuntu-latest
+    steps:
+      # Fails if the PR doesn't carry one of the labels bucketed by
+      # .github/release-drafter.yml — keeps the drafted changelog complete.
+      - uses: mheap/github-action-required-labels@23e10fde7e062233401931a0eece796cd9bf3177 # v5.6.0
+        with:
+          mode: minimum
+          count: 1
+          labels: "feature, fix, bugfix, bug, docs, refactor, chore"
+          message: "This PR needs at least one release-drafter category label: `feature`, `fix`, `bugfix`, `bug`, `docs`, `refactor`, or `chore`."
