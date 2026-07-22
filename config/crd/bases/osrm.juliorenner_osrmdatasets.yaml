@@ -60,19 +60,8 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
-                    description: |-
-                      Strategy selects how the compiled dataset is shared with serving pods.
-
-                      "block": the dataset is written to a single block disk, then attached
-                      read-only to many nodes via an operator-managed RWO→ReadOnlyMany swap.
-                      Requires block storage whose CSI driver supports ReadOnlyMany attach
-                      (e.g. GCP Persistent Disk). Best performance, and the best strategy
-                      for the "mmap" load mode.
-
-                      "file": the dataset lives on a single ReadWriteMany volume backed by a
-                      shared filesystem (NFS, EFS, Filestore, Azure Files, CephFS), mounted
-                      read-only by serving pods — no swap. Portable and simpler; adequate for
-                      the RAM-served "heap" and "sharedMemory" load modes.
+                    description: Size is the requested storage size for the build
+                      PVC.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   snapshotClassName:
@@ -83,7 +72,7 @@ spec:
                   storageClassName:
                     description: |-
                       storageClassName is the name of the StorageClass to use for provisioning
-                      the PersistentVolumeClaim. If not set, the operator configured default will be used.
+                      the PersistentVolumeClaim.
                     type: string
                 required:
                 - size
