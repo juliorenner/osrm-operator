@@ -4,6 +4,7 @@ Go concepts encountered while building this operator. Each section:
 one rule, one example, one table.
 
 - [Pass by value vs pointer](#pass-by-value-vs-pointer)
+- [Method receivers: value vs pointer](#method-receivers-value-vs-pointer)
 - [Escape analysis](#escape-analysis)
 - [Address of a parameter](#address-of-a-parameter)
 - [Variadic vs slice parameters](#variadic-vs-slice-parameters)
@@ -36,6 +37,33 @@ func rename(u *User) { u.Name = "Bob" }     // caller sees "Bob"
 
 **Rule of thumb:** small primitives → value. Structs and anything k8s →
 pointer. Optional CRD fields → `*T` (nil distinguishes "unset").
+
+---
+
+## Method receivers: value vs pointer
+
+The receiver follows the same copy rules as a parameter. `*T` shares the
+struct; `T` operates on a copy.
+
+```go
+func (c *CompileHandler) Sync(...) error { ... }   // shares struct: can mutate, no copy
+func (c CompileHandler) Name() string    { ... }   // copy: mutations to c are lost
+```
+
+**Rule: pick ONE receiver type for all methods of a type** — don't mix `*T`
+and `T` across a type's method set.
+
+| Receiver | Method gets | Use when |
+| --- | --- | --- |
+| `*T` (pointer) | the original | mutates receiver, holds a `sync.Mutex`, large struct, **or** any sibling method needs `*T` |
+| `T` (value) | a copy | small immutable value types (`time.Time`, `Point{X, Y}`) |
+
+**Immutability nuance:** a value receiver doesn't make the *type* immutable —
+it only stops that method from mutating the *caller's* value. Not the reason
+to choose it; consistency + the pointer triggers above are.
+
+Dependency-holder handlers (client + scheme, built via `New` returning `*T`)
+→ **pointer receiver**. Matches `StorageHandler` and `CompileHandler`.
 
 ---
 
