@@ -21,16 +21,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
 // OSRMDatasetSpec defines the desired state of OSRMDataset
 type OSRMDatasetSpec struct {
-	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-	// The following markers will use OpenAPI v3 schema to validate the value
-	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
-
 	// Region defines the data region to be made available by the OSRMDataset.
 	// +kubebuilder:validation:Pattern=^[a-z-]+(/[a-z-]+)*$
 	// +required
@@ -50,9 +44,6 @@ type OSRMDatasetSpec struct {
 
 // OSRMDatasetStatus defines the observed state of OSRMDataset.
 type OSRMDatasetStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-
 	// For Kubernetes API conventions, see:
 	// https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
 
