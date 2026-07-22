@@ -18,12 +18,16 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/rand"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,26 +39,38 @@ import (
 var _ = Describe("OSRMDataset Controller", func() {
 	Context("When reconciling a resource", func() {
 		const (
-			resourceName      = "test-resource"
-			resourceNamespace = "default"
+			resourceName = "test-resource"
+		)
+
+		var (
+			testNamespace      string
+			typeNamespacedName types.NamespacedName
+			pvcKey             types.NamespacedName
 		)
 
 		ctx := context.Background()
 
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: resourceNamespace,
-		}
 		osrmdataset := &osrmv1alpha1.OSRMDataset{}
 
 		BeforeEach(func() {
+			testNamespace = fmt.Sprintf("test-%s", rand.String(8))
+			typeNamespacedName = types.NamespacedName{
+				Name:      resourceName,
+				Namespace: testNamespace,
+			}
+			pvcKey = client.ObjectKey{Name: storage.GetBuildStorageName(resourceName), Namespace: testNamespace}
+
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{Name: testNamespace},
+			})).To(Succeed())
+
 			By("creating the custom resource for the Kind OSRMDataset")
 			err := k8sClient.Get(ctx, typeNamespacedName, osrmdataset)
 			if err != nil && errors.IsNotFound(err) {
 				resource := &osrmv1alpha1.OSRMDataset{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      resourceName,
-						Namespace: resourceNamespace,
+						Namespace: testNamespace,
 					},
 					Spec: osrmv1alpha1.OSRMDatasetSpec{
 						Region:  "europe/germany",
@@ -72,15 +88,6 @@ var _ = Describe("OSRMDataset Controller", func() {
 			}
 		})
 
-		AfterEach(func() {
-			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &osrmv1alpha1.OSRMDataset{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			Expect(err).NotTo(HaveOccurred())
-
-			By("Cleanup the specific resource instance OSRMDataset")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-		})
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
 			controllerReconciler := &OSRMDatasetReconciler{
@@ -92,9 +99,13 @@ var _ = Describe("OSRMDataset Controller", func() {
 			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: typeNamespacedName,
 			})
-			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
+			Expect(err).ToNot(HaveOccurred())
+
+			pvc := &corev1.PersistentVolumeClaim{}
+			pvcErr := k8sClient.Get(ctx, pvcKey, pvc)
+			Expect(pvcErr).ToNot(HaveOccurred())
+			Expect(pvc.OwnerReferences).To(HaveLen(1))
+			Expect(pvc.OwnerReferences[0].Kind).To(Equal("OSRMDataset"))
 		})
 	})
 })

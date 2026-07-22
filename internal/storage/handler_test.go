@@ -2,16 +2,20 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func testScheme(t *testing.T) *runtime.Scheme {
@@ -29,6 +33,16 @@ func testScheme(t *testing.T) *runtime.Scheme {
 func setup(t *testing.T, initialObjs ...client.Object) *StorageHandler {
 	s := testScheme(t)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(initialObjs...).Build()
+	return New(c, s)
+}
+
+func setupWithInterceptor(t *testing.T, interceptorFns interceptor.Funcs, initialObjs ...client.Object) *StorageHandler {
+	s := testScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithObjects(initialObjs...).
+		WithInterceptorFuncs(interceptorFns).
+		Build()
 	return New(c, s)
 }
 
@@ -155,6 +169,47 @@ func TestSyncBuildPVC(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "not owned by dataset") {
 			t.Errorf("error %q should mention ownership", err.Error())
+		}
+	})
+
+	t.Run("errors checking if PVC exists - K8S API error", func(t *testing.T) {
+		ds := newOSRMDataset("standard", "10Gi")
+		ds.UID = "test-uid"
+		h := setupWithInterceptor(t, interceptor.Funcs{
+			Get: func(ctx context.Context, client client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				return apierrors.NewInternalError(errors.New("test"))
+			},
+		})
+
+		err := h.SyncBuildPVC(t.Context(), ds)
+
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+
+		if !apierrors.IsInternalError(err) {
+			t.Errorf("expected an InternalError, got %v", err)
+		}
+	})
+
+	t.Run("errors creating build PVC", func(t *testing.T) {
+		ds := newOSRMDataset("standard", "10Gi")
+		ds.UID = "test-uid"
+		h := setupWithInterceptor(t, interceptor.Funcs{
+			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+				opts ...client.CreateOption) error {
+				return apierrors.NewInternalError(fmt.Errorf("test"))
+			},
+		}, ds)
+
+		err := h.SyncBuildPVC(t.Context(), ds)
+
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+
+		if !apierrors.IsInternalError(err) {
+			t.Errorf("expected an InternalError, got %v", err)
 		}
 	})
 }
