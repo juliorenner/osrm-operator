@@ -25,6 +25,7 @@ rules:
   - delete
   - get
   - list
+  - watch
 - apiGroups:
   - osrm.juliorenner
   resources:
