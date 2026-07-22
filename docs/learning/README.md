@@ -14,6 +14,7 @@ New entries go at the top of each table (most recent first).
 
 | Topic | Takeaway | Details |
 | --- | --- | --- |
+| Method receivers: value vs pointer | Pick one receiver type per type; pointer for mutation/mutex/large or if any method needs it. Value receiver ≠ immutable type. | [→](./go-fundamentals.md#method-receivers-value-vs-pointer) |
 | Pass by value vs pointer | Go always passes by value; pointers copy an address that points at shared data. | [→](./go-fundamentals.md#pass-by-value-vs-pointer) |
 | Escape analysis | Address escapes the function → variable moves to heap. GC handles cleanup. | [→](./go-fundamentals.md#escape-analysis) |
 | Address of a parameter | `&param` is safe. Intermediate `sc := s` is only needed for literals or pre-1.22 loop vars. | [→](./go-fundamentals.md#address-of-a-parameter) |
