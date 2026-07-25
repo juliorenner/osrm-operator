@@ -175,6 +175,42 @@ deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in
 undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
 	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" delete --ignore-not-found=$(ignore-not-found) -f -
 
+##@ Local Development (Kind)
+
+# DEV_IMG is the image tag used for local Kind development. It intentionally
+# avoids the ":latest" tag so imagePullPolicy defaults to IfNotPresent and the
+# image loaded into the Kind node is used instead of being pulled from a registry.
+DEV_IMG ?= osrm-operator:dev
+
+# DEV_KIND_CLUSTER is your own persistent Kind cluster for manual testing. It is
+# deliberately separate from KIND_CLUSTER (used by the ephemeral test-e2e cluster,
+# which gets deleted on cleanup) so the two never collide. Override to match your
+# cluster, e.g. `make kind-deploy DEV_KIND_CLUSTER=desktop`.
+DEV_KIND_CLUSTER ?= kind
+
+.PHONY: kind-load
+kind-load: ## Build the manager image and load it into the Kind cluster (override with DEV_KIND_CLUSTER=<name>).
+	$(MAKE) docker-build IMG=$(DEV_IMG)
+	$(KIND) load docker-image $(DEV_IMG) --name $(DEV_KIND_CLUSTER)
+
+.PHONY: kind-deploy
+kind-deploy: kind-load ## Build+load the image, install CRDs, and deploy the operator into your Kind cluster.
+	$(MAKE) install
+	$(MAKE) deploy IMG=$(DEV_IMG)
+	# The image tag is fixed (:dev), so `kubectl apply` sees an unchanged Deployment and
+	# never rolls out. Force a restart so the freshly loaded image is actually picked up.
+	"$(KUBECTL)" -n osrm-operator-system rollout restart deployment/osrm-operator-controller-manager
+	"$(KUBECTL)" -n osrm-operator-system rollout status deployment/osrm-operator-controller-manager
+
+.PHONY: kind-redeploy
+kind-redeploy: kind-load ## Rebuild+reload the image and restart the running controller (fast iteration loop).
+	"$(KUBECTL)" -n osrm-operator-system rollout restart deployment/osrm-operator-controller-manager
+
+.PHONY: kind-undeploy
+kind-undeploy: ## Remove the operator and CRDs from your Kind cluster.
+	$(MAKE) undeploy ignore-not-found=true
+	$(MAKE) uninstall ignore-not-found=true
+
 ##@ Dependencies
 
 ## Location to install dependencies to

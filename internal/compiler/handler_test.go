@@ -1,0 +1,268 @@
+package compiler
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/storage"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+)
+
+func testScheme(t *testing.T) *runtime.Scheme {
+	s := runtime.NewScheme()
+	if err := osrmv1alpha1.AddToScheme(s); err != nil {
+		t.Fatalf("failed to add osrm scheme: %v", err)
+	}
+	if err := corev1.AddToScheme(s); err != nil {
+		t.Fatalf("failed to add core v1 scheme: %v", err)
+	}
+	if err := batchv1.AddToScheme(s); err != nil {
+		t.Fatalf("failed to add batch v1 scheme: %v", err)
+	}
+
+	return s
+}
+
+func setup(t *testing.T, initialObjs ...client.Object) *CompilerHandler {
+	s := testScheme(t)
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(initialObjs...).Build()
+	return New(c, s)
+}
+
+func setupWithInterceptor(t *testing.T, interceptorFns interceptor.Funcs, initialObjs ...client.Object) *CompilerHandler {
+	s := testScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithObjects(initialObjs...).
+		WithInterceptorFuncs(interceptorFns).
+		Build()
+	return New(c, s)
+}
+
+func newOSRMDataset() *osrmv1alpha1.OSRMDataset {
+	return &osrmv1alpha1.OSRMDataset{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-ds",
+			Namespace: "default",
+			UID:       "test-uid",
+		},
+		Spec: osrmv1alpha1.OSRMDatasetSpec{
+			Region:         "europe/croatia",
+			Profile:        "car",
+			SourceDate:     "260711",
+			BackendVersion: "latest",
+			Storage: osrmv1alpha1.StorageSpec{
+				StorageClassName: "standard",
+				Size:             resource.MustParse("10Gi"),
+			},
+		},
+	}
+}
+
+// existingJob builds a Job named after the dataset carrying the given conditions.
+func existingJob(ds *osrmv1alpha1.OSRMDataset, conds ...batchv1.JobCondition) *batchv1.Job {
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      GetCompileJobName(ds.Name),
+			Namespace: ds.Namespace,
+		},
+		Status: batchv1.JobStatus{Conditions: conds},
+	}
+}
+
+func jobCond(condType batchv1.JobConditionType, status corev1.ConditionStatus) batchv1.JobCondition {
+	return batchv1.JobCondition{Type: condType, Status: status}
+}
+
+// assertPodFailurePolicy checks the Job fails fast on wget server errors and
+// ignores involuntary disruption.
+func assertPodFailurePolicy(t *testing.T, job *batchv1.Job) {
+	t.Helper()
+
+	if job.Spec.PodFailurePolicy == nil {
+		t.Fatal("expected a podFailurePolicy")
+	}
+
+	var sawFailJob, sawIgnore bool
+	for _, rule := range job.Spec.PodFailurePolicy.Rules {
+		switch rule.Action {
+		case batchv1.PodFailurePolicyActionFailJob:
+			if rule.OnExitCodes != nil && len(rule.OnExitCodes.Values) == 1 &&
+				rule.OnExitCodes.Values[0] == wgetServerErrorExitCode {
+				sawFailJob = true
+			}
+		case batchv1.PodFailurePolicyActionIgnore:
+			for _, c := range rule.OnPodConditions {
+				if c.Type == corev1.DisruptionTarget {
+					sawIgnore = true
+				}
+			}
+		}
+	}
+
+	if !sawFailJob {
+		t.Errorf("expected a FailJob rule on wget exit code %d", wgetServerErrorExitCode)
+	}
+	if !sawIgnore {
+		t.Errorf("expected an Ignore rule on the DisruptionTarget condition")
+	}
+}
+
+func TestSyncJobCreatesJob(t *testing.T) {
+	ctx := context.Background()
+	ds := newOSRMDataset()
+
+	h := setup(t, ds)
+
+	phase, err := h.SyncJob(ctx, ds)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if phase != JobRunning {
+		t.Errorf("phase = %q, want %q", phase, JobRunning)
+	}
+
+	// Fetch the created Job and inspect its shape.
+	job := &batchv1.Job{}
+	key := client.ObjectKey{Name: GetCompileJobName(ds.Name), Namespace: ds.Namespace}
+	if err := h.k8sHandler.client.Get(ctx, key, job); err != nil {
+		t.Fatalf("job not found: %v", err)
+	}
+
+	if !metav1.IsControlledBy(job, ds) {
+		t.Errorf("job should be controller-owned by the dataset")
+	}
+	if job.Spec.BackoffLimit == nil || *job.Spec.BackoffLimit != compileBackoffLimit {
+		t.Errorf("backoffLimit = %v, want %d", job.Spec.BackoffLimit, compileBackoffLimit)
+	}
+
+	assertPodFailurePolicy(t, job)
+
+	pod := job.Spec.Template.Spec
+	if pod.RestartPolicy != corev1.RestartPolicyNever {
+		t.Errorf("restartPolicy = %q, want Never", pod.RestartPolicy)
+	}
+	if got := job.Spec.Template.Annotations["cluster-autoscaler.kubernetes.io/safe-to-evict"]; got != "false" {
+		t.Errorf("safe-to-evict annotation = %q, want false", got)
+	}
+
+	if len(pod.Volumes) != 1 || pod.Volumes[0].PersistentVolumeClaim == nil ||
+		pod.Volumes[0].PersistentVolumeClaim.ClaimName != storage.GetBuildStorageName(ds.Name) {
+		t.Errorf("volume = %v, want PVC %q", pod.Volumes, storage.GetBuildStorageName(ds.Name))
+	}
+
+	if len(pod.Containers) != 1 {
+		t.Fatalf("containers = %d, want 1", len(pod.Containers))
+	}
+	ctr := pod.Containers[0]
+	if ctr.Image != GetOSRMImage("latest") {
+		t.Errorf("image = %q, want %q", ctr.Image, GetOSRMImage("latest"))
+	}
+	if len(ctr.VolumeMounts) != 1 || ctr.VolumeMounts[0].MountPath != dataMountPath {
+		t.Errorf("volumeMounts = %v, want mount at %s", ctr.VolumeMounts, dataMountPath)
+	}
+
+	env := map[string]string{}
+	for _, e := range ctr.Env {
+		env[e.Name] = e.Value
+	}
+	if env[envRegion] != ds.Spec.Region || env[envProfile] != ds.Spec.Profile ||
+		env[envSourceDate] != ds.Spec.SourceDate {
+		t.Errorf("env = %v, want REGION/PROFILE/SOURCE_DATE from spec", env)
+	}
+
+	if len(ctr.Command) != 3 || ctr.Command[0] != "/bin/bash" || ctr.Command[1] != "-c" {
+		t.Errorf("command = %v, want [/bin/bash -c <script>]", ctr.Command)
+	}
+	if !strings.Contains(ctr.Command[2], "osrm-extract") || !strings.Contains(ctr.Command[2], "osrm-contract") {
+		t.Errorf("command script missing osrm-extract/osrm-contract: %q", ctr.Command[2])
+	}
+}
+
+func TestSyncJobPhase(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name  string
+		conds []batchv1.JobCondition
+		want  JobPhase
+	}{
+		{"succeeded", []batchv1.JobCondition{jobCond(batchv1.JobComplete, corev1.ConditionTrue)}, JobSucceeded},
+		{"failed", []batchv1.JobCondition{jobCond(batchv1.JobFailed, corev1.ConditionTrue)}, JobFailed},
+		{"running - no conditions", nil, JobRunning},
+		{"running - complete not true", []batchv1.JobCondition{jobCond(batchv1.JobComplete, corev1.ConditionFalse)}, JobRunning},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := newOSRMDataset()
+			job := existingJob(ds, tt.conds...)
+
+			h := setup(t, ds, job)
+
+			phase, err := h.SyncJob(ctx, ds)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if phase != tt.want {
+				t.Errorf("phase = %q, want %q", phase, tt.want)
+			}
+		})
+	}
+}
+
+func TestSyncJobErrors(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("wraps Get failure", func(t *testing.T) {
+		ds := newOSRMDataset()
+
+		h := setupWithInterceptor(t, interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
+				obj client.Object, opts ...client.GetOption) error {
+				return apierrors.NewInternalError(errors.New("boom"))
+			},
+		}, ds)
+
+		_, err := h.SyncJob(ctx, ds)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !strings.Contains(err.Error(), "retrieving compile job") {
+			t.Errorf("error %q should wrap the Get failure", err.Error())
+		}
+		if !apierrors.IsInternalError(err) {
+			t.Errorf("expected an InternalError underneath, got %T: %v", err, err)
+		}
+	})
+
+	t.Run("wraps Create failure", func(t *testing.T) {
+		ds := newOSRMDataset()
+
+		h := setupWithInterceptor(t, interceptor.Funcs{
+			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+				opts ...client.CreateOption) error {
+				return apierrors.NewInternalError(errors.New("boom"))
+			},
+		}, ds)
+
+		_, err := h.SyncJob(ctx, ds)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !strings.Contains(err.Error(), "creating compile job") {
+			t.Errorf("error %q should wrap the Create failure", err.Error())
+		}
+	})
+}

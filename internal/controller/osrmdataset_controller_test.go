@@ -18,70 +18,136 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/compiler"
+	"github.com/juliorenner/osrm-operator/internal/storage"
 )
 
 var _ = Describe("OSRMDataset Controller", func() {
 	Context("When reconciling a resource", func() {
-		const (
-			resourceName      = "test-resource"
-			resourceNamespace = "default"
+		const resourceName = "test-resource"
+
+		var (
+			testNamespace      string
+			typeNamespacedName types.NamespacedName
+			pvcKey             types.NamespacedName
+			jobKey             types.NamespacedName
 		)
 
 		ctx := context.Background()
 
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: resourceNamespace,
+		newReconciler := func() *OSRMDatasetReconciler {
+			return &OSRMDatasetReconciler{
+				Client:          k8sClient,
+				Scheme:          k8sClient.Scheme(),
+				StorageHandler:  storage.New(k8sClient, k8sClient.Scheme()),
+				CompilerHandler: compiler.New(k8sClient, k8sClient.Scheme()),
+				Recorder:        events.NewFakeRecorder(10),
+			}
 		}
-		osrmdataset := &osrmv1alpha1.OSRMDataset{}
+
+		// readyCondition re-fetches the dataset and returns its Ready condition (or nil).
+		readyCondition := func() *metav1.Condition {
+			ds := &osrmv1alpha1.OSRMDataset{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, ds)).To(Succeed())
+			return meta.FindStatusCondition(ds.Status.Conditions, string(ConditionReady))
+		}
 
 		BeforeEach(func() {
+			testNamespace = fmt.Sprintf("test-%s", rand.String(8))
+			typeNamespacedName = types.NamespacedName{Name: resourceName, Namespace: testNamespace}
+			pvcKey = types.NamespacedName{Name: storage.GetBuildStorageName(resourceName), Namespace: testNamespace}
+			jobKey = types.NamespacedName{Name: compiler.GetCompileJobName(resourceName), Namespace: testNamespace}
+
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{Name: testNamespace},
+			})).To(Succeed())
+
 			By("creating the custom resource for the Kind OSRMDataset")
-			err := k8sClient.Get(ctx, typeNamespacedName, osrmdataset)
-			if err != nil && errors.IsNotFound(err) {
-				resource := &osrmv1alpha1.OSRMDataset{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      resourceName,
-						Namespace: resourceNamespace,
+			resource := &osrmv1alpha1.OSRMDataset{
+				ObjectMeta: metav1.ObjectMeta{Name: resourceName, Namespace: testNamespace},
+				Spec: osrmv1alpha1.OSRMDatasetSpec{
+					Region:     "europe/germany",
+					Profile:    "car",
+					SourceDate: "260713",
+					Storage: osrmv1alpha1.StorageSpec{
+						StorageClassName: "standard",
+						Size:             resource.MustParse("10Gi"),
 					},
-					// TODO(user): Specify other spec details if needed.
-				}
-				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
+				},
 			}
+			Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 		})
 
-		AfterEach(func() {
-			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &osrmv1alpha1.OSRMDataset{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			Expect(err).NotTo(HaveOccurred())
+		It("creates the build PVC and compile Job, and marks Ready=False/Compiling", func() {
+			result, err := newReconciler().Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(result).To(Equal(reconcile.Result{}), "job just created is running; no requeue")
 
-			By("Cleanup the specific resource instance OSRMDataset")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
+			By("owning the build PVC")
+			pvc := &corev1.PersistentVolumeClaim{}
+			Expect(k8sClient.Get(ctx, pvcKey, pvc)).To(Succeed())
+			Expect(pvc.OwnerReferences).To(HaveLen(1))
+			Expect(pvc.OwnerReferences[0].Kind).To(Equal("OSRMDataset"))
+
+			By("owning the compile Job")
+			job := &batchv1.Job{}
+			Expect(k8sClient.Get(ctx, jobKey, job)).To(Succeed())
+			Expect(job.OwnerReferences).To(HaveLen(1))
+			Expect(job.OwnerReferences[0].Kind).To(Equal("OSRMDataset"))
+
+			By("setting Ready=False, Reason=Compiling")
+			cond := readyCondition()
+			Expect(cond).ToNot(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Reason).To(Equal(string(ReasonCompiling)))
 		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &OSRMDatasetReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
+		It("marks Ready=False/BuildVolumeConflict and requeues when the build PVC is not owned", func() {
+			By("pre-creating a foreign PVC that squats on the build name")
+			foreign := &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: pvcKey.Name, Namespace: testNamespace},
+				Spec: corev1.PersistentVolumeClaimSpec{
+					AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources: corev1.VolumeResourceRequirements{
+						Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+
+			result, err := newReconciler().Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).ToNot(HaveOccurred(), "terminal, not retried via backoff")
+			Expect(result.RequeueAfter).To(Equal(buildVolumeRequeueAfter))
+
+			cond := readyCondition()
+			Expect(cond).ToNot(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Reason).To(Equal(string(ReasonBuildVolumeConflict)))
+		})
+
+		It("does not requeue for a terminal not-found (deleted dataset)", func() {
+			Expect(k8sClient.Delete(ctx, &osrmv1alpha1.OSRMDataset{
+				ObjectMeta: metav1.ObjectMeta{Name: resourceName, Namespace: testNamespace},
+			})).To(Succeed())
+
+			result, err := newReconciler().Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(result).To(Equal(reconcile.Result{}))
 		})
 	})
 })

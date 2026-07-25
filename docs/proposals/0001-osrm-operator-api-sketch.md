@@ -56,24 +56,40 @@ type OSRMDeploymentSpec struct {
     // +optional
     PinnedDataset string `json:"pinnedDataset,omitempty"`
 
-    // Storage class + strategy. BOTH optional — unset falls back to operator-level defaults.
-    Storage *StorageSpec `json:"storage,omitempty"`
+    // Storage class + strategy + size. Required.
+    Storage StorageSpec `json:"storage"`
 
     // Scheduling: node selection / tolerations for serving pods and for compile jobs.
     Placement *PlacementSpec `json:"placement,omitempty"`
 }
 
-// StorageSpec selects how the dataset volume is provisioned and shared for serving.
-type StorageSpec struct {
-    // Name of the StorageClass to use. If empty, the operator default (config) is used,
-    // then the cluster default StorageClass.
-    // +optional
-    StorageClassName string `json:"storageClassName,omitempty"`
+// StorageStrategy selects how the compiled dataset is shared with serving pods.
+// +kubebuilder:validation:Enum=block;file
+type StorageStrategy string
 
-    // How serving replicas share the data. If empty, the operator default is used.
-    // +kubebuilder:validation:Enum=block;file
-    // +optional
-    Strategy string `json:"strategy,omitempty"`
+const (
+    StorageStrategyBlock StorageStrategy = "block"
+    StorageStrategyFile  StorageStrategy = "file"
+)
+
+// StorageSpec is the storage config for OSRM data. The same type is used on both
+// OSRMDeployment (set by the user) and OSRMDataset (stamped by the reconciler).
+// All fields are required; Strategy defaults to "file" at admission when omitted.
+type StorageSpec struct {
+    // Name of the StorageClass to use for provisioning the PersistentVolumeClaim.
+    // No default — the user must set it explicitly.
+    // +required
+    StorageClassName string `json:"storageClassName"`
+
+    // How serving replicas share the data. Defaults to "file" at admission.
+    // +kubebuilder:default=file
+    // +required
+    Strategy StorageStrategy `json:"strategy"`
+
+    // Disk size for the compile/serve volume. Required for now — a future sizing
+    // policy may derive this automatically per (region, profile).
+    // +required
+    Size resource.Quantity `json:"size"`
 }
 
 type OSRMDeploymentStatus struct {
@@ -85,7 +101,7 @@ type OSRMDeploymentStatus struct {
     Conditions []metav1.Condition `json:"conditions,omitempty"`
 
     ActiveDatasetRef   string       `json:"activeDatasetRef,omitempty"`
-    ActiveDataMD5      string       `json:"activeDataMD5,omitempty"`
+    ActiveSourceDate   string       `json:"activeSourceDate,omitempty"` // YYMMDD of the active dataset's Geofabrik snapshot
     ActiveBackend      string       `json:"activeBackend,omitempty"`
     PendingDatasetRef  string       `json:"pendingDatasetRef,omitempty"`
     LastUpgradeTime    *metav1.Time `json:"lastUpgradeTime,omitempty"`
@@ -99,16 +115,23 @@ type OSRMDeploymentStatus struct {
 
 ```go
 type OSRMDatasetSpec struct {
-    // Content-addressed identity.
+    // Identity attributes. The dataset name itself is opaque (generateName-based)
+    // and these fields describe what the dataset was built from.
     Region         string `json:"region"`
     Profile        string `json:"profile"`
     Algorithm      string `json:"algorithm"`
     BackendVersion string `json:"backendVersion"`
-    DataMD5        string `json:"dataMD5"`
 
-    // Resolved storage (class + strategy) inherited from the parent deployment / operator defaults.
-    Storage     StorageSpec       `json:"storage"`
-    StorageSize resource.Quantity `json:"storageSize"`
+    // SourceDate is the Geofabrik snapshot date the dataset is built from,
+    // in YYMMDD format (e.g. "260711"). The download URL is derived as
+    // {region}-<SourceDate>.osm.pbf — an immutable dated snapshot, retained
+    // by Geofabrik for ~90 days. Populated by the OSRMDeployment reconciler
+    // at Create time.
+    // +required
+    SourceDate string `json:"sourceDate"`
+
+    // Resolved storage (class + strategy + size) inherited from the parent deployment.
+    Storage StorageSpec `json:"storage"`
 
     // Scheduling / resources for the compile job (typically a dedicated, tainted node pool).
     Placement        *PlacementSpec              `json:"placement,omitempty"`
