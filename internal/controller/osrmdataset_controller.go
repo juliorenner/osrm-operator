@@ -24,8 +24,10 @@ import (
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
+	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
 
+	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,6 +46,7 @@ type OSRMDatasetReconciler struct {
 	Scheme          *runtime.Scheme
 	StorageHandler  *storage.StorageHandler
 	CompilerHandler *compiler.CompilerHandler
+	SnapshotHandler *snapshot.SnapshotHandler
 	Recorder        events.EventRecorder
 }
 
@@ -56,6 +59,11 @@ const (
 	ReasonCompiling             OSRMDatasetConditionReason = "Compiling"
 	ReasonCompileJobSyncFailed  OSRMDatasetConditionReason = "CompileJobSyncFailed"
 	ReasonCompileJobFailed      OSRMDatasetConditionReason = "CompileJobFailed"
+	ReasonCreatingSnapshot      OSRMDatasetConditionReason = "CreatingSnapshot"
+	ReasonSnapshotClassNotFound OSRMDatasetConditionReason = "SnapshotClassNotFound"
+	ReasonSnapshotSyncFailed    OSRMDatasetConditionReason = "SnapshotSyncFailed"
+	ReasonSnapshotFailed        OSRMDatasetConditionReason = "SnapshotFailed"
+	ReasonReady                 OSRMDatasetConditionReason = "Ready"
 )
 
 type OSRMDatasetEvent string
@@ -64,6 +72,8 @@ const (
 	EventBuildVolumeSyncFailed OSRMDatasetEvent = "BuildVolumeSyncFailed"
 	EventCompileJobSyncFailed  OSRMDatasetEvent = "CompileJobSyncFailed"
 	EventCompileJobFailed      OSRMDatasetEvent = "CompileJobFailed"
+	EventSnapshotSyncFailed    OSRMDatasetEvent = "SnapshotSyncFailed"
+	EventSnapshotFailed        OSRMDatasetEvent = "SnapshotFailed"
 )
 
 type OSRMDatasetConditionName string
@@ -72,7 +82,10 @@ const (
 	ConditionReady OSRMDatasetConditionName = "Ready"
 )
 
-const buildVolumeRequeueAfter = 5 * time.Minute
+// terminalRequeueAfter is the poll interval for terminal, human-fixable conditions
+// (a conflicting build PVC, a missing snapshot class): we set a condition and re-check
+// after this delay to recover once the operator's user fixes it, rather than backing off.
+const terminalRequeueAfter = 5 * time.Minute
 
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/status,verbs=get;update;patch
@@ -80,6 +93,7 @@ const buildVolumeRequeueAfter = 5 * time.Minute
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshotclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
@@ -125,10 +139,10 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		switch {
 		case errors.Is(err, storage.ErrBuildVolumeConflict):
 			r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeConflict, err.Error())
-			return ctrl.Result{RequeueAfter: buildVolumeRequeueAfter}, nil
+			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 		case errors.Is(err, storage.ErrBuildVolumeInvalid):
 			r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeInvalid, err.Error())
-			return ctrl.Result{RequeueAfter: buildVolumeRequeueAfter}, nil
+			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 		}
 
 		r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeSyncFailed, err.Error())
@@ -179,25 +193,32 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, nil
 	}
 
-	// Step 3 — Create the VolumeSnapshot when the Job succeeds.
+	// Step 3 — Snapshot the build PVC once the Job has succeeded. The snapshot is the
+	// dataset's durable artifact; the controller wakes on the VolumeSnapshot via Owns and
+	// waits for readyToUse before marking the dataset Ready.
+	snapPhase, err := r.SnapshotHandler.SyncSnapshot(ctx, ds)
+	if err != nil {
+		if errors.Is(err, snapshot.ErrSnapshotClassNotFound) {
+			r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotClassNotFound, err.Error())
+			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+		}
+		r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotSyncFailed, err.Error())
+		r.triggerWarningEvent(ds, EventSnapshotSyncFailed, err.Error())
+		return ctrl.Result{}, fmt.Errorf("syncing snapshot: %w", err)
+	}
 
-	// Correct, with one critical caveat: you must wait for snapshot.status.readyToUse:
-	// true before considering this step done. Creating the VolumeSnapshot object triggers
-	// the CSI driver to start snapshotting, but the actual snapshot takes time (seconds to
-	//  minutes, depending on dataset size).
+	switch snapPhase {
+	case snapshot.SnapshotPending:
+		r.setReady(ds, metav1.ConditionFalse, ReasonCreatingSnapshot, "Waiting for the snapshot to be ready")
+		return ctrl.Result{}, nil
+	case snapshot.SnapshotFailed:
+		r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotFailed, "Snapshot failed")
+		r.triggerWarningEvent(ds, EventSnapshotFailed, "Snapshot failed")
+		return ctrl.Result{}, nil
+	}
 
-	// Details:
-	// - Name: <datasetName>-snap.
-	// - spec.source.persistentVolumeClaimName: the build PVC name.
-	// - spec.volumeSnapshotClassName: from resolved SnapshotClassName (spec-provided or
-	// cluster default).
-	// - Owner ref: OSRMDataset owns the VolumeSnapshot (namespaced object). The underlying
-	//  VolumeSnapshotContent is cluster-scoped and can't be directly owner-ref'd — it's
-	// created by the snapshot controller and its lifecycle is bound to the
-	// VolumeSnapshot's deletionPolicy.
-	// - Owns(&snapshotv1.VolumeSnapshot{}) in SetupWithManager — wake up when readyToUse
-	// flips true.
-	// - Condition during this step: Ready=False, Reason=CreatingSnapshot.
+	// Snapshot is ready — the dataset's data is durably captured.
+	r.setReady(ds, metav1.ConditionTrue, ReasonReady, "Dataset is ready")
 
 	// Step 4 — Delete the PVC
 
@@ -244,6 +265,7 @@ func (r *OSRMDatasetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&osrmv1alpha1.OSRMDataset{}).
 		Owns(&batchv1.Job{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
+		Owns(&snapshotv1.VolumeSnapshot{}).
 		Named("osrmdataset").
 		Complete(r)
 }

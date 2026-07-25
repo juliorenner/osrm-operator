@@ -46,11 +46,17 @@ Prerequisites: [kind](https://kind.sigs.k8s.io/), Docker, and `kubectl`.
 # 1. A Kind cluster (skip if you already have one; note its name).
 kind create cluster --name osrm-dev
 
-# 2. Build the manager image, load it into the cluster, install the CRDs, and deploy the operator.
+# 2. Install the snapshot stack — REQUIRED. The operator snapshots the compiled data via the
+#    external-snapshotter VolumeSnapshot API, which isn't in a stock cluster (and the default
+#    local-path StorageClass can't snapshot). This installs external-snapshotter + a
+#    snapshot-capable CSI driver (csi-driver-host-path) and a VolumeSnapshotClass.
+make kind-install-snapshot DEV_KIND_CLUSTER=osrm-dev
+
+# 3. Build the manager image, load it into the cluster, install the CRDs, and deploy the operator.
 #    DEV_KIND_CLUSTER defaults to "kind" — override it with your cluster's name.
 make kind-deploy DEV_KIND_CLUSTER=osrm-dev
 
-# 3. Apply a dataset. `sourceDate` is a Geofabrik dated snapshot (YYMMDD, ~90-day retention);
+# 4. Apply a dataset. `sourceDate` is a Geofabrik dated snapshot (YYMMDD, ~90-day retention);
 #    use a recent one — see https://download.geofabrik.de/europe/monaco.html
 cat <<'EOF' | kubectl apply -f -
 apiVersion: osrm.juliorenner/v1alpha1
@@ -59,17 +65,20 @@ metadata:
   name: demo
   namespace: default
 spec:
-  region: "europe/monaco"      # tiny region — compiles in seconds
+  region: "europe/monaco"                 # tiny region — compiles in seconds
   profile: "car"
-  sourceDate: "260724"         # ← update to a recent snapshot date
+  sourceDate: "260724"                    # ← update to a recent snapshot date
   storage:
-    storageClassName: standard
+    storageClassName: csi-hostpath-sc     # snapshot-capable CSI driver (from step 2)
+    snapshotClassName: csi-hostpath-snapclass
     size: 2Gi
 EOF
 
-# 4. Watch it compile (build PVC binds → compile Job runs osrm-extract + osrm-contract).
+# 5. Watch it go: build PVC binds → compile Job runs osrm-extract + osrm-contract →
+#    VolumeSnapshot taken → Ready=True.
 kubectl get osrmdataset demo -w
 kubectl logs -n default -l job-name=demo-compile -f
+kubectl get volumesnapshot demo
 
 # Teardown
 kubectl delete osrmdataset demo
@@ -78,6 +87,8 @@ make kind-undeploy DEV_KIND_CLUSTER=osrm-dev
 
 `backendVersion` is optional (defaults to `latest`). For a large region (e.g. a full continent),
 the compile needs far more memory than a Kind node has — start with a tiny region like `europe/monaco`.
+The **snapshot stack is a hard prerequisite** — the operator fails fast at startup if the
+`snapshot.storage.k8s.io` API isn't installed.
 
 ### Development
 

@@ -38,7 +38,9 @@ import (
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
 	"github.com/juliorenner/osrm-operator/internal/controller"
+	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
+	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -51,6 +53,7 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
 	utilruntime.Must(osrmv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(snapshotv1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -182,12 +185,14 @@ func main() {
 
 	storageHandler := storage.New(mgr.GetClient(), mgr.GetScheme())
 	compilerHandler := compiler.New(mgr.GetClient(), mgr.GetScheme())
+	snapshotHandler := snapshot.New(mgr.GetClient(), mgr.GetScheme())
 
 	if err := (&controller.OSRMDatasetReconciler{
 		Client:          mgr.GetClient(),
 		Scheme:          mgr.GetScheme(),
 		StorageHandler:  storageHandler,
 		CompilerHandler: compilerHandler,
+		SnapshotHandler: snapshotHandler,
 		Recorder:        mgr.GetEventRecorder("osrmdataset-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "osrmdataset")

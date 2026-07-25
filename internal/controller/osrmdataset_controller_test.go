@@ -34,6 +34,7 @@ import (
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
+	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
 )
 
@@ -56,6 +57,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 				Scheme:          k8sClient.Scheme(),
 				StorageHandler:  storage.New(k8sClient, k8sClient.Scheme()),
 				CompilerHandler: compiler.New(k8sClient, k8sClient.Scheme()),
+				SnapshotHandler: snapshot.New(k8sClient, k8sClient.Scheme()),
 				Recorder:        events.NewFakeRecorder(10),
 			}
 		}
@@ -132,7 +134,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 
 			result, err := newReconciler().Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
 			Expect(err).ToNot(HaveOccurred(), "terminal, not retried via backoff")
-			Expect(result.RequeueAfter).To(Equal(buildVolumeRequeueAfter))
+			Expect(result.RequeueAfter).To(Equal(terminalRequeueAfter))
 
 			cond := readyCondition()
 			Expect(cond).ToNot(BeNil())

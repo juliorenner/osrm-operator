@@ -211,6 +211,22 @@ kind-undeploy: ## Remove the operator and CRDs from your Kind cluster.
 	$(MAKE) undeploy ignore-not-found=true
 	$(MAKE) uninstall ignore-not-found=true
 
+# external-snapshotter version — keep in sync with the client/v8 dependency in go.mod.
+SNAPSHOTTER_VERSION ?= v8.2.0
+# csi-driver-host-path provides a snapshot-capable CSI driver + a `csi-hostpath-sc`
+# StorageClass, for local snapshot testing (the default rancher.io/local-path cannot snapshot).
+CSI_HOSTPATH_VERSION ?= v1.15.0
+
+.PHONY: kind-install-snapshot
+kind-install-snapshot: ## Install the snapshot stack (external-snapshotter + csi-driver-host-path) into the Kind cluster for local testing.
+	# external-snapshotter: CRDs + snapshot-controller
+	"$(KUBECTL)" apply -k "https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=$(SNAPSHOTTER_VERSION)"
+	"$(KUBECTL)" apply -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=$(SNAPSHOTTER_VERSION)"
+	# csi-driver-host-path (snapshot-capable) — its deploy script creates the driver + csi-hostpath-sc StorageClass
+	curl -fsSL "https://raw.githubusercontent.com/kubernetes-csi/csi-driver-host-path/$(CSI_HOSTPATH_VERSION)/deploy/kubernetes-latest/deploy.sh" | bash
+	# a VolumeSnapshotClass for that driver
+	"$(KUBECTL)" apply -f config/samples/snapshot_v1_volumesnapshotclass.yaml
+
 ##@ Dependencies
 
 ## Location to install dependencies to
