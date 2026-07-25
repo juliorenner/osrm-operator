@@ -18,6 +18,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
+const (
+	testUID          = "test-uid"
+	defaultNamespace = "default"
+	testStorageClass = "standard"
+)
+
 func testScheme(t *testing.T) *runtime.Scheme {
 	s := runtime.NewScheme()
 	if err := osrmv1alpha1.AddToScheme(s); err != nil {
@@ -50,8 +56,8 @@ func TestSyncBuildPVC(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("creates PVC when missing", func(t *testing.T) {
-		ds := newOSRMDataset("standard", "10Gi")
-		ds.UID = "test-uid"
+		ds := newOSRMDataset()
+		ds.UID = testUID
 
 		h := setup(t)
 
@@ -84,8 +90,8 @@ func TestSyncBuildPVC(t *testing.T) {
 	})
 
 	t.Run("no-op when valid PVC already exists", func(t *testing.T) {
-		ds := newOSRMDataset("standard", "10Gi")
-		ds.UID = "test-uid"
+		ds := newOSRMDataset()
+		ds.UID = testUID
 		existing := ownedPVC(ds, "standard", "10Gi", corev1.ReadWriteOnce)
 
 		h := setup(t, existing)
@@ -109,8 +115,8 @@ func TestSyncBuildPVC(t *testing.T) {
 	})
 
 	t.Run("errors when PVC has drifted spec", func(t *testing.T) {
-		ds := newOSRMDataset("standard", "10Gi")
-		ds.UID = "test-uid"
+		ds := newOSRMDataset()
+		ds.UID = testUID
 		// PVC exists with a smaller size than the spec requires
 		existing := ownedPVC(ds, "standard", "5Gi", corev1.ReadWriteOnce)
 
@@ -126,8 +132,8 @@ func TestSyncBuildPVC(t *testing.T) {
 	})
 
 	t.Run("errors when PVC is owned by a different resource", func(t *testing.T) {
-		ds := newOSRMDataset("standard", "10Gi")
-		ds.UID = "test-uid"
+		ds := newOSRMDataset()
+		ds.UID = testUID
 
 		// A PVC with the expected name but owned by a different resource
 		conflicting := newTestPVC("standard", "10Gi", corev1.ReadWriteOnce)
@@ -147,14 +153,14 @@ func TestSyncBuildPVC(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
-		if !strings.Contains(err.Error(), "not owned by dataset") {
-			t.Errorf("error %q should mention ownership", err.Error())
+		if !errors.Is(err, ErrBuildVolumeConflict) {
+			t.Errorf("error %q should be ErrBuildVolumeConflict", err.Error())
 		}
 	})
 
 	t.Run("errors when PVC has no owner references", func(t *testing.T) {
-		ds := newOSRMDataset("standard", "10Gi")
-		ds.UID = "test-uid"
+		ds := newOSRMDataset()
+		ds.UID = testUID
 
 		orphan := newTestPVC("standard", "10Gi", corev1.ReadWriteOnce)
 		orphan.Name = GetBuildStorageName(ds.Name)
@@ -167,14 +173,14 @@ func TestSyncBuildPVC(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
-		if !strings.Contains(err.Error(), "not owned by dataset") {
-			t.Errorf("error %q should mention ownership", err.Error())
+		if !errors.Is(err, ErrBuildVolumeConflict) {
+			t.Errorf("error %q should be ErrBuildVolumeConflict", err.Error())
 		}
 	})
 
 	t.Run("errors checking if PVC exists - K8S API error", func(t *testing.T) {
-		ds := newOSRMDataset("standard", "10Gi")
-		ds.UID = "test-uid"
+		ds := newOSRMDataset()
+		ds.UID = testUID
 		h := setupWithInterceptor(t, interceptor.Funcs{
 			Get: func(ctx context.Context, client client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				return apierrors.NewInternalError(errors.New("test"))
@@ -193,8 +199,8 @@ func TestSyncBuildPVC(t *testing.T) {
 	})
 
 	t.Run("errors creating build PVC", func(t *testing.T) {
-		ds := newOSRMDataset("standard", "10Gi")
-		ds.UID = "test-uid"
+		ds := newOSRMDataset()
+		ds.UID = testUID
 		h := setupWithInterceptor(t, interceptor.Funcs{
 			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object,
 				opts ...client.CreateOption) error {
@@ -226,59 +232,59 @@ func TestValidateBuildPVC(t *testing.T) {
 		{
 			name:    "all fields match - success",
 			pvc:     newTestPVC("standard", "10Gi", corev1.ReadWriteOnce),
-			ds:      newOSRMDataset("standard", "10Gi"),
+			ds:      newOSRMDataset(),
 			wantErr: false,
 		},
 		{
 			name:    "size over-provisioned - success",
 			pvc:     newTestPVC("standard", "20Gi", corev1.ReadWriteOnce),
-			ds:      newOSRMDataset("standard", "10Gi"),
+			ds:      newOSRMDataset(),
 			wantErr: false,
 		},
 		{
 			name:    "RWO plus other modes - success",
 			pvc:     newTestPVC("standard", "10Gi", corev1.ReadWriteOnce, corev1.ReadOnlyMany),
-			ds:      newOSRMDataset("standard", "10Gi"),
+			ds:      newOSRMDataset(),
 			wantErr: false,
 		},
 		{
 			name:     "storageClassName nil on PVC",
 			pvc:      newTestPVCNoStorageClass("10Gi", corev1.ReadWriteOnce),
-			ds:       newOSRMDataset("standard", "10Gi"),
+			ds:       newOSRMDataset(),
 			wantErr:  true,
 			errMatch: "storageClassName",
 		},
 		{
 			name:     "storageClassName mismatch",
 			pvc:      newTestPVC("premium", "10Gi", corev1.ReadWriteOnce),
-			ds:       newOSRMDataset("standard", "10Gi"),
+			ds:       newOSRMDataset(),
 			wantErr:  true,
 			errMatch: "storageClassName",
 		},
 		{
 			name:     "size too small",
 			pvc:      newTestPVC("standard", "5Gi", corev1.ReadWriteOnce),
-			ds:       newOSRMDataset("standard", "10Gi"),
+			ds:       newOSRMDataset(),
 			wantErr:  true,
 			errMatch: "storage size too small",
 		},
 		{
 			name:    "size equal - success",
 			pvc:     newTestPVC("standard", "10Gi", corev1.ReadWriteOnce),
-			ds:      newOSRMDataset("standard", "10Gi"),
+			ds:      newOSRMDataset(),
 			wantErr: false,
 		},
 		{
 			name:     "missing ReadWriteOnce",
 			pvc:      newTestPVC("standard", "10Gi", corev1.ReadOnlyMany),
-			ds:       newOSRMDataset("standard", "10Gi"),
+			ds:       newOSRMDataset(),
 			wantErr:  true,
 			errMatch: "ReadWriteOnce",
 		},
 		{
 			name:     "empty access modes",
 			pvc:      newTestPVC("standard", "10Gi"),
-			ds:       newOSRMDataset("standard", "10Gi"),
+			ds:       newOSRMDataset(),
 			wantErr:  true,
 			errMatch: "ReadWriteOnce",
 		},
@@ -304,7 +310,7 @@ func newTestPVC(storageClassName string, size string, accessModes ...corev1.Pers
 	return &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-pvc",
-			Namespace: "default",
+			Namespace: defaultNamespace,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      accessModes,
@@ -324,7 +330,7 @@ func newTestPVCNoStorageClass(size string, accessModes ...corev1.PersistentVolum
 	return &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-pvc",
-			Namespace: "default",
+			Namespace: defaultNamespace,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      accessModes,
@@ -354,16 +360,16 @@ func ownedPVC(ds *osrmv1alpha1.OSRMDataset, storageClassName, size string, acces
 	return pvc
 }
 
-func newOSRMDataset(storageClassName string, size string) *osrmv1alpha1.OSRMDataset {
+func newOSRMDataset() *osrmv1alpha1.OSRMDataset {
 	return &osrmv1alpha1.OSRMDataset{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-ds",
-			Namespace: "default",
+			Namespace: defaultNamespace,
 		},
 		Spec: osrmv1alpha1.OSRMDatasetSpec{
 			Storage: osrmv1alpha1.StorageSpec{
-				StorageClassName: storageClassName,
-				Size:             resource.MustParse(size),
+				StorageClassName: testStorageClass,
+				Size:             resource.MustParse("10Gi"),
 			},
 		},
 	}

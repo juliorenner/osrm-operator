@@ -14,7 +14,26 @@ spec:
     singular: osrmdataset
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .spec.region
+      name: Region
+      type: string
+    - jsonPath: .spec.profile
+      name: Profile
+      type: string
+    - jsonPath: .spec.sourceDate
+      name: SourceDate
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: OSRMDataset is the Schema for the osrmdatasets API
@@ -39,6 +58,12 @@ spec:
           spec:
             description: spec defines the desired state of OSRMDataset
             properties:
+              backendVersion:
+                default: latest
+                description: |-
+                  BackendVersion is the OSRM backend image tag used to compile and serve the
+                  dataset. Defaults to "latest".
+                type: string
               profile:
                 default: car
                 description: Profile defines the routing profile to use for the OSRMDataset.
@@ -52,6 +77,15 @@ spec:
                 description: Region defines the data region to be made available by
                   the OSRMDataset.
                 pattern: ^[a-z-]+(/[a-z-]+)*$
+                type: string
+              sourceDate:
+                description: |-
+                  SourceDate is the Geofabrik snapshot date the dataset is built from, in
+                  YYMMDD format (e.g. "260711"). The download URL is derived as
+                  {region}-<SourceDate>.osm.pbf — an immutable dated snapshot retained by
+                  Geofabrik for ~90 days. Populated by the OSRMDeployment reconciler at
+                  Create time.
+                pattern: ^[0-9]{6}$
                 type: string
               storage:
                 description: Storage defines the storage configuration for the OSRMDataset.
@@ -82,8 +116,10 @@ spec:
                 - message: storage is immutable
                   rule: self == oldSelf
             required:
+            - backendVersion
             - profile
             - region
+            - sourceDate
             - storage
             type: object
           status:

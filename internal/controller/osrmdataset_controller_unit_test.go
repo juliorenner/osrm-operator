@@ -1,0 +1,178 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/compiler"
+	"github.com/juliorenner/osrm-operator/internal/storage"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	ctrl "sigs.k8s.io/controller-runtime/pkg/reconcile"
+)
+
+func unitScheme(t *testing.T) *runtime.Scheme {
+	s := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		osrmv1alpha1.AddToScheme, corev1.AddToScheme, batchv1.AddToScheme,
+	} {
+		if err := add(s); err != nil {
+			t.Fatalf("failed to build scheme: %v", err)
+		}
+	}
+	return s
+}
+
+func unitDataset() *osrmv1alpha1.OSRMDataset {
+	return &osrmv1alpha1.OSRMDataset{
+		ObjectMeta: metav1.ObjectMeta{Name: "ds", Namespace: "default", UID: "uid"},
+		Spec: osrmv1alpha1.OSRMDatasetSpec{
+			Region:     "europe/germany",
+			Profile:    "car",
+			SourceDate: "260713",
+			Storage: osrmv1alpha1.StorageSpec{
+				StorageClassName: "standard",
+				Size:             resource.MustParse("10Gi"),
+			},
+		},
+	}
+}
+
+func newFakeReconciler(c client.Client, s *runtime.Scheme, rec events.EventRecorder) *OSRMDatasetReconciler {
+	return &OSRMDatasetReconciler{
+		Client:          c,
+		Scheme:          s,
+		StorageHandler:  storage.New(c, s),
+		CompilerHandler: compiler.New(c, s),
+		Recorder:        rec,
+	}
+}
+
+// drainEvent returns the next buffered event string, or "" if none.
+func drainEvent(rec *events.FakeRecorder) string {
+	select {
+	case e := <-rec.Events:
+		return e
+	default:
+		return ""
+	}
+}
+
+func readyReason(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset) string {
+	t.Helper()
+	got := &osrmv1alpha1.OSRMDataset{}
+	if err := c.Get(context.Background(), types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
+		t.Fatalf("get dataset: %v", err)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionReady))
+	if cond == nil {
+		t.Fatal("expected a Ready condition")
+	}
+	if cond.Status != metav1.ConditionFalse {
+		t.Errorf("Ready status = %q, want False", cond.Status)
+	}
+	return cond.Reason
+}
+
+func TestReconcileJobFailed(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+	failedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: compiler.GetCompileJobName(ds.Name), Namespace: ds.Namespace},
+		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
+			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
+		}},
+	}
+
+	s := unitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, failedJob).
+		Build()
+
+	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue (terminal failure)", result)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonCompileJobFailed) {
+		t.Errorf("Ready reason = %q, want %q", reason, ReasonCompileJobFailed)
+	}
+	if e := drainEvent(rec); !strings.Contains(e, string(EventCompileJobFailed)) {
+		t.Errorf("event %q should mention %q", e, EventCompileJobFailed)
+	}
+}
+
+func TestReconcileTransientBuildVolumeError(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+
+	s := unitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds).
+		WithInterceptorFuncs(interceptor.Funcs{
+			// Fail only PVC reads; the dataset Get must still succeed.
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
+				obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+					return apierrors.NewInternalError(errors.New("boom"))
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+
+	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err == nil {
+		t.Fatal("expected an error so the request is requeued with backoff")
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want empty (backoff comes from the returned error)", result)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonBuildVolumeSyncFailed) {
+		t.Errorf("Ready reason = %q, want %q", reason, ReasonBuildVolumeSyncFailed)
+	}
+	if e := drainEvent(rec); !strings.Contains(e, string(EventBuildVolumeSyncFailed)) {
+		t.Errorf("event %q should mention %q", e, EventBuildVolumeSyncFailed)
+	}
+}

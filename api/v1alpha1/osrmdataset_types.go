@@ -36,6 +36,21 @@ type OSRMDatasetSpec struct {
 	// +required
 	Profile string `json:"profile,omitempty"`
 
+	// SourceDate is the Geofabrik snapshot date the dataset is built from, in
+	// YYMMDD format (e.g. "260711"). The download URL is derived as
+	// {region}-<SourceDate>.osm.pbf — an immutable dated snapshot retained by
+	// Geofabrik for ~90 days. Populated by the OSRMDeployment reconciler at
+	// Create time.
+	// +kubebuilder:validation:Pattern=`^[0-9]{6}$`
+	// +required
+	SourceDate string `json:"sourceDate"`
+
+	// BackendVersion is the OSRM backend image tag used to compile and serve the
+	// dataset. Defaults to "latest".
+	// +kubebuilder:default=latest
+	// +required
+	BackendVersion string `json:"backendVersion,omitempty"`
+
 	// Storage defines the storage configuration for the OSRMDataset.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storage is immutable"
 	// +required
@@ -64,6 +79,12 @@ type OSRMDatasetStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// +kubebuilder:printcolumn:name="Region",type=string,JSONPath=`.spec.region`
+// +kubebuilder:printcolumn:name="Profile",type=string,JSONPath=`.spec.profile`
+// +kubebuilder:printcolumn:name="SourceDate",type=string,JSONPath=`.spec.sourceDate`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // OSRMDataset is the Schema for the osrmdatasets API
 type OSRMDataset struct {

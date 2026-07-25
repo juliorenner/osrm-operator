@@ -197,6 +197,10 @@ kind-load: ## Build the manager image and load it into the Kind cluster (overrid
 kind-deploy: kind-load ## Build+load the image, install CRDs, and deploy the operator into your Kind cluster.
 	$(MAKE) install
 	$(MAKE) deploy IMG=$(DEV_IMG)
+	# The image tag is fixed (:dev), so `kubectl apply` sees an unchanged Deployment and
+	# never rolls out. Force a restart so the freshly loaded image is actually picked up.
+	"$(KUBECTL)" -n osrm-operator-system rollout restart deployment/osrm-operator-controller-manager
+	"$(KUBECTL)" -n osrm-operator-system rollout status deployment/osrm-operator-controller-manager
 
 .PHONY: kind-redeploy
 kind-redeploy: kind-load ## Rebuild+reload the image and restart the running controller (fast iteration loop).

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -19,6 +20,11 @@ type StorageHandler struct {
 func New(c client.Client, s *runtime.Scheme) *StorageHandler {
 	return &StorageHandler{k8sHandler: newKubernetesHandler(c, s)}
 }
+
+var (
+	ErrBuildVolumeConflict = errors.New("build PVC exists but is not owned by OSRMDataset")
+	ErrBuildVolumeInvalid  = errors.New("build PVC spec does not match the OSRMDataset requirements")
+)
 
 // Step 1 — Create PVC (RWO, requested size).
 
@@ -42,10 +48,10 @@ func (s *StorageHandler) SyncBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRM
 
 	if exists {
 		if !metav1.IsControlledBy(pvc, ds) {
-			return fmt.Errorf("PVC exists but not owned by dataset")
+			return ErrBuildVolumeConflict
 		}
 		if err := validateBuildPVC(pvc, ds); err != nil {
-			return fmt.Errorf("validating build PVC: %w", err)
+			return fmt.Errorf("%w: %w", ErrBuildVolumeInvalid, err)
 		}
 		return nil
 	}
