@@ -119,13 +119,13 @@ func assertPodFailurePolicy(t *testing.T, job *batchv1.Job) {
 	}
 }
 
-func TestSyncJobCreatesJob(t *testing.T) {
+func TestReconcileCreatesJob(t *testing.T) {
 	ctx := context.Background()
 	ds := newOSRMDataset()
 
 	h := setup(t, ds)
 
-	phase, err := h.SyncJob(ctx, ds)
+	phase, err := h.Reconcile(ctx, ds)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestSyncJobCreatesJob(t *testing.T) {
 	// Fetch the created Job and inspect its shape.
 	job := &batchv1.Job{}
 	key := client.ObjectKey{Name: GetCompileJobName(ds.Name), Namespace: ds.Namespace}
-	if err := h.k8sHandler.client.Get(ctx, key, job); err != nil {
+	if err := h.k8s.client.Get(ctx, key, job); err != nil {
 		t.Fatalf("job not found: %v", err)
 	}
 
@@ -190,7 +190,7 @@ func TestSyncJobCreatesJob(t *testing.T) {
 	}
 }
 
-func TestSyncJobPhase(t *testing.T) {
+func TestReconcilePhase(t *testing.T) {
 	ctx := context.Background()
 
 	tests := []struct {
@@ -211,7 +211,7 @@ func TestSyncJobPhase(t *testing.T) {
 
 			h := setup(t, ds, job)
 
-			phase, err := h.SyncJob(ctx, ds)
+			phase, err := h.Reconcile(ctx, ds)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -222,7 +222,7 @@ func TestSyncJobPhase(t *testing.T) {
 	}
 }
 
-func TestSyncJobErrors(t *testing.T) {
+func TestReconcileErrors(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("wraps Get failure", func(t *testing.T) {
@@ -235,7 +235,7 @@ func TestSyncJobErrors(t *testing.T) {
 			},
 		}, ds)
 
-		_, err := h.SyncJob(ctx, ds)
+		_, err := h.Reconcile(ctx, ds)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -257,7 +257,7 @@ func TestSyncJobErrors(t *testing.T) {
 			},
 		}, ds)
 
-		_, err := h.SyncJob(ctx, ds)
+		_, err := h.Reconcile(ctx, ds)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}

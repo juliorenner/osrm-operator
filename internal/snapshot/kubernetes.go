@@ -13,16 +13,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
-type K8SHandler struct {
+type k8sHandler struct {
 	client client.Client
 	scheme *runtime.Scheme
 }
 
-func newK8sHandler(c client.Client, s *runtime.Scheme) *K8SHandler {
-	return &K8SHandler{c, s}
+func newK8sHandler(c client.Client, s *runtime.Scheme) *k8sHandler {
+	return &k8sHandler{c, s}
 }
 
-func (k *K8SHandler) GetSnapshot(ctx context.Context, key client.ObjectKey) (*snapshotv1.VolumeSnapshot, bool, error) {
+func (k *k8sHandler) getSnapshot(ctx context.Context, key client.ObjectKey) (*snapshotv1.VolumeSnapshot, bool, error) {
 	snap := &snapshotv1.VolumeSnapshot{}
 	err := k.client.Get(ctx, key, snap)
 
@@ -38,7 +38,7 @@ func (k *K8SHandler) GetSnapshot(ctx context.Context, key client.ObjectKey) (*sn
 
 // CreateSnapshot creates a VolumeSnapshot of the dataset's build PVC. The snapshot
 // takes the bare dataset name and is controller-owned by the OSRMDataset.
-func (k *K8SHandler) CreateSnapshot(ctx context.Context, ds *v1alpha1.OSRMDataset) (*snapshotv1.VolumeSnapshot, error) {
+func (k *k8sHandler) createSnapshot(ctx context.Context, ds *v1alpha1.OSRMDataset) (*snapshotv1.VolumeSnapshot, error) {
 	snap := &snapshotv1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      ds.Name,
@@ -64,7 +64,7 @@ func (k *K8SHandler) CreateSnapshot(ctx context.Context, ds *v1alpha1.OSRMDatase
 }
 
 // snapshotClassExists reports whether the named cluster-scoped VolumeSnapshotClass exists.
-func (k *K8SHandler) snapshotClassExists(ctx context.Context, name string) (bool, error) {
+func (k *k8sHandler) snapshotClassExists(ctx context.Context, name string) (bool, error) {
 	vsc := &snapshotv1.VolumeSnapshotClass{}
 	err := k.client.Get(ctx, client.ObjectKey{Name: name}, vsc)
 

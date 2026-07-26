@@ -15,16 +15,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
-type K8SHandler struct {
+type k8sHandler struct {
 	client client.Client
 	scheme *runtime.Scheme
 }
 
-func newK8sHandler(c client.Client, s *runtime.Scheme) *K8SHandler {
-	return &K8SHandler{c, s}
+func newK8sHandler(c client.Client, s *runtime.Scheme) *k8sHandler {
+	return &k8sHandler{c, s}
 }
 
-func (k *K8SHandler) GetJob(ctx context.Context, key client.ObjectKey) (*batchv1.Job, bool, error) {
+func (k *k8sHandler) getJob(ctx context.Context, key client.ObjectKey) (*batchv1.Job, bool, error) {
 	job := &batchv1.Job{}
 	err := k.client.Get(ctx, key, job)
 
@@ -41,7 +41,7 @@ func (k *K8SHandler) GetJob(ctx context.Context, key client.ObjectKey) (*batchv1
 // CreateCompileJob builds and creates the compile Job for the dataset. The Job
 // mounts the build PVC at /data and runs the download + osrm-extract +
 // osrm-contract script. The OSRMDataset owns the Job via a controller reference.
-func (k *K8SHandler) CreateCompileJob(ctx context.Context, ds *v1alpha1.OSRMDataset) (*batchv1.Job, error) {
+func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMDataset) (*batchv1.Job, error) {
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      GetCompileJobName(ds.Name),

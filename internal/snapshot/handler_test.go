@@ -69,13 +69,13 @@ func existingSnapshot(ds *osrmv1alpha1.OSRMDataset, status *snapshotv1.VolumeSna
 	}
 }
 
-func TestSyncSnapshotCreates(t *testing.T) {
+func TestReconcileCreates(t *testing.T) {
 	ctx := context.Background()
 	ds := newDataset()
 
 	h := setup(t, ds)
 
-	phase, err := h.SyncSnapshot(ctx, ds)
+	phase, err := h.Reconcile(ctx, ds)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestSyncSnapshotCreates(t *testing.T) {
 
 	snap := &snapshotv1.VolumeSnapshot{}
 	key := client.ObjectKey{Name: ds.Name, Namespace: ds.Namespace}
-	if err := h.k8sHandler.client.Get(ctx, key, snap); err != nil {
+	if err := h.k8s.client.Get(ctx, key, snap); err != nil {
 		t.Fatalf("snapshot not found: %v", err)
 	}
 	if !metav1.IsControlledBy(snap, ds) {
@@ -98,7 +98,7 @@ func TestSyncSnapshotCreates(t *testing.T) {
 	}
 }
 
-func TestSyncSnapshotPhase(t *testing.T) {
+func TestReconcilePhase(t *testing.T) {
 	ctx := context.Background()
 	ready, notReady := true, false
 
@@ -118,7 +118,7 @@ func TestSyncSnapshotPhase(t *testing.T) {
 			ds := newDataset()
 			h := setup(t, ds, existingSnapshot(ds, tt.status))
 
-			phase, err := h.SyncSnapshot(ctx, ds)
+			phase, err := h.Reconcile(ctx, ds)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -129,7 +129,7 @@ func TestSyncSnapshotPhase(t *testing.T) {
 	}
 }
 
-func TestSyncSnapshotClassNotFound(t *testing.T) {
+func TestReconcileClassNotFound(t *testing.T) {
 	ctx := context.Background()
 	ds := newDataset()
 	className := "missing-class"
@@ -137,13 +137,13 @@ func TestSyncSnapshotClassNotFound(t *testing.T) {
 
 	h := setup(t, ds) // class not seeded
 
-	_, err := h.SyncSnapshot(ctx, ds)
+	_, err := h.Reconcile(ctx, ds)
 	if !errors.Is(err, ErrSnapshotClassNotFound) {
 		t.Errorf("error = %v, want ErrSnapshotClassNotFound", err)
 	}
 }
 
-func TestSyncSnapshotClassPresent(t *testing.T) {
+func TestReconcileClassPresent(t *testing.T) {
 	ctx := context.Background()
 	ds := newDataset()
 	className := "present-class"
@@ -155,7 +155,7 @@ func TestSyncSnapshotClassPresent(t *testing.T) {
 
 	h := setup(t, ds, class)
 
-	phase, err := h.SyncSnapshot(ctx, ds)
+	phase, err := h.Reconcile(ctx, ds)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestSyncSnapshotClassPresent(t *testing.T) {
 	}
 }
 
-func TestSyncSnapshotErrors(t *testing.T) {
+func TestReconcileErrors(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("wraps Get failure", func(t *testing.T) {
@@ -179,7 +179,7 @@ func TestSyncSnapshotErrors(t *testing.T) {
 			},
 		}, ds)
 
-		_, err := h.SyncSnapshot(ctx, ds)
+		_, err := h.Reconcile(ctx, ds)
 		if err == nil || !apierrors.IsInternalError(err) {
 			t.Errorf("expected a wrapped InternalError, got %T: %v", err, err)
 		}
@@ -194,7 +194,7 @@ func TestSyncSnapshotErrors(t *testing.T) {
 			},
 		}, ds)
 
-		_, err := h.SyncSnapshot(ctx, ds)
+		_, err := h.Reconcile(ctx, ds)
 		if err == nil || !apierrors.IsInternalError(err) {
 			t.Errorf("expected a wrapped InternalError, got %T: %v", err, err)
 		}

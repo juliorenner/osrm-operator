@@ -12,16 +12,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
-type K8SHandler struct {
+type k8sHandler struct {
 	client client.Client
 	scheme *runtime.Scheme
 }
 
-func newKubernetesHandler(c client.Client, s *runtime.Scheme) *K8SHandler {
-	return &K8SHandler{c, s}
+func newK8sHandler(c client.Client, s *runtime.Scheme) *k8sHandler {
+	return &k8sHandler{c, s}
 }
 
-func (k *K8SHandler) GetPVC(ctx context.Context, key client.ObjectKey) (*corev1.PersistentVolumeClaim, bool, error) {
+func (k *k8sHandler) getPVC(ctx context.Context, key client.ObjectKey) (*corev1.PersistentVolumeClaim, bool, error) {
 	pvc := &corev1.PersistentVolumeClaim{}
 	err := k.client.Get(ctx, key, pvc)
 
@@ -35,21 +35,7 @@ func (k *K8SHandler) GetPVC(ctx context.Context, key client.ObjectKey) (*corev1.
 	return pvc, true, err
 }
 
-func (k *K8SHandler) GetPV(ctx context.Context, key client.ObjectKey) (*corev1.PersistentVolume, bool, error) {
-	pv := &corev1.PersistentVolume{}
-	err := k.client.Get(ctx, key, pv)
-
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-
-	return pv, true, err
-}
-
-func (k *K8SHandler) CreateBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) (*corev1.PersistentVolumeClaim, error) {
+func (k *k8sHandler) createBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) (*corev1.PersistentVolumeClaim, error) {
 	pvc := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      GetBuildStorageName(ds.Name),

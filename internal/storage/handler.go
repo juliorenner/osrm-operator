@@ -14,11 +14,11 @@ import (
 )
 
 type StorageHandler struct {
-	k8sHandler *K8SHandler
+	k8s *k8sHandler
 }
 
 func New(c client.Client, s *runtime.Scheme) *StorageHandler {
-	return &StorageHandler{k8sHandler: newKubernetesHandler(c, s)}
+	return &StorageHandler{k8s: newK8sHandler(c, s)}
 }
 
 var (
@@ -37,10 +37,10 @@ var (
 // - Name: derived from dataset name — e.g. <datasetName>-build.
 // - Condition during this step: Ready=False, Reason=CreatingBuildVolume.
 
-func (s *StorageHandler) SyncBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
+func (s *StorageHandler) Reconcile(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
 	key := client.ObjectKey{Name: GetBuildStorageName(ds.Name), Namespace: ds.Namespace}
 
-	pvc, exists, err := s.k8sHandler.GetPVC(ctx, key)
+	pvc, exists, err := s.k8s.getPVC(ctx, key)
 
 	if err != nil {
 		return fmt.Errorf("checking if PVC exists: %w", err)
@@ -56,7 +56,7 @@ func (s *StorageHandler) SyncBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRM
 		return nil
 	}
 
-	if _, err := s.k8sHandler.CreateBuildPVC(ctx, ds); err != nil {
+	if _, err := s.k8s.createBuildPVC(ctx, ds); err != nil {
 		return fmt.Errorf("creating build PVC: %w", err)
 	}
 

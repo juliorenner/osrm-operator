@@ -135,7 +135,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}()
 
 	// Step 1 — Create PVC (RWO, requested size).
-	if err := r.StorageHandler.SyncBuildPVC(ctx, ds); err != nil {
+	if err := r.StorageHandler.Reconcile(ctx, ds); err != nil {
 		switch {
 		case errors.Is(err, storage.ErrBuildVolumeConflict):
 			r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeConflict, err.Error())
@@ -176,7 +176,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// pod status if you want the finer granularity, or just collapse to Reason=Compiling
 	// for the whole Job.)
 
-	jobPhase, err := r.CompilerHandler.SyncJob(ctx, ds)
+	jobPhase, err := r.CompilerHandler.Reconcile(ctx, ds)
 	if err != nil {
 		r.setReady(ds, metav1.ConditionFalse, ReasonCompileJobSyncFailed, err.Error())
 		r.triggerWarningEvent(ds, EventCompileJobSyncFailed, err.Error())
@@ -196,7 +196,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// Step 3 — Snapshot the build PVC once the Job has succeeded. The snapshot is the
 	// dataset's durable artifact; the controller wakes on the VolumeSnapshot via Owns and
 	// waits for readyToUse before marking the dataset Ready.
-	snapPhase, err := r.SnapshotHandler.SyncSnapshot(ctx, ds)
+	snapPhase, err := r.SnapshotHandler.Reconcile(ctx, ds)
 	if err != nil {
 		if errors.Is(err, snapshot.ErrSnapshotClassNotFound) {
 			r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotClassNotFound, err.Error())

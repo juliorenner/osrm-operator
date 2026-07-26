@@ -26,19 +26,19 @@ const (
 )
 
 type SnapshotHandler struct {
-	k8sHandler *K8SHandler
+	k8s *k8sHandler
 }
 
 func New(c client.Client, s *runtime.Scheme) *SnapshotHandler {
 	return &SnapshotHandler{newK8sHandler(c, s)}
 }
 
-// SyncSnapshot ensures the VolumeSnapshot exists and reports its phase. When the dataset
+// Reconcile ensures the VolumeSnapshot exists and reports its phase. When the dataset
 // names a VolumeSnapshotClass that is absent it returns ErrSnapshotClassNotFound; a missing
 // snapshot is created and SnapshotPending is returned.
-func (s *SnapshotHandler) SyncSnapshot(ctx context.Context, ds *v1alpha1.OSRMDataset) (SnapshotPhase, error) {
+func (s *SnapshotHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDataset) (SnapshotPhase, error) {
 	if name := ds.Spec.Storage.SnapshotClassName; name != nil {
-		exists, err := s.k8sHandler.snapshotClassExists(ctx, *name)
+		exists, err := s.k8s.snapshotClassExists(ctx, *name)
 		if err != nil {
 			return "", fmt.Errorf("checking snapshot class: %w", err)
 		}
@@ -48,7 +48,7 @@ func (s *SnapshotHandler) SyncSnapshot(ctx context.Context, ds *v1alpha1.OSRMDat
 	}
 
 	key := client.ObjectKey{Name: ds.Name, Namespace: ds.Namespace}
-	snap, exists, err := s.k8sHandler.GetSnapshot(ctx, key)
+	snap, exists, err := s.k8s.getSnapshot(ctx, key)
 	if err != nil {
 		return "", fmt.Errorf("retrieving snapshot: %w", err)
 	}
@@ -57,7 +57,7 @@ func (s *SnapshotHandler) SyncSnapshot(ctx context.Context, ds *v1alpha1.OSRMDat
 		return snapshotPhase(snap), nil
 	}
 
-	if _, err := s.k8sHandler.CreateSnapshot(ctx, ds); err != nil {
+	if _, err := s.k8s.createSnapshot(ctx, ds); err != nil {
 		return "", fmt.Errorf("creating snapshot: %w", err)
 	}
 
