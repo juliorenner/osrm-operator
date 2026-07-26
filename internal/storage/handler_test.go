@@ -52,7 +52,7 @@ func setupWithInterceptor(t *testing.T, interceptorFns interceptor.Funcs, initia
 	return New(c, s)
 }
 
-func TestSyncBuildPVC(t *testing.T) {
+func TestReconcile(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("creates PVC when missing", func(t *testing.T) {
@@ -61,7 +61,7 @@ func TestSyncBuildPVC(t *testing.T) {
 
 		h := setup(t)
 
-		if err := h.SyncBuildPVC(ctx, ds); err != nil {
+		if err := h.Reconcile(ctx, ds); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
@@ -72,7 +72,7 @@ func TestSyncBuildPVC(t *testing.T) {
 			Namespace: ds.Namespace,
 		}
 
-		if err := h.k8sHandler.client.Get(ctx, key, pvc); err != nil {
+		if err := h.k8s.client.Get(ctx, key, pvc); err != nil {
 			t.Fatalf("PVC not found: %v", err)
 		}
 
@@ -96,7 +96,7 @@ func TestSyncBuildPVC(t *testing.T) {
 
 		h := setup(t, existing)
 
-		if err := h.SyncBuildPVC(ctx, ds); err != nil {
+		if err := h.Reconcile(ctx, ds); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
@@ -106,7 +106,7 @@ func TestSyncBuildPVC(t *testing.T) {
 			Name:      GetBuildStorageName(ds.Name),
 			Namespace: ds.Namespace,
 		}
-		if err := h.k8sHandler.client.Get(ctx, key, pvc); err != nil {
+		if err := h.k8s.client.Get(ctx, key, pvc); err != nil {
 			t.Fatalf("PVC not found: %v", err)
 		}
 		if *pvc.Spec.StorageClassName != "standard" {
@@ -122,7 +122,7 @@ func TestSyncBuildPVC(t *testing.T) {
 
 		h := setup(t, existing)
 
-		err := h.SyncBuildPVC(ctx, ds)
+		err := h.Reconcile(ctx, ds)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -149,7 +149,7 @@ func TestSyncBuildPVC(t *testing.T) {
 
 		h := setup(t, conflicting)
 
-		err := h.SyncBuildPVC(ctx, ds)
+		err := h.Reconcile(ctx, ds)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -169,7 +169,7 @@ func TestSyncBuildPVC(t *testing.T) {
 
 		h := setup(t, orphan)
 
-		err := h.SyncBuildPVC(ctx, ds)
+		err := h.Reconcile(ctx, ds)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -187,7 +187,7 @@ func TestSyncBuildPVC(t *testing.T) {
 			},
 		})
 
-		err := h.SyncBuildPVC(t.Context(), ds)
+		err := h.Reconcile(t.Context(), ds)
 
 		if err == nil {
 			t.Fatal("expected error, got nil")
@@ -208,7 +208,7 @@ func TestSyncBuildPVC(t *testing.T) {
 			},
 		}, ds)
 
-		err := h.SyncBuildPVC(t.Context(), ds)
+		err := h.Reconcile(t.Context(), ds)
 
 		if err == nil {
 			t.Fatal("expected error, got nil")

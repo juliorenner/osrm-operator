@@ -22,21 +22,21 @@ const (
 )
 
 type CompilerHandler struct {
-	k8sHandler *K8SHandler
+	k8s *k8sHandler
 }
 
 func New(c client.Client, s *runtime.Scheme) *CompilerHandler {
 	return &CompilerHandler{newK8sHandler(c, s)}
 }
 
-// SyncJob ensures the compile Job exists and reports its phase. When the Job is
+// Reconcile ensures the compile Job exists and reports its phase. When the Job is
 // missing it is created and JobRunning is returned; otherwise the phase is read
 // from the Job's conditions so that a failed compile is surfaced rather than
 // looping forever.
-func (c *CompilerHandler) SyncJob(ctx context.Context, ds *v1alpha1.OSRMDataset) (JobPhase, error) {
+func (c *CompilerHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDataset) (JobPhase, error) {
 	key := client.ObjectKey{Name: GetCompileJobName(ds.Name), Namespace: ds.Namespace}
 
-	job, exists, err := c.k8sHandler.GetJob(ctx, key)
+	job, exists, err := c.k8s.getJob(ctx, key)
 	if err != nil {
 		return "", fmt.Errorf("retrieving compile job: %w", err)
 	}
@@ -45,7 +45,7 @@ func (c *CompilerHandler) SyncJob(ctx context.Context, ds *v1alpha1.OSRMDataset)
 		return jobPhase(job), nil
 	}
 
-	if _, err := c.k8sHandler.CreateCompileJob(ctx, ds); err != nil {
+	if _, err := c.k8s.createCompileJob(ctx, ds); err != nil {
 		return "", fmt.Errorf("creating compile job: %w", err)
 	}
 

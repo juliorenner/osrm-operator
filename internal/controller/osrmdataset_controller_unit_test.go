@@ -24,7 +24,9 @@ import (
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
+	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
+	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -43,7 +45,7 @@ import (
 func unitScheme(t *testing.T) *runtime.Scheme {
 	s := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
-		osrmv1alpha1.AddToScheme, corev1.AddToScheme, batchv1.AddToScheme,
+		osrmv1alpha1.AddToScheme, corev1.AddToScheme, batchv1.AddToScheme, snapshotv1.AddToScheme,
 	} {
 		if err := add(s); err != nil {
 			t.Fatalf("failed to build scheme: %v", err)
@@ -73,6 +75,7 @@ func newFakeReconciler(c client.Client, s *runtime.Scheme, rec events.EventRecor
 		Scheme:          s,
 		StorageHandler:  storage.New(c, s),
 		CompilerHandler: compiler.New(c, s),
+		SnapshotHandler: snapshot.New(c, s),
 		Recorder:        rec,
 	}
 }
@@ -174,5 +177,128 @@ func TestReconcileTransientBuildVolumeError(t *testing.T) {
 	}
 	if e := drainEvent(rec); !strings.Contains(e, string(EventBuildVolumeSyncFailed)) {
 		t.Errorf("event %q should mention %q", e, EventBuildVolumeSyncFailed)
+	}
+}
+
+// readyCondition returns the dataset's Ready condition without asserting its status.
+func readyCondition(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset) *metav1.Condition {
+	t.Helper()
+	got := &osrmv1alpha1.OSRMDataset{}
+	if err := c.Get(context.Background(), types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
+		t.Fatalf("get dataset: %v", err)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionReady))
+	if cond == nil {
+		t.Fatal("expected a Ready condition")
+	}
+	return cond
+}
+
+// succeededJob is a compile Job carrying JobComplete=True, so reconcile advances to Step 3.
+func succeededJob(ds *osrmv1alpha1.OSRMDataset) *batchv1.Job {
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: compiler.GetCompileJobName(ds.Name), Namespace: ds.Namespace},
+		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+		}},
+	}
+}
+
+func readySnapshot(ds *osrmv1alpha1.OSRMDataset) *snapshotv1.VolumeSnapshot {
+	ready := true
+	return &snapshotv1.VolumeSnapshot{
+		ObjectMeta: metav1.ObjectMeta{Name: ds.Name, Namespace: ds.Namespace},
+		Status:     &snapshotv1.VolumeSnapshotStatus{ReadyToUse: &ready},
+	}
+}
+
+func TestReconcileSnapshotReady(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds), readySnapshot(ds)).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue", result)
+	}
+
+	cond := readyCondition(t, c, ds)
+	if cond.Status != metav1.ConditionTrue {
+		t.Errorf("Ready status = %q, want True", cond.Status)
+	}
+	if cond.Reason != string(ReasonReady) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, ReasonReady)
+	}
+}
+
+func TestReconcileSnapshotPending(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+
+	s := unitScheme(t)
+	// No snapshot seeded → reconcile creates it → SnapshotPending.
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds)).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue (Owns watch drives readiness)", result)
+	}
+
+	cond := readyCondition(t, c, ds)
+	if cond.Status != metav1.ConditionFalse || cond.Reason != string(ReasonCreatingSnapshot) {
+		t.Errorf("Ready = %q/%q, want False/%q", cond.Status, cond.Reason, ReasonCreatingSnapshot)
+	}
+
+	snap := &snapshotv1.VolumeSnapshot{}
+	if err := c.Get(ctx, types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, snap); err != nil {
+		t.Errorf("expected the snapshot to have been created: %v", err)
+	}
+}
+
+func TestReconcileSnapshotClassNotFound(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+	className := "missing-class"
+	ds.Spec.Storage.SnapshotClassName = &className
+
+	s := unitScheme(t)
+	// Succeeded Job, but the named VolumeSnapshotClass is not seeded.
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds)).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+	if cond := readyCondition(t, c, ds); cond.Reason != string(ReasonSnapshotClassNotFound) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, ReasonSnapshotClassNotFound)
 	}
 }
