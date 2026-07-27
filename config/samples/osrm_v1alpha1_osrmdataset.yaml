@@ -10,5 +10,9 @@ spec:
   profile: "car"
   sourceDate: "260724"
   storage:
-    storageClassName: standard
-    size: 10Gi
+    # Snapshot-capable CSI storage from `make kind-install-snapshot`. The default
+    # local-path StorageClass ("standard") cannot snapshot, so the pipeline would
+    # stall at Step 3.
+    storageClassName: csi-hostpath-sc
+    snapshotClassName: csi-hostpath-snapclass
+    size: 2Gi
