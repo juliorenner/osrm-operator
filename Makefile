@@ -222,9 +222,19 @@ kind-install-snapshot: ## Install the snapshot stack (external-snapshotter + csi
 	# external-snapshotter: CRDs + snapshot-controller
 	"$(KUBECTL)" apply -k "https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=$(SNAPSHOTTER_VERSION)"
 	"$(KUBECTL)" apply -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=$(SNAPSHOTTER_VERSION)"
-	# csi-driver-host-path (snapshot-capable) — its deploy script creates the driver + csi-hostpath-sc StorageClass
-	curl -fsSL "https://raw.githubusercontent.com/kubernetes-csi/csi-driver-host-path/$(CSI_HOSTPATH_VERSION)/deploy/kubernetes-latest/deploy.sh" | bash
-	# a VolumeSnapshotClass for that driver
+	# csi-driver-host-path (snapshot-capable) — its deploy.sh installs the CSI driver and a
+	# VolumeSnapshotClass (but NOT a StorageClass). The deploy.sh entrypoints and their manifest
+	# dirs are in-repo symlinks that raw.githubusercontent.com cannot resolve (piping the URL 404s),
+	# so shallow-clone the tag and run the script from the working tree where the symlinks resolve.
+	@tmpdir=$$(mktemp -d) && trap 'rm -rf "$$tmpdir"' EXIT && \
+		git clone --quiet --depth 1 --branch "$(CSI_HOSTPATH_VERSION)" \
+			-c advice.detachedHead=false \
+			https://github.com/kubernetes-csi/csi-driver-host-path.git "$$tmpdir" && \
+		"$$tmpdir/deploy/kubernetes-latest/deploy.sh"
+	# The StorageClass + VolumeSnapshotClass our sample datasets reference. The driver already
+	# ships an identical csi-hostpath-snapclass, so that apply is a harmless no-op; the StorageClass
+	# is the piece deploy.sh omits.
+	"$(KUBECTL)" apply -f config/samples/csi_hostpath_storageclass.yaml
 	"$(KUBECTL)" apply -f config/samples/snapshot_v1_volumesnapshotclass.yaml
 
 ##@ Dependencies

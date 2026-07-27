@@ -8,9 +8,10 @@ A Kubernetes operator that manages the full lifecycle of [OSRM](https://github.c
 rolling upgrades on a user-defined cadence, rollback, and garbage collection.
 
 > **Status: early implementation.** The `OSRMDataset` controller builds map data end-to-end today —
-> it provisions a build volume and runs the OSRM compile Job (`osrm-extract` + `osrm-contract`).
-> Snapshotting, serving, and the `OSRMDeployment` controller are still in progress. The design is
-> written up as [reviewable proposals](#design--proposals).
+> it provisions a build volume, runs the OSRM compile Job (`osrm-extract` + `osrm-contract`), and
+> snapshots the compiled volume as the dataset's durable artifact. Build-PVC cleanup, serving, and
+> the `OSRMDeployment` controller are still in progress. The design is written up as
+> [reviewable proposals](#design--proposals).
 
 ## What it does
 
@@ -49,7 +50,8 @@ kind create cluster --name osrm-dev
 # 2. Install the snapshot stack — REQUIRED. The operator snapshots the compiled data via the
 #    external-snapshotter VolumeSnapshot API, which isn't in a stock cluster (and the default
 #    local-path StorageClass can't snapshot). This installs external-snapshotter + a
-#    snapshot-capable CSI driver (csi-driver-host-path) and a VolumeSnapshotClass.
+#    snapshot-capable CSI driver (csi-driver-host-path), plus a StorageClass (csi-hostpath-sc)
+#    and VolumeSnapshotClass (csi-hostpath-snapclass) for it.
 make kind-install-snapshot DEV_KIND_CLUSTER=osrm-dev
 
 # 3. Build the manager image, load it into the cluster, install the CRDs, and deploy the operator.
@@ -119,6 +121,7 @@ load modes, ingress examples) will be tracked as their own numbered proposals.
 - [x] Design proposals (0001, 0002)
 - [x] Project scaffolding (kubebuilder)
 - [x] `OSRMDataset` controller — build volume + compile Job (Steps 1–2)
-- [ ] `OSRMDataset` controller — VolumeSnapshot + PVC cleanup (Steps 3–4)
+- [x] `OSRMDataset` controller — VolumeSnapshot (Step 3)
+- [ ] `OSRMDataset` controller — build-PVC cleanup (Step 4)
 - [ ] `OSRMDeployment` controller (rollout, cadence, rollback)
 - [ ] Serving resources (Deployment / Service / HPA / PDB)

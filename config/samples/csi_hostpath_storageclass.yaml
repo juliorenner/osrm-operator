@@ -1,0 +1,13 @@
+# StorageClass for local Kind testing with csi-driver-host-path.
+# NOT part of the operator's shipped manifests — the snapshot stack is a cluster
+# prerequisite (see proposal 0002 and `make kind-install-snapshot`). The driver's
+# own deploy.sh installs the CSI driver + a VolumeSnapshotClass but NOT a
+# StorageClass, so we provide the one our sample datasets reference.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: csi-hostpath-sc
+provisioner: hostpath.csi.k8s.io
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+allowVolumeExpansion: true
