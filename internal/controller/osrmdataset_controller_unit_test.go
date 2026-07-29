@@ -237,8 +237,93 @@ func TestReconcileSnapshotReady(t *testing.T) {
 	if cond.Status != metav1.ConditionTrue {
 		t.Errorf("Ready status = %q, want True", cond.Status)
 	}
-	if cond.Reason != string(ReasonReady) {
-		t.Errorf("Ready reason = %q, want %q", cond.Reason, ReasonReady)
+	if cond.Reason != string(ReasonFinished) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, ReasonFinished)
+	}
+
+	// Step 4 — the build PVC (created in Step 1) must be reclaimed once the snapshot is durable.
+	pvc := &corev1.PersistentVolumeClaim{}
+	err = c.Get(ctx, types.NamespacedName{Name: storage.GetBuildStorageName(ds.Name), Namespace: ds.Namespace}, pvc)
+	if !apierrors.IsNotFound(err) {
+		t.Errorf("build PVC should be deleted after readyToUse, get err = %v", err)
+	}
+}
+
+func TestReconcileTerminalShortCircuit(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+	// Already finished: Ready=True/Finished. No Job, snapshot, or PVC seeded.
+	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
+		Type:    string(ConditionReady),
+		Status:  metav1.ConditionTrue,
+		Reason:  string(ReasonFinished),
+		Message: "Dataset is ready",
+	})
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue (terminal short-circuit)", result)
+	}
+
+	// The pipeline must not re-run: no compile Job and no build PVC recreated.
+	job := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Name: compiler.GetCompileJobName(ds.Name), Namespace: ds.Namespace}, job); !apierrors.IsNotFound(err) {
+		t.Errorf("compile Job should not be created for a finished dataset, get err = %v", err)
+	}
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := c.Get(ctx, types.NamespacedName{Name: storage.GetBuildStorageName(ds.Name), Namespace: ds.Namespace}, pvc); !apierrors.IsNotFound(err) {
+		t.Errorf("build PVC should not be recreated for a finished dataset, get err = %v", err)
+	}
+}
+
+func TestReconcileBuildVolumeCleanupFailed(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+
+	s := unitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds), readySnapshot(ds)).
+		WithInterceptorFuncs(interceptor.Funcs{
+			// Fail only the build-PVC delete; everything else proceeds normally.
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+				opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+					return apierrors.NewInternalError(errors.New("boom"))
+				}
+				return cl.Delete(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err == nil {
+		t.Fatal("expected an error so the cleanup is retried with backoff")
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want empty (backoff comes from the returned error)", result)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonBuildVolumeCleanupFailed) {
+		t.Errorf("Ready reason = %q, want %q", reason, ReasonBuildVolumeCleanupFailed)
+	}
+	if e := drainEvent(rec); !strings.Contains(e, string(EventBuildVolumeCleanupFailed)) {
+		t.Errorf("event %q should mention %q", e, EventBuildVolumeCleanupFailed)
 	}
 }
 

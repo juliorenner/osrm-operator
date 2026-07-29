@@ -63,6 +63,18 @@ func (s *StorageHandler) Reconcile(ctx context.Context, ds *osrmv1alpha1.OSRMDat
 	return nil
 }
 
+// DeleteBuildPVC removes the dataset's build PVC. It is idempotent: an already-deleted
+// PVC is treated as success, so it is safe to call repeatedly (e.g. on reconcile retries).
+func (s *StorageHandler) DeleteBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
+	key := client.ObjectKey{Name: GetBuildStorageName(ds.Name), Namespace: ds.Namespace}
+
+	if err := s.k8s.deletePVC(ctx, key); err != nil {
+		return fmt.Errorf("deleting build PVC: %w", err)
+	}
+
+	return nil
+}
+
 func validateBuildPVC(pvc *corev1.PersistentVolumeClaim, ds *osrmv1alpha1.OSRMDataset) error {
 	// 1. StorageClassName — PVC field is *string, spec field is string
 	if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName != ds.Spec.Storage.StorageClassName {

@@ -92,7 +92,7 @@ func TestReconcile(t *testing.T) {
 	t.Run("no-op when valid PVC already exists", func(t *testing.T) {
 		ds := newOSRMDataset()
 		ds.UID = testUID
-		existing := ownedPVC(ds, "standard", "10Gi", corev1.ReadWriteOnce)
+		existing := ownedPVC(ds, "10Gi", corev1.ReadWriteOnce)
 
 		h := setup(t, existing)
 
@@ -118,7 +118,7 @@ func TestReconcile(t *testing.T) {
 		ds := newOSRMDataset()
 		ds.UID = testUID
 		// PVC exists with a smaller size than the spec requires
-		existing := ownedPVC(ds, "standard", "5Gi", corev1.ReadWriteOnce)
+		existing := ownedPVC(ds, "5Gi", corev1.ReadWriteOnce)
 
 		h := setup(t, existing)
 
@@ -214,6 +214,60 @@ func TestReconcile(t *testing.T) {
 			t.Fatal("expected error, got nil")
 		}
 
+		if !apierrors.IsInternalError(err) {
+			t.Errorf("expected an InternalError, got %v", err)
+		}
+	})
+}
+
+func TestDeleteBuildPVC(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("deletes an existing build PVC", func(t *testing.T) {
+		ds := newOSRMDataset()
+		ds.UID = testUID
+		existing := ownedPVC(ds, "10Gi", corev1.ReadWriteOnce)
+
+		h := setup(t, existing)
+
+		if err := h.DeleteBuildPVC(ctx, ds); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		pvc := &corev1.PersistentVolumeClaim{}
+		key := client.ObjectKey{Name: GetBuildStorageName(ds.Name), Namespace: ds.Namespace}
+		if err := h.k8s.client.Get(ctx, key, pvc); !apierrors.IsNotFound(err) {
+			t.Errorf("build PVC should be deleted, get err = %v", err)
+		}
+	})
+
+	t.Run("no-op when the PVC is already gone", func(t *testing.T) {
+		ds := newOSRMDataset()
+		ds.UID = testUID
+
+		h := setup(t) // nothing seeded
+
+		if err := h.DeleteBuildPVC(ctx, ds); err != nil {
+			t.Errorf("deleting an absent PVC should be a no-op, got %v", err)
+		}
+	})
+
+	t.Run("surfaces a non-NotFound delete error", func(t *testing.T) {
+		ds := newOSRMDataset()
+		ds.UID = testUID
+		existing := ownedPVC(ds, "10Gi", corev1.ReadWriteOnce)
+
+		h := setupWithInterceptor(t, interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+				opts ...client.DeleteOption) error {
+				return apierrors.NewInternalError(errors.New("test"))
+			},
+		}, existing)
+
+		err := h.DeleteBuildPVC(ctx, ds)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
 		if !apierrors.IsInternalError(err) {
 			t.Errorf("expected an InternalError, got %v", err)
 		}
@@ -346,8 +400,8 @@ func newTestPVCNoStorageClass(size string, accessModes ...corev1.PersistentVolum
 
 // ownedPVC builds a PVC named after the dataset and stamped with a proper
 // controller owner reference so IsControlledBy(pvc, ds) returns true.
-func ownedPVC(ds *osrmv1alpha1.OSRMDataset, storageClassName, size string, accessModes ...corev1.PersistentVolumeAccessMode) *corev1.PersistentVolumeClaim {
-	pvc := newTestPVC(storageClassName, size, accessModes...)
+func ownedPVC(ds *osrmv1alpha1.OSRMDataset, size string, accessModes ...corev1.PersistentVolumeAccessMode) *corev1.PersistentVolumeClaim {
+	pvc := newTestPVC(testStorageClass, size, accessModes...)
 	pvc.Name = GetBuildStorageName(ds.Name)
 	pvc.Namespace = ds.Namespace
 	pvc.OwnerReferences = []metav1.OwnerReference{{
