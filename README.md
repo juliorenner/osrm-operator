@@ -7,11 +7,11 @@ A Kubernetes operator that manages the full lifecycle of [OSRM](https://github.c
 (Open Source Routing Machine) servers: map-data download and compilation, storage provisioning,
 rolling upgrades on a user-defined cadence, rollback, and garbage collection.
 
-> **Status: early implementation.** The `OSRMDataset` controller builds map data end-to-end today —
-> it provisions a build volume, runs the OSRM compile Job (`osrm-extract` + `osrm-contract`), and
-> snapshots the compiled volume as the dataset's durable artifact. Build-PVC cleanup, serving, and
-> the `OSRMDeployment` controller are still in progress. The design is written up as
-> [reviewable proposals](#design--proposals).
+> **Status: early implementation.** The `OSRMDataset` controller runs the full build pipeline
+> end-to-end today — it provisions a build volume, runs the OSRM compile Job (`osrm-extract` +
+> `osrm-contract`), snapshots the result as the dataset's durable artifact, then reclaims the build
+> volume and marks the dataset `Finished`. Serving and the `OSRMDeployment` controller are still in
+> progress. The design is written up as [reviewable proposals](#design--proposals).
 
 ## What it does
 
@@ -28,15 +28,19 @@ flowchart TD
 
     Deploy["<b>OSRMDeployment (CR)</b> — user-facing<br/><br/>region, profile, replicas, backendVersion,<br/>updateInterval / window, resources"]
 
-    Dataset["<b>OSRMDataset (CR)</b> — internal, immutable<br/><br/>region, profile, sourceDate, backendVersion<br/>→ ReadOnly PVC"]
+    Dataset["<b>OSRMDataset (CR)</b> — internal, immutable<br/><br/>region, profile, sourceDate, backendVersion"]
+
+    Snapshot["<b>VolumeSnapshot</b><br/>durable artifact — snapshot-per-pod restore"]
+    Build["<b>Compile Job</b> + build PVC<br/>transient — reclaimed after snapshot"]
 
     Serving["<b>Serving resources</b><br/>Deployment + Service + HPA + PDB"]
-    Build["<b>Compile Job</b> + PVCs + cloud disk"]
 
     User -->|edits| Deploy
     Deploy -->|creates when due| Dataset
     Deploy -->|points active dataset| Serving
-    Dataset -->|owns| Build
+    Dataset -->|owns, transient| Build
+    Dataset -->|produces| Snapshot
+    Serving -->|restores per-pod from| Snapshot
 ```
 
 ## Quickstart (local Kind)
@@ -77,7 +81,7 @@ spec:
 EOF
 
 # 5. Watch it go: build PVC binds → compile Job runs osrm-extract + osrm-contract →
-#    VolumeSnapshot taken → Ready=True.
+#    VolumeSnapshot taken → build PVC reclaimed → Ready=True (Reason=Finished).
 kubectl get osrmdataset demo -w
 kubectl logs -n default -l job-name=demo-compile -f
 kubectl get volumesnapshot demo
@@ -122,6 +126,6 @@ load modes, ingress examples) will be tracked as their own numbered proposals.
 - [x] Project scaffolding (kubebuilder)
 - [x] `OSRMDataset` controller — build volume + compile Job (Steps 1–2)
 - [x] `OSRMDataset` controller — VolumeSnapshot (Step 3)
-- [ ] `OSRMDataset` controller — build-PVC cleanup (Step 4)
+- [x] `OSRMDataset` controller — build-PVC cleanup + terminal state (Step 4)
 - [ ] `OSRMDeployment` controller (rollout, cadence, rollback)
 - [ ] Serving resources (Deployment / Service / HPA / PDB)
