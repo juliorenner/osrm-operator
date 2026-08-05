@@ -117,7 +117,7 @@ kube-linter: kube-linter-bin kustomize manifests generate render-manifests ## St
 	"$(KUBE_LINTER)" lint --config .kube-linter.yaml dist/install.yaml dist/generated
 
 .PHONY: trivy-scan
-trivy-scan: ## Scan Go dependencies (and for leaked secrets) with Trivy; fails on fixable vulns. Expects trivy on PATH (CI installs it; see security.yml).
+trivy-scan: ## Scan Go dependencies (and for leaked secrets) with Trivy; fails on fixable vulns. Expects trivy on PATH (CI uses trivy-action; see security.yml).
 	"$(TRIVY)" fs --scanners vuln,secret --exit-code 1 --ignore-unfixed .
 
 .PHONY: security

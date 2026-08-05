@@ -39,15 +39,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Go
-        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
-        with:
-          go-version-file: go.mod
-
-      - name: Install Trivy
-        run: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v0.73.0
-
       # Scans Go dependencies for known vulnerabilities (and for leaked secrets). Fails
-      # only on vulnerabilities that have a fix available (--ignore-unfixed).
+      # only on vulnerabilities that have a fix available (ignore-unfixed). The action is
+      # SHA-pinned; `version: latest` keeps the Trivy binary (engine + checks) auto-upgraded.
+      # Local runs use `make trivy-scan` with the same flags.
       - name: Run Trivy
-        run: make trivy-scan
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          ignore-unfixed: true
+          exit-code: '1'
+          version: latest
