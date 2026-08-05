@@ -9,6 +9,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
@@ -46,7 +47,7 @@ func (k *k8sHandler) createSnapshot(ctx context.Context, ds *v1alpha1.OSRMDatase
 		},
 		Spec: snapshotv1.VolumeSnapshotSpec{
 			Source: snapshotv1.VolumeSnapshotSource{
-				PersistentVolumeClaimName: new(storage.GetBuildStorageName(ds.Name)),
+				PersistentVolumeClaimName: ptr.To(storage.GetBuildStorageName(ds.Name)),
 			},
 			// nil = use the cluster's default VolumeSnapshotClass.
 			VolumeSnapshotClassName: ds.Spec.Storage.SnapshotClassName,

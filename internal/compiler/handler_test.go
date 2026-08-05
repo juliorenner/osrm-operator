@@ -99,7 +99,9 @@ func assertPodFailurePolicy(t *testing.T, job *batchv1.Job) {
 		switch rule.Action {
 		case batchv1.PodFailurePolicyActionFailJob:
 			if rule.OnExitCodes != nil && len(rule.OnExitCodes.Values) == 1 &&
-				rule.OnExitCodes.Values[0] == sourceNotFoundExitCode {
+				rule.OnExitCodes.Values[0] == sourceNotFoundExitCode &&
+				rule.OnExitCodes.ContainerName != nil &&
+				*rule.OnExitCodes.ContainerName == downloadContainerName {
 				sawFailJob = true
 			}
 		case batchv1.PodFailurePolicyActionIgnore:
@@ -162,6 +164,47 @@ func TestReconcileCreatesJob(t *testing.T) {
 		t.Errorf("volume = %v, want PVC %q", pod.Volumes, storage.GetBuildStorageName(ds.Name))
 	}
 
+	assertPodNonRoot(t, pod)
+	assertDownloadInitContainer(t, pod, ds)
+	assertCompileContainer(t, pod, ds)
+}
+
+// assertPodNonRoot checks the pod runs non-root with an fsGroup so the shared build
+// PVC is group-writable by both containers.
+func assertPodNonRoot(t *testing.T, pod corev1.PodSpec) {
+	t.Helper()
+	sc := pod.SecurityContext
+	if sc == nil || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot ||
+		sc.RunAsUser == nil || *sc.RunAsUser == 0 || sc.FSGroup == nil {
+		t.Errorf("pod securityContext = %+v, want non-root with fsGroup", sc)
+	}
+}
+
+// assertDownloadInitContainer checks the download initContainer: curl image, POSIX sh,
+// the curl/404 fetch script, hardened, with REGION/SOURCE_DATE from spec.
+func assertDownloadInitContainer(t *testing.T, pod corev1.PodSpec, ds *osrmv1alpha1.OSRMDataset) {
+	t.Helper()
+	if len(pod.InitContainers) != 1 {
+		t.Fatalf("initContainers = %d, want 1 (download)", len(pod.InitContainers))
+	}
+	dl := pod.InitContainers[0]
+	if dl.Name != downloadContainerName || dl.Image != curlImage {
+		t.Errorf("init container = %q/%q, want %q/%q", dl.Name, dl.Image, downloadContainerName, curlImage)
+	}
+	assertHardenedContainer(t, dl)
+	if len(dl.Command) != 3 || dl.Command[0] != "/bin/sh" ||
+		!strings.Contains(dl.Command[2], "curl") || !strings.Contains(dl.Command[2], "http_code") {
+		t.Errorf("download command = %v, want [/bin/sh -c <curl fetch script>]", dl.Command)
+	}
+	if env := envMap(dl.Env); env[envRegion] != ds.Spec.Region || env[envSourceDate] != ds.Spec.SourceDate {
+		t.Errorf("download env = %v, want REGION/SOURCE_DATE from spec", env)
+	}
+}
+
+// assertCompileContainer checks the main container: osrm image, hardened, /data mount,
+// spec env, and an extract/contract-only script (download moved to the initContainer).
+func assertCompileContainer(t *testing.T, pod corev1.PodSpec, ds *osrmv1alpha1.OSRMDataset) {
+	t.Helper()
 	if len(pod.Containers) != 1 {
 		t.Fatalf("containers = %d, want 1", len(pod.Containers))
 	}
@@ -169,25 +212,47 @@ func TestReconcileCreatesJob(t *testing.T) {
 	if ctr.Image != GetOSRMImage("latest") {
 		t.Errorf("image = %q, want %q", ctr.Image, GetOSRMImage("latest"))
 	}
+	assertHardenedContainer(t, ctr)
 	if len(ctr.VolumeMounts) != 1 || ctr.VolumeMounts[0].MountPath != dataMountPath {
 		t.Errorf("volumeMounts = %v, want mount at %s", ctr.VolumeMounts, dataMountPath)
 	}
-
-	env := map[string]string{}
-	for _, e := range ctr.Env {
-		env[e.Name] = e.Value
-	}
-	if env[envRegion] != ds.Spec.Region || env[envProfile] != ds.Spec.Profile ||
+	if env := envMap(ctr.Env); env[envRegion] != ds.Spec.Region || env[envProfile] != ds.Spec.Profile ||
 		env[envSourceDate] != ds.Spec.SourceDate {
 		t.Errorf("env = %v, want REGION/PROFILE/SOURCE_DATE from spec", env)
 	}
-
+	script := ctr.Command[2]
 	if len(ctr.Command) != 3 || ctr.Command[0] != "/bin/bash" || ctr.Command[1] != "-c" {
 		t.Errorf("command = %v, want [/bin/bash -c <script>]", ctr.Command)
 	}
-	if !strings.Contains(ctr.Command[2], "osrm-extract") || !strings.Contains(ctr.Command[2], "osrm-contract") {
-		t.Errorf("command script missing osrm-extract/osrm-contract: %q", ctr.Command[2])
+	if !strings.Contains(script, "osrm-extract") || !strings.Contains(script, "osrm-contract") {
+		t.Errorf("command script missing osrm-extract/osrm-contract: %q", script)
 	}
+	// The download moved to the initContainer — the compile container installs/downloads nothing.
+	if strings.Contains(script, "apt-get") || strings.Contains(script, "curl") {
+		t.Errorf("compile script should not download or install anything: %q", script)
+	}
+}
+
+// assertHardenedContainer checks a container drops all capabilities and blocks
+// privilege escalation.
+func assertHardenedContainer(t *testing.T, c corev1.Container) {
+	t.Helper()
+	sc := c.SecurityContext
+	if sc == nil || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
+		t.Errorf("%s: want allowPrivilegeEscalation=false, got %+v", c.Name, sc)
+		return
+	}
+	if sc.Capabilities == nil || len(sc.Capabilities.Drop) != 1 || sc.Capabilities.Drop[0] != "ALL" {
+		t.Errorf("%s: want capabilities drop [ALL], got %+v", c.Name, sc.Capabilities)
+	}
+}
+
+func envMap(env []corev1.EnvVar) map[string]string {
+	m := map[string]string{}
+	for _, e := range env {
+		m[e.Name] = e.Value
+	}
+	return m
 }
 
 func TestReconcilePhase(t *testing.T) {

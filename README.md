@@ -93,8 +93,10 @@ make kind-undeploy DEV_KIND_CLUSTER=osrm-dev
 
 `backendVersion` is optional (defaults to `latest`). For a large region (e.g. a full continent),
 the compile needs far more memory than a Kind node has — start with a tiny region like `europe/monaco`.
-The **snapshot stack is a hard prerequisite** — the operator fails fast at startup if the
-`snapshot.storage.k8s.io` API isn't installed.
+The **snapshot stack is a hard prerequisite.** The controller sets up a watch on `VolumeSnapshot`
+(`Owns(&VolumeSnapshot{})`), so if the external-snapshotter CRDs (`snapshot.storage.k8s.io`) aren't
+installed the watch informer can't sync and the manager exits — the operator will crash-loop until the
+snapshot stack is present. Install it with `make kind-install-snapshot` (step 2 above) before deploying.
 
 ### Development
 
