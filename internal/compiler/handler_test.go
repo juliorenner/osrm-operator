@@ -159,14 +159,25 @@ func TestReconcileCreatesJob(t *testing.T) {
 		t.Errorf("safe-to-evict annotation = %q, want false", got)
 	}
 
-	if len(pod.Volumes) != 1 || pod.Volumes[0].PersistentVolumeClaim == nil ||
-		pod.Volumes[0].PersistentVolumeClaim.ClaimName != storage.GetBuildStorageName(ds.Name) {
-		t.Errorf("volume = %v, want PVC %q", pod.Volumes, storage.GetBuildStorageName(ds.Name))
-	}
+	assertVolumes(t, pod, ds)
 
 	assertPodNonRoot(t, pod)
 	assertDownloadInitContainer(t, pod, ds)
 	assertCompileContainer(t, pod, ds)
+}
+
+// assertVolumes checks the pod exposes the build PVC.
+func assertVolumes(t *testing.T, pod corev1.PodSpec, ds *osrmv1alpha1.OSRMDataset) {
+	t.Helper()
+	var sawPVC bool
+	for _, v := range pod.Volumes {
+		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == storage.GetBuildStorageName(ds.Name) {
+			sawPVC = true
+		}
+	}
+	if !sawPVC {
+		t.Errorf("volumes = %v, want the build PVC", pod.Volumes)
+	}
 }
 
 // assertPodNonRoot checks the pod runs non-root with an fsGroup so the shared build
@@ -233,14 +244,17 @@ func assertCompileContainer(t *testing.T, pod corev1.PodSpec, ds *osrmv1alpha1.O
 	}
 }
 
-// assertHardenedContainer checks a container drops all capabilities and blocks
-// privilege escalation.
+// assertHardenedContainer checks a container drops all capabilities, blocks privilege
+// escalation, and runs with a read-only root filesystem.
 func assertHardenedContainer(t *testing.T, c corev1.Container) {
 	t.Helper()
 	sc := c.SecurityContext
 	if sc == nil || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
 		t.Errorf("%s: want allowPrivilegeEscalation=false, got %+v", c.Name, sc)
 		return
+	}
+	if sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem {
+		t.Errorf("%s: want readOnlyRootFilesystem=true, got %+v", c.Name, sc.ReadOnlyRootFilesystem)
 	}
 	if sc.Capabilities == nil || len(sc.Capabilities.Drop) != 1 || sc.Capabilities.Drop[0] != "ALL" {
 		t.Errorf("%s: want capabilities drop [ALL], got %+v", c.Name, sc.Capabilities)

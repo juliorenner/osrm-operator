@@ -1,0 +1,54 @@
+name: Security Scans
+
+on:
+  push:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  kube-linter:
+    permissions:
+      contents: read
+    name: kube-linter (manifests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      # Lints the rendered install bundle plus the resources the controller generates at
+      # runtime (Job/PVC/Snapshot), which are built in Go and have no manifest on disk.
+      - name: Run kube-linter
+        run: make kube-linter
+
+  trivy:
+    permissions:
+      contents: read
+    name: trivy (dependencies)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      # Scans Go dependencies for known vulnerabilities (and for leaked secrets). Fails
+      # only on vulnerabilities that have a fix available (ignore-unfixed). The action is
+      # SHA-pinned; `version: latest` keeps the Trivy binary (engine + checks) auto-upgraded.
+      # Local runs use `make trivy-scan` with the same flags.
+      - name: Run Trivy
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          ignore-unfixed: true
+          exit-code: '1'
+          version: latest

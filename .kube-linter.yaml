@@ -1,0 +1,19 @@
+# kube-linter configuration.
+#
+# Scans two sets of manifests (see `make kube-linter`):
+#   - the operator's rendered install bundle (dist/install.yaml), and
+#   - the resources the controller generates at runtime — the compile Job, the build PVC,
+#     and the VolumeSnapshot — rendered to YAML by `go run ./hack/render`. Those never
+#     exist as files on disk, so rendering them is how kube-linter can see them.
+checks:
+  exclude:
+    # The compile Job's CPU/memory requests and limits are intentionally deferred:
+    # osrm-extract's footprint is region-dependent and will be made configurable in
+    # OSRMDataset.spec (tracked in issue #7). Re-enable these once resources land.
+    - "unset-cpu-requirements"
+    - "unset-memory-requirements"
+    # The manager image in the install bundle is the kustomize placeholder
+    # "controller:latest", replaced with a versioned tag at deploy time
+    # (make docker-build IMG=...). The controller-generated resources are rendered with
+    # pinned image tags, so nothing real is on :latest.
+    - "latest-tag"

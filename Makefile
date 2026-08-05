@@ -106,6 +106,23 @@ lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 lint-config: golangci-lint ## Verify golangci-lint linter configuration
 	"$(GOLANGCI_LINT)" config verify
 
+.PHONY: render-manifests
+render-manifests: ## Render the controller-generated resources (Job/PVC/Snapshot) to dist/generated for static scanning.
+	go run ./hack/render dist/generated
+
+.PHONY: kube-linter
+kube-linter: kube-linter-bin kustomize manifests generate render-manifests ## Static-scan the install bundle + generated resources with kube-linter.
+	mkdir -p dist
+	"$(KUSTOMIZE)" build config/default > dist/install.yaml
+	"$(KUBE_LINTER)" lint --config .kube-linter.yaml dist/install.yaml dist/generated
+
+.PHONY: trivy-scan
+trivy-scan: ## Scan Go dependencies (and for leaked secrets) with Trivy; fails on fixable vulns. Expects trivy on PATH (CI uses trivy-action; see security.yml).
+	"$(TRIVY)" fs --scanners vuln,secret --exit-code 1 --ignore-unfixed .
+
+.PHONY: security
+security: kube-linter trivy-scan ## Run all static security scans.
+
 ##@ Build
 
 .PHONY: build
@@ -251,6 +268,9 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
+KUBE_LINTER ?= $(LOCALBIN)/kube-linter
+# Trivy is expected on PATH (like kubectl/kind); CI installs a pinned version (see security.yml).
+TRIVY ?= trivy
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.1
@@ -267,6 +287,7 @@ ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
   printf '%s\n' "$$v" | sed -E 's/^v?[0-9]+\.([0-9]+).*/1.\1/')
 
 GOLANGCI_LINT_VERSION ?= v2.12.2
+KUBE_LINTER_VERSION ?= v0.8.3
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
 $(KUSTOMIZE): $(LOCALBIN)
@@ -299,6 +320,11 @@ $(GOLANGCI_LINT): $(LOCALBIN)
 		$(GOLANGCI_LINT) custom --destination $(LOCALBIN) --name golangci-lint-custom && \
 		mv -f $(LOCALBIN)/golangci-lint-custom $(GOLANGCI_LINT); \
 	} || true
+
+.PHONY: kube-linter-bin
+kube-linter-bin: $(KUBE_LINTER) ## Download kube-linter locally if necessary.
+$(KUBE_LINTER): $(LOCALBIN)
+	$(call go-install-tool,$(KUBE_LINTER),golang.stackrox.io/kube-linter/cmd/kube-linter,$(KUBE_LINTER_VERSION))
 
 # go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary
