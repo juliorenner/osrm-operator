@@ -1,0 +1,53 @@
+name: Security Scans
+
+on:
+  push:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  kube-linter:
+    permissions:
+      contents: read
+    name: kube-linter (manifests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      # Lints the rendered install bundle plus the resources the controller generates at
+      # runtime (Job/PVC/Snapshot), which are built in Go and have no manifest on disk.
+      - name: Run kube-linter
+        run: make kube-linter
+
+  trivy:
+    permissions:
+      contents: read
+    name: trivy (dependencies)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install Trivy
+        run: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v0.50.1
+
+      # Scans Go dependencies for known vulnerabilities (and for leaked secrets). Fails
+      # only on vulnerabilities that have a fix available (--ignore-unfixed).
+      - name: Run Trivy
+        run: make trivy-scan

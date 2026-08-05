@@ -37,9 +37,22 @@ func (k *k8sHandler) getSnapshot(ctx context.Context, key client.ObjectKey) (*sn
 	return snap, true, nil
 }
 
-// CreateSnapshot creates a VolumeSnapshot of the dataset's build PVC. The snapshot
-// takes the bare dataset name and is controller-owned by the OSRMDataset.
+// createSnapshot creates a VolumeSnapshot of the dataset's build PVC.
 func (k *k8sHandler) createSnapshot(ctx context.Context, ds *v1alpha1.OSRMDataset) (*snapshotv1.VolumeSnapshot, error) {
+	snap, err := BuildSnapshot(ds, k.scheme)
+	if err != nil {
+		return nil, err
+	}
+	if err := k.client.Create(ctx, snap); err != nil {
+		return nil, err
+	}
+	return snap, nil
+}
+
+// BuildSnapshot constructs (without creating) the dataset's VolumeSnapshot of the build
+// PVC (named after the dataset, controller-owned). Exported so the manifest renderer
+// (hack/render) can emit the generated VolumeSnapshot for static scanning.
+func BuildSnapshot(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*snapshotv1.VolumeSnapshot, error) {
 	snap := &snapshotv1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      ds.Name,
@@ -54,13 +67,10 @@ func (k *k8sHandler) createSnapshot(ctx context.Context, ds *v1alpha1.OSRMDatase
 		},
 	}
 
-	if err := controllerutil.SetControllerReference(ds, snap, k.scheme); err != nil {
+	if err := controllerutil.SetControllerReference(ds, snap, scheme); err != nil {
 		return nil, err
 	}
 
-	if err := k.client.Create(ctx, snap); err != nil {
-		return nil, err
-	}
 	return snap, nil
 }
 

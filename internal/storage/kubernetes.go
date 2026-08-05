@@ -43,6 +43,20 @@ func (k *k8sHandler) getPVC(ctx context.Context, key client.ObjectKey) (*corev1.
 }
 
 func (k *k8sHandler) createBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) (*corev1.PersistentVolumeClaim, error) {
+	pvc, err := BuildBuildPVC(ds, k.scheme)
+	if err != nil {
+		return nil, err
+	}
+	if err := k.client.Create(ctx, pvc); err != nil {
+		return nil, err
+	}
+	return pvc, nil
+}
+
+// BuildBuildPVC constructs (without creating) the dataset's build PVC (RWO, requested
+// size), owned by the OSRMDataset. Exported so the manifest renderer (hack/render) can
+// emit the generated PVC for static scanning.
+func BuildBuildPVC(ds *osrmv1alpha1.OSRMDataset, scheme *runtime.Scheme) (*corev1.PersistentVolumeClaim, error) {
 	pvc := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      GetBuildStorageName(ds.Name),
@@ -61,12 +75,9 @@ func (k *k8sHandler) createBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDa
 		},
 	}
 
-	if err := controllerutil.SetControllerReference(ds, pvc, k.scheme); err != nil {
+	if err := controllerutil.SetControllerReference(ds, pvc, scheme); err != nil {
 		return nil, err
 	}
 
-	if err := k.client.Create(ctx, pvc); err != nil {
-		return nil, err
-	}
 	return pvc, nil
 }

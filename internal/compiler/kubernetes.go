@@ -39,12 +39,28 @@ func (k *k8sHandler) getJob(ctx context.Context, key client.ObjectKey) (*batchv1
 	return job, true, err
 }
 
-// CreateCompileJob builds and creates the compile Job for the dataset. The Job mounts
-// the build PVC at /data: a download initContainer stages the verified .pbf, then the
-// main container runs osrm-extract + osrm-contract. Both run non-root; the OSRMDataset
-// owns the Job via a controller reference.
+// createCompileJob builds and creates the compile Job for the dataset.
 func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMDataset) (*batchv1.Job, error) {
-	buildVolumeMount := corev1.VolumeMount{Name: buildVolumeName, MountPath: dataMountPath}
+	job, err := BuildCompileJob(ds, k.scheme)
+	if err != nil {
+		return nil, err
+	}
+	if err := k.client.Create(ctx, job); err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+// BuildCompileJob constructs (without creating) the compile Job for the dataset. The Job
+// mounts the build PVC at /data: a download initContainer stages the verified .pbf, then
+// the main container runs osrm-extract + osrm-contract. Both run non-root; the OSRMDataset
+// owns the Job via a controller reference. Exported so the manifest renderer (hack/render)
+// can emit the generated Job for static scanning.
+func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1.Job, error) {
+	// Both containers mount the build PVC at /data. They run with a read-only root
+	// filesystem and write only there; if a future/larger extract needs scratch space,
+	// add an emptyDir at /tmp then.
+	volumeMounts := []corev1.VolumeMount{{Name: buildVolumeName, MountPath: dataMountPath}}
 
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -114,7 +130,7 @@ func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMData
 								{Name: envRegion, Value: ds.Spec.Region},
 								{Name: envSourceDate, Value: ds.Spec.SourceDate},
 							},
-							VolumeMounts: []corev1.VolumeMount{buildVolumeMount},
+							VolumeMounts: volumeMounts,
 						},
 					},
 					Containers: []corev1.Container{
@@ -128,7 +144,7 @@ func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMData
 								{Name: envProfile, Value: ds.Spec.Profile},
 								{Name: envSourceDate, Value: ds.Spec.SourceDate},
 							},
-							VolumeMounts: []corev1.VolumeMount{buildVolumeMount},
+							VolumeMounts: volumeMounts,
 						},
 					},
 				},
@@ -136,13 +152,10 @@ func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMData
 		},
 	}
 
-	if err := controllerutil.SetControllerReference(ds, job, k.scheme); err != nil {
+	if err := controllerutil.SetControllerReference(ds, job, scheme); err != nil {
 		return nil, err
 	}
 
-	if err := k.client.Create(ctx, job); err != nil {
-		return nil, err
-	}
 	return job, nil
 }
 
@@ -159,11 +172,13 @@ func podSecurityContext() *corev1.PodSecurityContext {
 	}
 }
 
-// containerSecurityContext drops all Linux capabilities and blocks privilege escalation
-// for the compile Job's containers.
+// containerSecurityContext hardens the compile Job's containers: drop all Linux
+// capabilities, block privilege escalation, and run with a read-only root filesystem
+// (writes go to the /data PVC).
 func containerSecurityContext() *corev1.SecurityContext {
 	return &corev1.SecurityContext{
 		AllowPrivilegeEscalation: ptr.To(false),
+		ReadOnlyRootFilesystem:   ptr.To(true),
 		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 	}
 }
