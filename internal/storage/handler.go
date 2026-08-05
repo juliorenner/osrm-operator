@@ -26,17 +26,9 @@ var (
 	ErrBuildVolumeInvalid  = errors.New("build PVC spec does not match the OSRMDataset requirements")
 )
 
-// Step 1 — Create PVC (RWO, requested size).
-
-// Details:
-// - Access mode: ReadWriteOnce (compile Job is one pod on one node).
-// - StorageClass: from OSRMDataset.spec.storage.storageClassName
-// (WaitForFirstConsumer).
-// - Size: from OSRMDataset.spec.storage.size.
-// - Owner reference: OSRMDataset owns the PVC.
-// - Name: derived from dataset name — e.g. <datasetName>-build.
-// - Condition during this step: Ready=False, Reason=CreatingBuildVolume.
-
+// Reconcile ensures the dataset's build PVC exists and matches the spec. A missing PVC is
+// created (RWO, owned by the dataset, named <datasetName>-build); an existing one is validated
+// against the requested storage class and size.
 func (s *StorageHandler) Reconcile(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
 	key := client.ObjectKey{Name: GetBuildStorageName(ds.Name), Namespace: ds.Namespace}
 
