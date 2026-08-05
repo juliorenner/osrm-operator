@@ -45,7 +45,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Install Trivy
-        run: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v0.50.1
+        run: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v0.73.0
 
       # Scans Go dependencies for known vulnerabilities (and for leaked secrets). Fails
       # only on vulnerabilities that have a fix available (--ignore-unfixed).
