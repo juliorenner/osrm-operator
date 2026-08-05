@@ -64,7 +64,8 @@ const (
 	ReasonSnapshotSyncFailed       OSRMDatasetConditionReason = "SnapshotSyncFailed"
 	ReasonSnapshotFailed           OSRMDatasetConditionReason = "SnapshotFailed"
 	ReasonBuildVolumeCleanupFailed OSRMDatasetConditionReason = "BuildVolumeCleanupFailed"
-	ReasonFinished                 OSRMDatasetConditionReason = "Finished"
+	ReasonSourceNotFound           OSRMDatasetConditionReason = "SourceNotFound"
+	ReasonSucceeded                OSRMDatasetConditionReason = "Succeeded"
 )
 
 type OSRMDatasetEvent string
@@ -76,12 +77,18 @@ const (
 	EventSnapshotSyncFailed       OSRMDatasetEvent = "SnapshotSyncFailed"
 	EventSnapshotFailed           OSRMDatasetEvent = "SnapshotFailed"
 	EventBuildVolumeCleanupFailed OSRMDatasetEvent = "BuildVolumeCleanupFailed"
+	EventSourceNotFound           OSRMDatasetEvent = "SourceNotFound"
 )
 
 type OSRMDatasetConditionName string
 
 const (
 	ConditionReady OSRMDatasetConditionName = "Ready"
+	// ConditionFinished is True once the dataset reaches a resting terminal state —
+	// either success or a failure the controller will not retry on its own. Combined
+	// with Ready it disambiguates the outcome: Finished+Ready = success,
+	// Finished+!Ready = terminal failure, !Finished = still in progress.
+	ConditionFinished OSRMDatasetConditionName = "Finished"
 )
 
 // terminalRequeueAfter is the poll interval for terminal, human-fixable conditions
@@ -97,6 +104,7 @@ const terminalRequeueAfter = 5 * time.Minute
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshotclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile drives an OSRMDataset through its lifecycle: provision the build PVC, run the
 // compile Job, snapshot the result, then reclaim the build PVC and mark the dataset
@@ -117,11 +125,13 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
-	// Terminal short-circuit: once the dataset is Ready (Reason=Finished) the build/compile/
-	// snapshot pipeline is complete and the build PVC has been reclaimed. Return before arming
-	// the deferred status patch so a finished dataset does no work and no writes — this also
-	// absorbs the self-wake from the Owns(PVC) delete and the compile Job's TTL deletion.
-	if meta.IsStatusConditionTrue(ds.Status.Conditions, string(ConditionReady)) {
+	// Terminal short-circuit: once the dataset is Finished — either a successful build
+	// (Ready, build PVC reclaimed) or a non-retried failure (e.g. SourceNotFound) — the
+	// controller has nothing left to do. Return before arming the deferred status patch so a
+	// terminal dataset does no work and no writes. This absorbs the self-wakes from the
+	// Owns(PVC)/Owns(Job) deletes and the compile Job's TTL expiry — including a failed Job's
+	// TTL, which would otherwise re-trigger a compile.
+	if meta.IsStatusConditionTrue(ds.Status.Conditions, string(ConditionFinished)) {
 		return ctrl.Result{}, nil
 	}
 
@@ -168,6 +178,11 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		r.setReady(ds, metav1.ConditionFalse, ReasonCompileJobFailed, "Compile job failed")
 		r.triggerWarningEvent(ds, EventCompileJobFailed, "Compile job failed")
 		return ctrl.Result{}, nil
+	case compiler.JobSourceNotFound:
+		msg := fmt.Sprintf("No source extract found for region %q at date %q", ds.Spec.Region, ds.Spec.SourceDate)
+		r.setReady(ds, metav1.ConditionFalse, ReasonSourceNotFound, msg)
+		r.triggerWarningEvent(ds, EventSourceNotFound, msg)
+		return ctrl.Result{}, nil
 	}
 
 	// Step 3 — Snapshot the build PVC once the Job has succeeded. The snapshot is the
@@ -205,7 +220,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, fmt.Errorf("deleting build PVC: %w", err)
 	}
 
-	r.setReady(ds, metav1.ConditionTrue, ReasonFinished, "Dataset is ready")
+	r.setReady(ds, metav1.ConditionTrue, ReasonSucceeded, "Dataset is ready")
 	return ctrl.Result{}, nil
 }
 
@@ -223,6 +238,38 @@ func (r *OSRMDatasetReconciler) setReady(ds *osrmv1alpha1.OSRMDataset,
 		Status:             status,
 		ObservedGeneration: ds.Generation,
 	})
+
+	// Derive the Finished condition from the same (status, reason) so the two can never
+	// drift — setReady is the only writer of either condition.
+	finished := metav1.ConditionFalse
+	if isTerminal(status, reason) {
+		finished = metav1.ConditionTrue
+	}
+	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
+		Type:               string(ConditionFinished),
+		Reason:             string(reason),
+		Message:            msg,
+		Status:             finished,
+		ObservedGeneration: ds.Generation,
+	})
+}
+
+// isTerminal reports whether a (status, reason) is a resting terminal state the controller
+// will not advance on its own: a successful build, or one of the failures that returns
+// without a requeue. In-progress states and the auto-retrying failures (the *SyncFailed
+// error-returns and the terminalRequeueAfter-driven config errors) are not terminal — they
+// must stay Finished=False so the short-circuit never strands a dataset that would otherwise
+// recover once its cluster-side cause is fixed.
+func isTerminal(status metav1.ConditionStatus, reason OSRMDatasetConditionReason) bool {
+	if status == metav1.ConditionTrue { // success (ReasonSucceeded)
+		return true
+	}
+	switch reason {
+	case ReasonSourceNotFound, ReasonCompileJobFailed, ReasonSnapshotFailed:
+		return true
+	default:
+		return false
+	}
 }
 
 // SetupWithManager sets up the controller with the Manager.

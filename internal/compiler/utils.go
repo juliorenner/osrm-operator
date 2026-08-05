@@ -38,12 +38,14 @@ const (
 	// default; large continents can compile for hours. Tunable later.
 	compileActiveDeadlineSeconds int64 = 86400
 
-	// wgetServerErrorExitCode is wget's exit code for "server issued an error
-	// response" (e.g. a 404 for a missing/wrong region+date snapshot). Under
-	// `set -e` it becomes the container's exit code. Such a download will never
-	// succeed on retry, so the Job fails fast on it instead of exhausting
-	// backoffLimit.
-	wgetServerErrorExitCode int32 = 8
+	// sourceNotFoundExitCode is the exit code the compile script uses for a
+	// definitive HTTP 404 on the download — the dated Geofabrik extract does not
+	// exist and never will. It is chosen distinct from curl's own exit codes (the
+	// script only ever produces it via an explicit `exit`), so the Job's
+	// podFailurePolicy can fail fast on exactly this case. Any other download
+	// failure (5xx, network) exits non-zero without this code, so it counts
+	// against backoffLimit and is retried as transient.
+	sourceNotFoundExitCode int32 = 44
 )
 
 func GetCompileJobName(datasetName string) string {
@@ -61,11 +63,16 @@ func GetOSRMImage(version string) string {
 // the immutable dated Geofabrik snapshot ({region}-YYMMDD.osm.pbf) and its .md5,
 // verifies the download, then runs osrm-extract + osrm-contract into /data.
 //
+// The download distinguishes a definitive HTTP 404 (missing/wrong dated extract —
+// exit sourceNotFoundExitCode so the Job fails fast and terminally) from any other
+// failure (5xx, network — non-zero without that code, so backoffLimit retries it
+// as transient).
+//
 // bash is required for `set -o pipefail`; the osrm-backend image is Debian-based
 // and includes it (but ships neither wget nor curl, hence the apt-get install).
 func buildCompileScript() string {
 	return fmt.Sprintf(`set -euo pipefail
-apt-get update && apt-get install -y wget
+apt-get update && apt-get install -y curl
 cd %[1]s
 
 # Strip the Geofabrik continent prefix (e.g. "europe/croatia" -> "croatia") so the
@@ -73,11 +80,29 @@ cd %[1]s
 BASENAME="${%[2]s##*/}-${%[4]s}"
 PBF="${BASENAME}.osm.pbf"
 
-wget --tries=3 -O "${PBF}"     "%[5]s/${%[2]s}-${%[4]s}.osm.pbf"
-wget --tries=3 -O "${PBF}.md5" "%[5]s/${%[2]s}-${%[4]s}.osm.pbf.md5"
+# fetch <url> <output>: exit %[6]d on a definitive HTTP 404 (the dated extract does
+# not exist and never will), which the Job's podFailurePolicy fails fast on. Any
+# other failure returns 1 so the Job's backoffLimit retries it (transient 5xx or
+# network). curl without --fail exits 0 for an HTTP error response, so the real
+# status is read from %%{http_code}.
+fetch() {
+  url="$1"; out="$2"
+  if ! code="$(curl -sSL --retry 3 --retry-connrefused -o "$out" -w '%%{http_code}' "$url")"; then
+    echo "transport error fetching $url" >&2
+    return 1
+  fi
+  case "$code" in
+    200) return 0 ;;
+    404) echo "source extract not found (HTTP 404): $url" >&2; exit %[6]d ;;
+    *)   echo "unexpected HTTP $code fetching $url" >&2; return 1 ;;
+  esac
+}
+
+fetch "%[5]s/${%[2]s}-${%[4]s}.osm.pbf"     "${PBF}"
+fetch "%[5]s/${%[2]s}-${%[4]s}.osm.pbf.md5" "${PBF}.md5"
 md5sum -c "${PBF}.md5"
 
 osrm-extract -p "/opt/${%[3]s}.lua" "${PBF}"
 osrm-contract "${BASENAME}.osrm"
-`, dataMountPath, envRegion, envProfile, envSourceDate, geofabrikBaseURL)
+`, dataMountPath, envRegion, envProfile, envSourceDate, geofabrikBaseURL, sourceNotFoundExitCode)
 }

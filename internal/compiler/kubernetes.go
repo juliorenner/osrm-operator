@@ -57,13 +57,15 @@ func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMData
 			PodFailurePolicy: &batchv1.PodFailurePolicy{
 				Rules: []batchv1.PodFailurePolicyRule{
 					{
-						// A server-error download (e.g. 404 for a wrong
-						// region/date) never succeeds on retry — fail fast.
+						// A definitive HTTP 404 on the download (the dated extract
+						// does not exist) never succeeds on retry — fail fast and
+						// terminally. Other download errors (5xx, network) use a
+						// different exit code and fall through to backoffLimit.
 						Action: batchv1.PodFailurePolicyActionFailJob,
 						OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
 							ContainerName: new(compileContainerName),
 							Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
-							Values:        []int32{wgetServerErrorExitCode},
+							Values:        []int32{sourceNotFoundExitCode},
 						},
 					},
 					{

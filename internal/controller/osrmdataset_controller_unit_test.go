@@ -139,6 +139,48 @@ func TestReconcileJobFailed(t *testing.T) {
 	if e := drainEvent(rec); !strings.Contains(e, string(EventCompileJobFailed)) {
 		t.Errorf("event %q should mention %q", e, EventCompileJobFailed)
 	}
+	// A failed compile is a terminal failure: Finished=True (Ready stays False).
+	assertFinished(t, c, ds, metav1.ConditionTrue)
+}
+
+func TestReconcileSourceNotFound(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+	// A compile Job that failed via the podFailurePolicy FailJob rule (wget 404 on a
+	// missing dated extract) — surfaced distinctly as SourceNotFound.
+	failedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: compiler.GetCompileJobName(ds.Name), Namespace: ds.Namespace},
+		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
+			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonPodFailurePolicy},
+		}},
+	}
+
+	s := unitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, failedJob).
+		Build()
+
+	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue (terminal failure, no retry)", result)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonSourceNotFound) {
+		t.Errorf("Ready reason = %q, want %q", reason, ReasonSourceNotFound)
+	}
+	if e := drainEvent(rec); !strings.Contains(e, string(EventSourceNotFound)) {
+		t.Errorf("event %q should mention %q", e, EventSourceNotFound)
+	}
+	// SourceNotFound is terminal: Finished=True so the short-circuit stops any further
+	// work (incl. a recompile after the failed Job's TTL fires).
+	assertFinished(t, c, ds, metav1.ConditionTrue)
 }
 
 func TestReconcileTransientBuildVolumeError(t *testing.T) {
@@ -194,6 +236,22 @@ func readyCondition(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset)
 	return cond
 }
 
+// assertFinished asserts the dataset's Finished condition has the expected status.
+func assertFinished(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset, want metav1.ConditionStatus) {
+	t.Helper()
+	got := &osrmv1alpha1.OSRMDataset{}
+	if err := c.Get(context.Background(), types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
+		t.Fatalf("get dataset: %v", err)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionFinished))
+	if cond == nil {
+		t.Fatal("expected a Finished condition")
+	}
+	if cond.Status != want {
+		t.Errorf("Finished status = %q, want %q", cond.Status, want)
+	}
+}
+
 // succeededJob is a compile Job carrying JobComplete=True, so reconcile advances to Step 3.
 func succeededJob(ds *osrmv1alpha1.OSRMDataset) *batchv1.Job {
 	return &batchv1.Job{
@@ -237,9 +295,12 @@ func TestReconcileSnapshotReady(t *testing.T) {
 	if cond.Status != metav1.ConditionTrue {
 		t.Errorf("Ready status = %q, want True", cond.Status)
 	}
-	if cond.Reason != string(ReasonFinished) {
-		t.Errorf("Ready reason = %q, want %q", cond.Reason, ReasonFinished)
+	if cond.Reason != string(ReasonSucceeded) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, ReasonSucceeded)
 	}
+
+	// A successful build is terminal: Finished=True.
+	assertFinished(t, c, ds, metav1.ConditionTrue)
 
 	// Step 4 — the build PVC (created in Step 1) must be reclaimed once the snapshot is durable.
 	pvc := &corev1.PersistentVolumeClaim{}
@@ -252,11 +313,12 @@ func TestReconcileSnapshotReady(t *testing.T) {
 func TestReconcileTerminalShortCircuit(t *testing.T) {
 	ctx := context.Background()
 	ds := unitDataset()
-	// Already finished: Ready=True/Finished. No Job, snapshot, or PVC seeded.
+	// Already finished: Finished=True (the short-circuit keys on Finished). No Job,
+	// snapshot, or PVC seeded — a re-run of the pipeline would create them.
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type:    string(ConditionReady),
+		Type:    string(ConditionFinished),
 		Status:  metav1.ConditionTrue,
-		Reason:  string(ReasonFinished),
+		Reason:  string(ReasonSucceeded),
 		Message: "Dataset is ready",
 	})
 
@@ -353,6 +415,8 @@ func TestReconcileSnapshotPending(t *testing.T) {
 	if cond.Status != metav1.ConditionFalse || cond.Reason != string(ReasonCreatingSnapshot) {
 		t.Errorf("Ready = %q/%q, want False/%q", cond.Status, cond.Reason, ReasonCreatingSnapshot)
 	}
+	// Still in progress → not terminal.
+	assertFinished(t, c, ds, metav1.ConditionFalse)
 
 	snap := &snapshotv1.VolumeSnapshot{}
 	if err := c.Get(ctx, types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, snap); err != nil {
@@ -386,4 +450,7 @@ func TestReconcileSnapshotClassNotFound(t *testing.T) {
 	if cond := readyCondition(t, c, ds); cond.Reason != string(ReasonSnapshotClassNotFound) {
 		t.Errorf("Ready reason = %q, want %q", cond.Reason, ReasonSnapshotClassNotFound)
 	}
+	// Auto-retried (RequeueAfter) config error → NOT terminal, so the short-circuit never
+	// strands a dataset that recovers once the user installs the snapshot class.
+	assertFinished(t, c, ds, metav1.ConditionFalse)
 }
