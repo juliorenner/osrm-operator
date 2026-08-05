@@ -99,7 +99,7 @@ func assertPodFailurePolicy(t *testing.T, job *batchv1.Job) {
 		switch rule.Action {
 		case batchv1.PodFailurePolicyActionFailJob:
 			if rule.OnExitCodes != nil && len(rule.OnExitCodes.Values) == 1 &&
-				rule.OnExitCodes.Values[0] == wgetServerErrorExitCode {
+				rule.OnExitCodes.Values[0] == sourceNotFoundExitCode {
 				sawFailJob = true
 			}
 		case batchv1.PodFailurePolicyActionIgnore:
@@ -112,7 +112,7 @@ func assertPodFailurePolicy(t *testing.T, job *batchv1.Job) {
 	}
 
 	if !sawFailJob {
-		t.Errorf("expected a FailJob rule on wget exit code %d", wgetServerErrorExitCode)
+		t.Errorf("expected a FailJob rule on the source-not-found exit code %d", sourceNotFoundExitCode)
 	}
 	if !sawIgnore {
 		t.Errorf("expected an Ignore rule on the DisruptionTarget condition")
