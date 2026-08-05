@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
@@ -38,10 +39,13 @@ func (k *k8sHandler) getJob(ctx context.Context, key client.ObjectKey) (*batchv1
 	return job, true, err
 }
 
-// CreateCompileJob builds and creates the compile Job for the dataset. The Job
-// mounts the build PVC at /data and runs the download + osrm-extract +
-// osrm-contract script. The OSRMDataset owns the Job via a controller reference.
+// CreateCompileJob builds and creates the compile Job for the dataset. The Job mounts
+// the build PVC at /data: a download initContainer stages the verified .pbf, then the
+// main container runs osrm-extract + osrm-contract. Both run non-root; the OSRMDataset
+// owns the Job via a controller reference.
 func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMDataset) (*batchv1.Job, error) {
+	buildVolumeMount := corev1.VolumeMount{Name: buildVolumeName, MountPath: dataMountPath}
+
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      GetCompileJobName(ds.Name),
@@ -51,19 +55,20 @@ func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMData
 			},
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit:            new(compileBackoffLimit),
-			TTLSecondsAfterFinished: new(compileTTLSeconds),
-			ActiveDeadlineSeconds:   new(compileActiveDeadlineSeconds),
+			BackoffLimit:            ptr.To(compileBackoffLimit),
+			TTLSecondsAfterFinished: ptr.To(compileTTLSeconds),
+			ActiveDeadlineSeconds:   ptr.To(compileActiveDeadlineSeconds),
 			PodFailurePolicy: &batchv1.PodFailurePolicy{
 				Rules: []batchv1.PodFailurePolicyRule{
 					{
 						// A definitive HTTP 404 on the download (the dated extract
 						// does not exist) never succeeds on retry — fail fast and
 						// terminally. Other download errors (5xx, network) use a
-						// different exit code and fall through to backoffLimit.
+						// different exit code and fall through to backoffLimit. The
+						// download runs in the initContainer, so match on its name.
 						Action: batchv1.PodFailurePolicyActionFailJob,
 						OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
-							ContainerName: new(compileContainerName),
+							ContainerName: ptr.To(downloadContainerName),
 							Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
 							Values:        []int32{sourceNotFoundExitCode},
 						},
@@ -87,7 +92,8 @@ func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMData
 					},
 				},
 				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyNever,
+					RestartPolicy:   corev1.RestartPolicyNever,
+					SecurityContext: podSecurityContext(),
 					Volumes: []corev1.Volume{
 						{
 							Name: buildVolumeName,
@@ -98,19 +104,31 @@ func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMData
 							},
 						},
 					},
+					InitContainers: []corev1.Container{
+						{
+							Name:            downloadContainerName,
+							Image:           curlImage,
+							Command:         []string{"/bin/sh", "-c", buildDownloadScript()},
+							SecurityContext: containerSecurityContext(),
+							Env: []corev1.EnvVar{
+								{Name: envRegion, Value: ds.Spec.Region},
+								{Name: envSourceDate, Value: ds.Spec.SourceDate},
+							},
+							VolumeMounts: []corev1.VolumeMount{buildVolumeMount},
+						},
+					},
 					Containers: []corev1.Container{
 						{
-							Name:    compileContainerName,
-							Image:   GetOSRMImage(ds.Spec.BackendVersion),
-							Command: []string{"/bin/bash", "-c", buildCompileScript()},
+							Name:            compileContainerName,
+							Image:           GetOSRMImage(ds.Spec.BackendVersion),
+							Command:         []string{"/bin/bash", "-c", buildCompileScript()},
+							SecurityContext: containerSecurityContext(),
 							Env: []corev1.EnvVar{
 								{Name: envRegion, Value: ds.Spec.Region},
 								{Name: envProfile, Value: ds.Spec.Profile},
 								{Name: envSourceDate, Value: ds.Spec.SourceDate},
 							},
-							VolumeMounts: []corev1.VolumeMount{
-								{Name: buildVolumeName, MountPath: dataMountPath},
-							},
+							VolumeMounts: []corev1.VolumeMount{buildVolumeMount},
 						},
 					},
 				},
@@ -126,4 +144,26 @@ func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMData
 		return nil, err
 	}
 	return job, nil
+}
+
+// podSecurityContext runs the compile Job's pods as a fixed non-root identity and sets
+// fsGroup so the shared build PVC is group-writable by both the download initContainer
+// and the compile container.
+func podSecurityContext() *corev1.PodSecurityContext {
+	return &corev1.PodSecurityContext{
+		RunAsNonRoot:   ptr.To(true),
+		RunAsUser:      ptr.To(compileRunAsUser),
+		RunAsGroup:     ptr.To(compileRunAsGroup),
+		FSGroup:        ptr.To(compileRunAsGroup),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+}
+
+// containerSecurityContext drops all Linux capabilities and blocks privilege escalation
+// for the compile Job's containers.
+func containerSecurityContext() *corev1.SecurityContext {
+	return &corev1.SecurityContext{
+		AllowPrivilegeEscalation: ptr.To(false),
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+	}
 }

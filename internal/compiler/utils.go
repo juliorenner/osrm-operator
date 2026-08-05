@@ -9,6 +9,11 @@ const (
 	// per-dataset via GetOSRMImage.
 	osrmImageRepo = "ghcr.io/project-osrm/osrm-backend"
 
+	// curlImage is a minimal, non-root image with curl used by the download
+	// initContainer. The osrm-backend image ships no HTTP client, and installing
+	// one at runtime (apt-get) would require running the container as root.
+	curlImage = "curlimages/curl:8.11.1"
+
 	// geofabrikBaseURL is the host serving the immutable dated PBF snapshots.
 	geofabrikBaseURL = "https://download.geofabrik.de"
 
@@ -24,8 +29,17 @@ const (
 	// buildVolumeName is the pod volume name referencing the build PVC.
 	buildVolumeName = "osrm-build-data"
 
-	// compileContainerName is the name of the compile container.
-	compileContainerName = "compile"
+	// compileContainerName is the name of the main compile container;
+	// downloadContainerName is the name of the download initContainer.
+	compileContainerName  = "compile"
+	downloadContainerName = "download"
+
+	// compileRunAsUser / compileRunAsGroup run the Job's pods as a fixed non-root
+	// identity. The same value is reused for fsGroup so the build PVC is
+	// group-writable and shared between the download initContainer and the
+	// compile container.
+	compileRunAsUser  int64 = 65532
+	compileRunAsGroup int64 = 65532
 
 	// compileBackoffLimit bounds Job retries on failure.
 	compileBackoffLimit int32 = 3
@@ -38,7 +52,7 @@ const (
 	// default; large continents can compile for hours. Tunable later.
 	compileActiveDeadlineSeconds int64 = 86400
 
-	// sourceNotFoundExitCode is the exit code the compile script uses for a
+	// sourceNotFoundExitCode is the exit code the download script uses for a
 	// definitive HTTP 404 on the download — the dated Geofabrik extract does not
 	// exist and never will. It is chosen distinct from curl's own exit codes (the
 	// script only ever produces it via an explicit `exit`), so the Job's
@@ -58,33 +72,25 @@ func GetOSRMImage(version string) string {
 	return fmt.Sprintf("%s:%s", osrmImageRepo, version)
 }
 
-// buildCompileScript returns the shell script run by the compile Job. It reads
-// the per-dataset REGION, PROFILE and SOURCE_DATE from the environment, downloads
-// the immutable dated Geofabrik snapshot ({region}-YYMMDD.osm.pbf) and its .md5,
-// verifies the download, then runs osrm-extract + osrm-contract into /data.
+// buildDownloadScript returns the POSIX-sh script run by the download initContainer
+// (curlImage). It reads REGION and SOURCE_DATE from the environment, downloads the
+// immutable dated Geofabrik snapshot ({region}-YYMMDD.osm.pbf) and its .md5 into
+// /data, and verifies the checksum.
 //
-// The download distinguishes a definitive HTTP 404 (missing/wrong dated extract —
-// exit sourceNotFoundExitCode so the Job fails fast and terminally) from any other
-// failure (5xx, network — non-zero without that code, so backoffLimit retries it
-// as transient).
-//
-// bash is required for `set -o pipefail`; the osrm-backend image is Debian-based
-// and includes it (but ships neither wget nor curl, hence the apt-get install).
-func buildCompileScript() string {
-	return fmt.Sprintf(`set -euo pipefail
-apt-get update && apt-get install -y curl
+// It distinguishes a definitive HTTP 404 (missing/wrong dated extract — exit
+// sourceNotFoundExitCode so the Job fails fast and terminally) from any other failure
+// (5xx, network — non-zero without that code, so backoffLimit retries it as transient).
+// curl without --fail exits 0 for an HTTP error response, so the real status is read
+// from %{http_code}.
+func buildDownloadScript() string {
+	return fmt.Sprintf(`set -eu
 cd %[1]s
 
 # Strip the Geofabrik continent prefix (e.g. "europe/croatia" -> "croatia") so the
 # local filename matches the basename embedded in the .md5 checksum file.
-BASENAME="${%[2]s##*/}-${%[4]s}"
+BASENAME="${%[2]s##*/}-${%[3]s}"
 PBF="${BASENAME}.osm.pbf"
 
-# fetch <url> <output>: exit %[6]d on a definitive HTTP 404 (the dated extract does
-# not exist and never will), which the Job's podFailurePolicy fails fast on. Any
-# other failure returns 1 so the Job's backoffLimit retries it (transient 5xx or
-# network). curl without --fail exits 0 for an HTTP error response, so the real
-# status is read from %%{http_code}.
 fetch() {
   url="$1"; out="$2"
   if ! code="$(curl -sSL --retry 3 --retry-connrefused -o "$out" -w '%%{http_code}' "$url")"; then
@@ -93,16 +99,28 @@ fetch() {
   fi
   case "$code" in
     200) return 0 ;;
-    404) echo "source extract not found (HTTP 404): $url" >&2; exit %[6]d ;;
+    404) echo "source extract not found (HTTP 404): $url" >&2; exit %[5]d ;;
     *)   echo "unexpected HTTP $code fetching $url" >&2; return 1 ;;
   esac
 }
 
-fetch "%[5]s/${%[2]s}-${%[4]s}.osm.pbf"     "${PBF}"
-fetch "%[5]s/${%[2]s}-${%[4]s}.osm.pbf.md5" "${PBF}.md5"
+fetch "%[4]s/${%[2]s}-${%[3]s}.osm.pbf"     "${PBF}"
+fetch "%[4]s/${%[2]s}-${%[3]s}.osm.pbf.md5" "${PBF}.md5"
 md5sum -c "${PBF}.md5"
+`, dataMountPath, envRegion, envSourceDate, geofabrikBaseURL, sourceNotFoundExitCode)
+}
+
+// buildCompileScript returns the bash script run by the main compile container. The
+// download initContainer has already staged the verified .pbf in /data, so this only
+// runs osrm-extract + osrm-contract into /data. bash is required for `set -o pipefail`.
+func buildCompileScript() string {
+	return fmt.Sprintf(`set -euo pipefail
+cd %[1]s
+
+BASENAME="${%[2]s##*/}-${%[4]s}"
+PBF="${BASENAME}.osm.pbf"
 
 osrm-extract -p "/opt/${%[3]s}.lua" "${PBF}"
 osrm-contract "${BASENAME}.osrm"
-`, dataMountPath, envRegion, envProfile, envSourceDate, geofabrikBaseURL, sourceNotFoundExitCode)
+`, dataMountPath, envRegion, envProfile, envSourceDate)
 }

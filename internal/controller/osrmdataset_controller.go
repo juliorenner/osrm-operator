@@ -136,6 +136,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	statusBase := client.MergeFrom(ds.DeepCopy())
+	ds.Status.ObservedGeneration = ds.Generation
 	defer func() {
 		if err := r.Status().Patch(ctx, ds, statusBase); err != nil {
 			logger.Error(err, "Failed to patch OSRMDataset status")
