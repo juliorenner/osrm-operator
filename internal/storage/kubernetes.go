@@ -21,6 +21,13 @@ func newK8sHandler(c client.Client, s *runtime.Scheme) *k8sHandler {
 	return &k8sHandler{c, s}
 }
 
+func (k *k8sHandler) deletePVC(ctx context.Context, key client.ObjectKey) error {
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+	}
+	return client.IgnoreNotFound(k.client.Delete(ctx, pvc))
+}
+
 func (k *k8sHandler) getPVC(ctx context.Context, key client.ObjectKey) (*corev1.PersistentVolumeClaim, bool, error) {
 	pvc := &corev1.PersistentVolumeClaim{}
 	err := k.client.Get(ctx, key, pvc)

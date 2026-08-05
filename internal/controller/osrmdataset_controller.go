@@ -53,27 +53,29 @@ type OSRMDatasetReconciler struct {
 type OSRMDatasetConditionReason string
 
 const (
-	ReasonBuildVolumeSyncFailed OSRMDatasetConditionReason = "BuildVolumeSyncFailed"
-	ReasonBuildVolumeConflict   OSRMDatasetConditionReason = "BuildVolumeConflict"
-	ReasonBuildVolumeInvalid    OSRMDatasetConditionReason = "BuildVolumeInvalid"
-	ReasonCompiling             OSRMDatasetConditionReason = "Compiling"
-	ReasonCompileJobSyncFailed  OSRMDatasetConditionReason = "CompileJobSyncFailed"
-	ReasonCompileJobFailed      OSRMDatasetConditionReason = "CompileJobFailed"
-	ReasonCreatingSnapshot      OSRMDatasetConditionReason = "CreatingSnapshot"
-	ReasonSnapshotClassNotFound OSRMDatasetConditionReason = "SnapshotClassNotFound"
-	ReasonSnapshotSyncFailed    OSRMDatasetConditionReason = "SnapshotSyncFailed"
-	ReasonSnapshotFailed        OSRMDatasetConditionReason = "SnapshotFailed"
-	ReasonReady                 OSRMDatasetConditionReason = "Ready"
+	ReasonBuildVolumeSyncFailed    OSRMDatasetConditionReason = "BuildVolumeSyncFailed"
+	ReasonBuildVolumeConflict      OSRMDatasetConditionReason = "BuildVolumeConflict"
+	ReasonBuildVolumeInvalid       OSRMDatasetConditionReason = "BuildVolumeInvalid"
+	ReasonCompiling                OSRMDatasetConditionReason = "Compiling"
+	ReasonCompileJobSyncFailed     OSRMDatasetConditionReason = "CompileJobSyncFailed"
+	ReasonCompileJobFailed         OSRMDatasetConditionReason = "CompileJobFailed"
+	ReasonCreatingSnapshot         OSRMDatasetConditionReason = "CreatingSnapshot"
+	ReasonSnapshotClassNotFound    OSRMDatasetConditionReason = "SnapshotClassNotFound"
+	ReasonSnapshotSyncFailed       OSRMDatasetConditionReason = "SnapshotSyncFailed"
+	ReasonSnapshotFailed           OSRMDatasetConditionReason = "SnapshotFailed"
+	ReasonBuildVolumeCleanupFailed OSRMDatasetConditionReason = "BuildVolumeCleanupFailed"
+	ReasonFinished                 OSRMDatasetConditionReason = "Finished"
 )
 
 type OSRMDatasetEvent string
 
 const (
-	EventBuildVolumeSyncFailed OSRMDatasetEvent = "BuildVolumeSyncFailed"
-	EventCompileJobSyncFailed  OSRMDatasetEvent = "CompileJobSyncFailed"
-	EventCompileJobFailed      OSRMDatasetEvent = "CompileJobFailed"
-	EventSnapshotSyncFailed    OSRMDatasetEvent = "SnapshotSyncFailed"
-	EventSnapshotFailed        OSRMDatasetEvent = "SnapshotFailed"
+	EventBuildVolumeSyncFailed    OSRMDatasetEvent = "BuildVolumeSyncFailed"
+	EventCompileJobSyncFailed     OSRMDatasetEvent = "CompileJobSyncFailed"
+	EventCompileJobFailed         OSRMDatasetEvent = "CompileJobFailed"
+	EventSnapshotSyncFailed       OSRMDatasetEvent = "SnapshotSyncFailed"
+	EventSnapshotFailed           OSRMDatasetEvent = "SnapshotFailed"
+	EventBuildVolumeCleanupFailed OSRMDatasetEvent = "BuildVolumeCleanupFailed"
 )
 
 type OSRMDatasetConditionName string
@@ -96,15 +98,9 @@ const terminalRequeueAfter = 5 * time.Minute
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshotclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the OSRMDataset object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.24.1/pkg/reconcile
+// Reconcile drives an OSRMDataset through its lifecycle: provision the build PVC, run the
+// compile Job, snapshot the result, then reclaim the build PVC and mark the dataset
+// Ready (Reason=Finished). Once Finished it short-circuits and does no further work.
 func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, retErr error) {
 	logger := logf.FromContext(ctx)
 
@@ -113,15 +109,20 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	ds := &osrmv1alpha1.OSRMDataset{}
 	if err := r.Get(ctx, req.NamespacedName, ds); err != nil {
 		if apierrors.IsNotFound(err) {
-			// If the custom resource is not found then it usually means that it was deleted or not created
-			// In this way, we will stop the reconciliation
 			logger.Info("OSRMDataset resource not found, ignoring since object must be deleted")
 			return ctrl.Result{}, nil
 		}
 
-		// Error reading the object - requeue the request.
 		logger.Error(err, "Failed to get OSRMDataset", "resource", req.NamespacedName)
 		return ctrl.Result{}, err
+	}
+
+	// Terminal short-circuit: once the dataset is Ready (Reason=Finished) the build/compile/
+	// snapshot pipeline is complete and the build PVC has been reclaimed. Return before arming
+	// the deferred status patch so a finished dataset does no work and no writes — this also
+	// absorbs the self-wake from the Owns(PVC) delete and the compile Job's TTL deletion.
+	if meta.IsStatusConditionTrue(ds.Status.Conditions, string(ConditionReady)) {
+		return ctrl.Result{}, nil
 	}
 
 	statusBase := client.MergeFrom(ds.DeepCopy())
@@ -150,32 +151,8 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		logger.Error(err, "Failed to sync build PVC")
 		return ctrl.Result{}, err
 	}
-	// Details:
-	// - Access mode: ReadWriteOnce (compile Job is one pod on one node).
-	// - StorageClass: from OSRMDataset.spec.storage.storageClassName
-	// (WaitForFirstConsumer).
-	// - Size: from OSRMDataset.spec.storage.size.
-	// - Owner reference: OSRMDataset owns the PVC.
-	// - Name: derived from dataset name — e.g. <datasetName>-build.
-	// - Condition during this step: Ready=False, Reason=CreatingBuildVolume.
 
 	// Step 2 — Create the compile Job.
-
-	// Correct. Details:
-	// - Mounts the PVC at /data.
-	// - Script: curl the dated PBF + .md5, run md5sum -c, osrm-extract -p <profile>.lua,
-	// osrm-contract. On any failure the Job exits non-zero.
-	// - Owner ref: OSRMDataset owns the Job.
-	// - Owns(&batchv1.Job{}) in SetupWithManager — controller wakes up on Job state
-	// changes; no polling.
-	// - Placement: compile node pool (from spec.placement).
-	// - backoffLimit and activeDeadlineSeconds set to bound retries.
-	// - Job is marked not-safe-to-evict so the autoscaler won't kill a multi-hour compile.
-	// - Condition during this step: Ready=False, Reason=DownloadingData while downloading,
-	//  Reason=Compiling while compiling. (Easiest to advance the reason by inspecting Job
-	// pod status if you want the finer granularity, or just collapse to Reason=Compiling
-	// for the whole Job.)
-
 	jobPhase, err := r.CompilerHandler.Reconcile(ctx, ds)
 	if err != nil {
 		r.setReady(ds, metav1.ConditionFalse, ReasonCompileJobSyncFailed, err.Error())
@@ -217,29 +194,18 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, nil
 	}
 
-	// Snapshot is ready — the dataset's data is durably captured.
-	r.setReady(ds, metav1.ConditionTrue, ReasonReady, "Dataset is ready")
+	// Step 4 — Snapshot is readyToUse, so the data is durably captured and independent of the
+	// source PVC. Reclaim the build PVC, then mark the dataset terminal. Delete *before* setting
+	// Finished: if we marked Finished first and failed the delete, the terminal short-circuit
+	// above would block any retry and the PVC would leak. On a delete failure we back off and
+	// retry — the snapshot still exists, so the next reconcile returns SnapshotReady again.
+	if err := r.StorageHandler.DeleteBuildPVC(ctx, ds); err != nil {
+		r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeCleanupFailed, err.Error())
+		r.triggerWarningEvent(ds, EventBuildVolumeCleanupFailed, err.Error())
+		return ctrl.Result{}, fmt.Errorf("deleting build PVC: %w", err)
+	}
 
-	// Step 4 — Delete the PVC
-
-	// Correct — with a specific ordering and one important guardrail.
-
-	// Once VolumeSnapshot.status.readyToUse == true, the snapshot content is stored
-	// independently (in GCS/S3/blob on the cloud, or in the storage backend for on-prem).
-	// Deleting the source PVC does not affect the snapshot. So yes, delete the PVC to free
-	//  the underlying disk.
-
-	// Guardrail: only delete the PVC after readyToUse: true. If you delete the PVC before
-	// the snapshot is ready, some CSI drivers can fail the snapshot mid-flight because the
-	//  source disappears. Order matters.
-
-	// Also worth deleting the compile Job here (or letting the Job's TTL controller do it)
-	//  — the Pod is long dead, but the Job object holds a pod reference and can pin logs.
-	// Small housekeeping.
-
-	// - Condition during this step: Ready=False, Reason=CleaningUp (briefly).
-	// - Then Ready=True, Reason=Ready.
-
+	r.setReady(ds, metav1.ConditionTrue, ReasonFinished, "Dataset is ready")
 	return ctrl.Result{}, nil
 }
 
