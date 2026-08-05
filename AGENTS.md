@@ -56,6 +56,21 @@ Always use `kubebuilder create api` and `kubebuilder create webhook` to scaffold
 The e2e tests are designed to validate the solution in an isolated environment (similar to GitHub Actions CI).
 Ensure you run them against a dedicated [Kind](https://kind.sigs.k8s.io/) cluster (not your “real” dev/prod cluster).
 
+## Architecture Decisions (read before extending)
+
+This repo records its binding technical decisions as ADRs in [`docs/adr/`](./docs/adr/). **Consult them
+before adding a controller, a generated resource, or an API field, and follow them** — they're decisions
+already shipped, not suggestions. If a change must contradict one, supersede that ADR rather than diverging
+quietly. Index: [`docs/adr/README.md`](./docs/adr/README.md).
+
+- **[0001](./docs/adr/0001-status-and-reconcile-conventions.md) — Status & reconcile conventions:** `metav1.Condition` (not phase); `Ready` + `Finished`; single `setReady` chokepoint; terminal short-circuit; deferred `MergeFrom` status patch; `observedGeneration`.
+- **[0002](./docs/adr/0002-domain-handler-package-decomposition.md) — Package decomposition:** per-domain packages (`storage`/`compiler`/`snapshot`) with a `Handler` + thin `k8sHandler` + pure `Build*` funcs.
+- **[0003](./docs/adr/0003-immutable-one-shot-dataset.md) — Immutable one-shot dataset:** the whole spec is CEL-immutable; recover by delete + recreate, never edit.
+- **[0004](./docs/adr/0004-job-failure-semantics.md) — Job failure semantics:** `PodFailurePolicy` fail-fast on permanent errors (dedicated exit code → terminal), `backoffLimit` for transient.
+- **[0005](./docs/adr/0005-pod-security-baseline.md) — Pod security baseline:** every generated pod is non-root, drops all caps, read-only root FS; privileged setup goes in an initContainer, never runtime root `apt-get`.
+- **[0006](./docs/adr/0006-rbac-least-privilege.md) — RBAC least privilege:** markers grant only verbs the controller calls; regenerate + verify no `forbidden`.
+- **[0007](./docs/adr/0007-verification-and-static-analysis.md) — Verification & static analysis:** unit tests + kube-linter/trivy (scanning even the *generated* manifests) + Kind e2e. Runbook: [`docs/local-testing.md`](./docs/local-testing.md).
+
 ## After Making Changes
 
 **After editing `*_types.go` or markers:**
