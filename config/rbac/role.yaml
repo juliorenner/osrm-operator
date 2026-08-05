@@ -13,8 +13,6 @@ rules:
   - delete
   - get
   - list
-  - patch
-  - update
   - watch
 - apiGroups:
   - ""
@@ -30,7 +28,6 @@ rules:
   - jobs
   verbs:
   - create
-  - delete
   - get
   - list
   - watch
@@ -38,14 +35,9 @@ rules:
   - osrm.juliorenner
   resources:
   - osrmdatasets
-  - osrmdeployments
   verbs:
-  - create
-  - delete
   - get
   - list
-  - patch
-  - update
   - watch
 - apiGroups:
   - osrm.juliorenner
@@ -64,6 +56,18 @@ rules:
   - patch
   - update
 - apiGroups:
+  - osrm.juliorenner
+  resources:
+  - osrmdeployments
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - snapshot.storage.k8s.io
   resources:
   - volumesnapshotclasses
@@ -77,9 +81,6 @@ rules:
   - volumesnapshots
   verbs:
   - create
-  - delete
   - get
   - list
-  - patch
-  - update
   - watch

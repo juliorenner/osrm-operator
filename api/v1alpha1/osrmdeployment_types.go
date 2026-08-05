@@ -33,14 +33,9 @@ type OSRMDeploymentStatus struct {
 	// https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
 
 	// conditions represent the current state of the OSRMDeployment resource.
-	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
-	//
-	// Standard condition types include:
-	// - "Available": the resource is fully functional
-	// - "Progressing": the resource is being created or updated
-	// - "Degraded": the resource failed to reach or maintain its desired state
-	//
-	// The status of each condition is one of True, False, or Unknown.
+	// Each condition has a unique type and reflects the status of a specific aspect of the
+	// resource; the status of each is one of True, False, or Unknown. The concrete condition
+	// types are defined when the OSRMDeployment controller is implemented.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

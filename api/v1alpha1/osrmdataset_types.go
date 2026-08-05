@@ -33,7 +33,7 @@ type OSRMDatasetSpec struct {
 	// Profile defines the routing profile to use for the OSRMDataset. Defaults to "car".
 	// +kubebuilder:validation:Enum=car;bicycle;foot
 	// +kubebuilder:default=car
-	// +required
+	// +optional
 	Profile string `json:"profile,omitempty"`
 
 	// SourceDate is the Geofabrik snapshot date the dataset is built from, in
@@ -48,13 +48,12 @@ type OSRMDatasetSpec struct {
 	// BackendVersion is the OSRM backend image tag used to compile and serve the
 	// dataset. Defaults to "latest".
 	// +kubebuilder:default=latest
-	// +required
+	// +optional
 	BackendVersion string `json:"backendVersion,omitempty"`
 
 	// Storage defines the storage configuration for the OSRMDataset.
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storage is immutable"
 	// +required
-	Storage StorageSpec `json:"storage,omitempty"`
+	Storage StorageSpec `json:"storage"`
 }
 
 // OSRMDatasetStatus defines the observed state of OSRMDataset.
@@ -65,10 +64,10 @@ type OSRMDatasetStatus struct {
 	// conditions represent the current state of the OSRMDataset resource.
 	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
 	//
-	// Standard condition types include:
-	// - "Available": the resource is fully functional
-	// - "Progressing": the resource is being created or updated
-	// - "Degraded": the resource failed to reach or maintain its desired state
+	// Condition types:
+	// - "Ready": True once the dataset is built and its VolumeSnapshot is durable.
+	// - "Finished": True once the dataset reaches a terminal state — either success or a
+	//   non-retried failure; the reconcile short-circuits on it.
 	//
 	// The status of each condition is one of True, False, or Unknown.
 	// +listType=map
@@ -95,6 +94,7 @@ type OSRMDataset struct {
 	metav1.ObjectMeta `json:"metadata,omitzero"`
 
 	// spec defines the desired state of OSRMDataset
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable; create a new OSRMDataset instead"
 	// +required
 	Spec OSRMDatasetSpec `json:"spec"`
 
