@@ -15,8 +15,8 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .status.conditions[?(@.type=="Ready")].status
-      name: Ready
+    - jsonPath: .status.conditions[?(@.type=="Finished")].status
+      name: Finished
       type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].reason
       name: Reason

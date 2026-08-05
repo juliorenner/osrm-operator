@@ -81,7 +81,7 @@ spec:
 EOF
 
 # 5. Watch it go: build PVC binds → compile Job runs osrm-extract + osrm-contract →
-#    VolumeSnapshot taken → build PVC reclaimed → Ready=True (Reason=Finished).
+#    VolumeSnapshot taken → build PVC reclaimed → Finished=True (Reason=Succeeded).
 kubectl get osrmdataset demo -w
 kubectl logs -n default -l job-name=demo-compile -f
 kubectl get volumesnapshot demo

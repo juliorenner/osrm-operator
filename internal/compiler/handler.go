@@ -16,9 +16,10 @@ import (
 type JobPhase string
 
 const (
-	JobRunning   JobPhase = "Running"
-	JobSucceeded JobPhase = "Succeeded"
-	JobFailed    JobPhase = "Failed"
+	JobRunning        JobPhase = "Running"
+	JobSucceeded      JobPhase = "Succeeded"
+	JobFailed         JobPhase = "Failed"
+	JobSourceNotFound JobPhase = "SourceNotFound"
 )
 
 type CompilerHandler struct {
@@ -54,7 +55,9 @@ func (c *CompilerHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 
 // jobPhase maps a Job's conditions to a JobPhase. A Job is terminal only when it
 // carries a JobComplete or JobFailed condition set to True; otherwise it is still
-// running.
+// running. A JobFailed condition stamped with reason PodFailurePolicy is our
+// download-server-error (404) rule firing — the dated extract is missing, which
+// no retry will fix — so it is surfaced distinctly as JobSourceNotFound.
 func jobPhase(job *batchv1.Job) JobPhase {
 	for _, cond := range job.Status.Conditions {
 		if cond.Status != corev1.ConditionTrue {
@@ -65,6 +68,9 @@ func jobPhase(job *batchv1.Job) JobPhase {
 		case batchv1.JobComplete:
 			return JobSucceeded
 		case batchv1.JobFailed:
+			if cond.Reason == batchv1.JobReasonPodFailurePolicy {
+				return JobSourceNotFound
+			}
 			return JobFailed
 		}
 	}

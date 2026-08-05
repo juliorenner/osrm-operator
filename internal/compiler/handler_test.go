@@ -200,6 +200,12 @@ func TestReconcilePhase(t *testing.T) {
 	}{
 		{"succeeded", []batchv1.JobCondition{jobCond(batchv1.JobComplete, corev1.ConditionTrue)}, JobSucceeded},
 		{"failed", []batchv1.JobCondition{jobCond(batchv1.JobFailed, corev1.ConditionTrue)}, JobFailed},
+		{"failed - backoff limit reason stays generic", []batchv1.JobCondition{{
+			Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded",
+		}}, JobFailed},
+		{"source not found - pod failure policy reason", []batchv1.JobCondition{{
+			Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonPodFailurePolicy,
+		}}, JobSourceNotFound},
 		{"running - no conditions", nil, JobRunning},
 		{"running - complete not true", []batchv1.JobCondition{jobCond(batchv1.JobComplete, corev1.ConditionFalse)}, JobRunning},
 	}
