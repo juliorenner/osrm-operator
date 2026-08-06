@@ -12,7 +12,7 @@ description: >-
 The canonical, always-current steps live in [`docs/local-testing.md`](../../../docs/local-testing.md) — read
 it for the full runbook and the paste-ready sample YAML. This skill is the quick path.
 
-`<name>` = your Kind cluster (Makefile default `kind`; a common local one is `desktop`).
+`<name>` = your Kind cluster (Makefile default `kind`).
 
 ## The loop
 
@@ -20,10 +20,11 @@ it for the full runbook and the paste-ready sample YAML. This skill is the quick
    `make kind-install-snapshot DEV_KIND_CLUSTER=<name>`.
 2. **Deploy:** `make kind-deploy DEV_KIND_CLUSTER=<name>` (use this when types/markers/RBAC changed;
    `make kind-redeploy` for code-only changes).
-3. **Happy path:** apply an `OSRMDataset` for a tiny region (`europe/monaco`) with a recent `sourceDate`;
-   `kubectl wait --for=condition=Finished` → expect `REASON=Succeeded`, build PVC reclaimed, snapshot ready.
-4. **Failure path:** apply one with a future `sourceDate` (e.g. `270101`) → expect `REASON=SourceNotFound`
-   (download initContainer exit 44, main container never starts).
+3. **Happy path:** apply an `OSRMDataset` for a tiny region (`europe/monaco`) with a `sourceDate` a few days
+   in the past (Geofabrik publishes with a 1–2 day lag); `kubectl wait --for=condition=Finished` → expect
+   `REASON=Succeeded`, build PVC reclaimed, snapshot ready.
+4. **Failure path:** apply one with a `sourceDate` in the future (no published extract → 404) → expect
+   `REASON=SourceNotFound` (download initContainer exit 44, main container never starts).
 5. **RBAC check:** grep the manager logs for `forbidden` (expect none).
 6. **Scans:** `make kube-linter` and `make trivy-scan`.
 

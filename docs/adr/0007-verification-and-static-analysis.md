@@ -16,8 +16,14 @@ Job actually running, RBAC actually sufficient) isn't provable from tests agains
 
 Three complementary layers, each catching what the others can't:
 
-- **Unit tests — assert known-good invariants.** Table-driven `testing` with the controller-runtime fake
-  client; same-package tests so they can reach unexported helpers. They pin behavior we already understand.
+- **Tests — assert known-good invariants, in two layers:**
+  - **Package logic** (handlers, pure helpers) → table-driven standard `testing` with the controller-runtime
+    fake client + `interceptor.Funcs` (to simulate API errors); same-package tests so they can reach
+    unexported helpers. *New logic tests default here.*
+  - **Controller wiring / API-server behavior** → **Ginkgo + Gomega on envtest** (`internal/controller/
+    suite_test.go`, `*_controller_test.go`), and **`test/e2e/`** for full end-to-end. *New tests that need a
+    real API server (defaulting, CEL validation, status subresource, watches) go here.* This is the
+    Ginkgo/envtest estate `AGENTS.md` refers to — the two layers are complementary, not alternatives.
 - **Static scanning — discover unknown gaps.**
   - **kube-linter** lints the rendered install bundle **and the controller-generated resources**. Because
     those are built in Go, a small `hack/render` tool calls the pure `Build*` funcs (ADR-0002) to emit them

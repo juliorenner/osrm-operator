@@ -4,8 +4,8 @@ How to exercise the operator on a real cluster before pushing. This is the execu
 [ADR-0007](./adr/0007-verification-and-static-analysis.md): tests are necessary but not sufficient — confirm
 real behavior on [Kind](https://kind.sigs.k8s.io/).
 
-Throughout, `<name>` is your Kind cluster name. The Makefile defaults `DEV_KIND_CLUSTER` to `kind`; a common
-local convention is a persistent cluster named `desktop` (`make kind-deploy DEV_KIND_CLUSTER=desktop`).
+Throughout, `<name>` is your Kind cluster name. The Makefile defaults `DEV_KIND_CLUSTER` to `kind`; pass
+`DEV_KIND_CLUSTER=<name>` to target a different cluster.
 
 ## 1. Prerequisites (once per cluster)
 
@@ -29,8 +29,9 @@ Use `kind-deploy` (not `kind-redeploy`) whenever `*_types.go`, markers, or RBAC 
 
 ## 3. Exercise it — happy path
 
-`sourceDate` is a Geofabrik dated snapshot (`YYMMDD`, published with a 1–2 day lag). Use a recent one and a
-tiny region (`europe/monaco` compiles in seconds).
+`sourceDate` is a Geofabrik dated snapshot (`YYMMDD`). Geofabrik publishes with a 1–2 day lag and keeps
+extracts ~90 days, so use **a date a few days in the past** (replace the example below), and a tiny region
+(`europe/monaco` compiles in seconds).
 
 ```bash
 cat <<'EOF' | kubectl --context kind-<name> apply -f -
@@ -40,7 +41,7 @@ metadata: {name: happy, namespace: default}
 spec:
   region: "europe/monaco"
   profile: "car"
-  sourceDate: "260802"          # ← a recent published date
+  sourceDate: "260802"          # ← replace with a date a few days ago (YYMMDD)
   storage: {storageClassName: csi-hostpath-sc, snapshotClassName: csi-hostpath-snapclass, size: 2Gi}
 EOF
 
@@ -58,7 +59,8 @@ kubectl --context kind-<name> get pod "$POD" -o jsonpath='{.spec.containers[0].s
 
 ## 4. Exercise it — failure path (SourceNotFound)
 
-A future/nonexistent `sourceDate` 404s. Confirms the terminal failure path ([ADR-0004](./adr/0004-job-failure-semantics.md)).
+**Any date in the future** has no published extract, so it 404s — use one (replace the example below).
+Confirms the terminal failure path ([ADR-0004](./adr/0004-job-failure-semantics.md)).
 
 ```bash
 cat <<'EOF' | kubectl --context kind-<name> apply -f -
@@ -68,7 +70,7 @@ metadata: {name: baddate, namespace: default}
 spec:
   region: "europe/monaco"
   profile: "car"
-  sourceDate: "270101"          # ← future date, guaranteed 404
+  sourceDate: "270101"          # ← replace with any date in the future (YYMMDD)
   storage: {storageClassName: csi-hostpath-sc, snapshotClassName: csi-hostpath-snapclass, size: 2Gi}
 EOF
 

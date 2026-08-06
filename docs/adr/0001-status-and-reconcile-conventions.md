@@ -45,4 +45,4 @@ stop reconciling entirely, and status writes to be diff-based rather than full o
 
 - `internal/controller/osrmdataset_controller.go` (`Reconcile`, `setReady`, `isTerminal`, the deferred patch).
 - PRs #8 (SourceNotFound/Finished), #10 (observedGeneration).
-- K8s API conventions — typical status properties.
+- K8s API conventions — [typical status properties](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties).
