@@ -7,8 +7,8 @@
 
 ## Context
 
-The compile Job can fail two very different ways. Some failures are **permanent** — the dated Geofabrik
-(OSM extract provider) extract doesn't exist (HTTP 404), so no retry will ever succeed. Others are **transient** — a 5xx, a network
+The compile Job can fail two very different ways. Some failures are **permanent** — the dated extract from
+Geofabrik (the OSM data provider) doesn't exist (HTTP 404), so no retry will ever succeed. Others are **transient** — a 5xx, a network
 blip, an OOM — where a retry might succeed. Treating them the same is wrong in both directions: retrying a 404
 wastes a full `backoffLimit` and delays the terminal signal, while giving up on a transient blip fails a
 build that would have worked. We also need the controller to *tell them apart* and to not silently recompile a

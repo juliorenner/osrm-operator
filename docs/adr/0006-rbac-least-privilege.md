@@ -31,9 +31,11 @@ code actually calls.
 
 - **`osrmdatasets/finalizers` (`update`)** is granted but no finalizer code exists — a scaffold leftover,
   **flagged for removal** ([issue #7](https://github.com/juliorenner/osrm-operator/issues/7)). Caveat the
-  removal must weigh: `SetControllerReference` sets `blockOwnerDeletion: true`, so the
-  `OwnerReferencesPermissionEnforcement` admission plugin needs `update` on the *owner's* `finalizers`
-  subresource for owner-reference GC — verify GC still works there before dropping it.
+  removal must weigh: `SetControllerReference` sets `blockOwnerDeletion: true` on the child's owner reference,
+  and the `OwnerReferencesPermissionEnforcement` admission plugin *rejects writes that set that flag* unless
+  the writer can `update` the owner's `finalizers` subresource. So without this grant, on such clusters the
+  controller's create of child objects (Job/PVC/Snapshot) would be denied at admission — verify child
+  creation still works there before dropping it.
 - The stub **`OSRMDeployment`** controller still carries the scaffold's full-CRUD markers; those get trimmed to
   actual usage when that controller is implemented.
 
