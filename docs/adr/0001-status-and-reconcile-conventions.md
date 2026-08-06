@@ -32,6 +32,14 @@ stop reconciling entirely, and status writes to be diff-based rather than full o
 - **Sentinel errors + `terminalRequeueAfter` for human-fixable states.** Config problems that only a user can
   fix (missing snapshot class, conflicting build PVC) are surfaced via sentinel errors, set a `Ready=False`
   reason, and `RequeueAfter` a fixed interval to re-check — rather than hot-looping with backoff.
+- **Watch topology: `Owns`-only, event-driven.** `SetupWithManager` uses `For(&OSRMDataset{})` +
+  `Owns(Job/PVC/VolumeSnapshot)` — no custom predicates, no `Watches` on unrelated types. The controller
+  wakes on its CR and on its owned children (so a Job/snapshot status change drives reconcile, not polling);
+  the only time-based requeue is `terminalRequeueAfter` for the human-fixable states above.
+- **Events: warning-only, via one helper.** Events use the newer `events.k8s.io` recorder
+  (`events.EventRecorder`, see ADR-0006 for the RBAC), and the controller emits **only `Warning` events**
+  (failures worth surfacing) through a single `triggerWarningEvent` helper — no `Normal` event spam for
+  routine progress, which the conditions already convey.
 
 ## Consequences
 

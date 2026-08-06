@@ -29,6 +29,13 @@ terminal failure after the Job's TTL deletes it.
 - **Terminal failures set `Finished=True`.** `SourceNotFound`, `CompileJobFailed`, and `SnapshotFailed` are
   terminal (ADR-0001), so the short-circuit prevents a TTL-expired Job from re-triggering a recompile. No
   automatic controller-level retry of a terminal failure — recovery is delete + recreate (ADR-0003).
+- **Compile-Job tuning knobs** (`internal/compiler/utils.go`), chosen for a long, one-shot batch build:
+  `backoffLimit=3` (bounded pod retries for the transient case); `TTLSecondsAfterFinished=604800` (keep a
+  finished Job ~7 days for post-mortem before GC — note the interaction with terminal short-circuit in
+  ADR-0001); `activeDeadlineSeconds=86400` (24h cap; a continent-scale compile can run for hours);
+  and the pod annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` so the autoscaler won't
+  evict a multi-hour compile. `resources` requests/limits are deliberately unset for now (baselined in
+  kube-linter, ADR-0007).
 
 ## Consequences
 

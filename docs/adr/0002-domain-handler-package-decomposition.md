@@ -28,6 +28,11 @@ independently testable and the controller to read as an orchestration.
   phase/error to a condition (ADR-0001). It owns no low-level client calls for these concerns.
 - **Accept interfaces where consumed, return concrete types.** Handlers depend on `client.Client`; callers get
   concrete `*Handler`s.
+- **Deterministic names via `Get*Name` helpers, derived from the dataset name.** Owned resources are named
+  by exported pure helpers so both the builder and any lookup agree: `GetCompileJobName` → `<name>-compile`,
+  `GetBuildStorageName` → `<name>-build`, and the VolumeSnapshot takes the **bare dataset name**. Never
+  hard-code these strings — call the helper (a controller looking a resource up uses the same function the
+  builder does).
 
 ## Consequences
 

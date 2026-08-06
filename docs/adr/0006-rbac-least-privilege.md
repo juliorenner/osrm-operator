@@ -30,7 +30,7 @@ code actually calls.
 ### Known deviations (to reconcile)
 
 - **`osrmdatasets/finalizers` (`update`)** is granted but no finalizer code exists — a scaffold leftover,
-  **flagged for removal** ([issue #7](https://github.com/juliorenner/osrm-operator/issues/7)). Caveat the
+  **flagged for removal** ([issue #13](https://github.com/juliorenner/osrm-operator/issues/13)). Caveat the
   removal must weigh: `SetControllerReference` sets `blockOwnerDeletion: true` on the child's owner reference,
   and the `OwnerReferencesPermissionEnforcement` admission plugin *rejects writes that set that flag* unless
   the writer can `update` the owner's `finalizers` subresource. So without this grant, on such clusters the

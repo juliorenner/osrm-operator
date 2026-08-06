@@ -18,6 +18,9 @@ ADR, that's a signal to either follow the ADR or supersede it with a new one —
 | [0005](./0005-pod-security-baseline.md)             | Pod security baseline for generated workloads   | Accepted |
 | [0006](./0006-rbac-least-privilege.md)              | RBAC least privilege                            | Accepted |
 | [0007](./0007-verification-and-static-analysis.md)  | Verification & static analysis                  | Accepted |
+| [0008](./0008-no-admission-webhooks.md)             | No admission webhooks; validate with CRD + CEL  | Accepted |
+| [0009](./0009-idempotency-and-drift.md)             | Idempotency & drift policy                       | Accepted |
+| [0010](./0010-lifecycle-and-cleanup.md)             | Lifecycle & cleanup: owner-ref GC, no finalizers | Accepted |
 
 ## Adding an ADR
 

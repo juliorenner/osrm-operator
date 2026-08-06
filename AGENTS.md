@@ -69,7 +69,10 @@ quietly. Index: [`docs/adr/README.md`](./docs/adr/README.md).
 - **[0004](./docs/adr/0004-job-failure-semantics.md) — Job failure semantics:** `PodFailurePolicy` fail-fast on permanent errors (dedicated exit code → terminal), `backoffLimit` for transient.
 - **[0005](./docs/adr/0005-pod-security-baseline.md) — Pod security baseline:** every generated pod is non-root, drops all caps, read-only root FS; privileged setup goes in an initContainer, never runtime root `apt-get`.
 - **[0006](./docs/adr/0006-rbac-least-privilege.md) — RBAC least privilege:** markers grant only verbs the controller calls; regenerate + verify no `forbidden`.
-- **[0007](./docs/adr/0007-verification-and-static-analysis.md) — Verification & static analysis:** unit tests + kube-linter/trivy (scanning even the *generated* manifests) + Kind e2e. Runbook: [`docs/local-testing.md`](./docs/local-testing.md).
+- **[0007](./docs/adr/0007-verification-and-static-analysis.md) — Verification & static analysis:** unit tests (table-driven + fake client for logic, Ginkgo/envtest + `test/e2e/` for controller/API behavior) + kube-linter/trivy (scanning even the *generated* manifests) + Kind e2e. Runbook: [`docs/local-testing.md`](./docs/local-testing.md).
+- **[0008](./docs/adr/0008-no-admission-webhooks.md) — No admission webhooks:** validate/default with CRD markers + CEL; reach for CEL, not a webhook (the scaffolded webhook server registers nothing).
+- **[0009](./docs/adr/0009-idempotency-and-drift.md) — Idempotency & drift:** get-then-create; generated resources are never updated (no `Update`/SSA); drift is *reported* as a terminal error, not reconciled away.
+- **[0010](./docs/adr/0010-lifecycle-and-cleanup.md) — Lifecycle & cleanup:** owner-ref GC, no finalizers; the build PVC is explicitly deleted *before* `Finished`.
 
 ## After Making Changes
 
