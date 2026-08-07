@@ -1,4 +1,4 @@
-# ADR-0010 — Lifecycle & cleanup: owner-ref GC, no finalizers, explicit build-PVC delete
+# ADR-0009 — Lifecycle & cleanup: owner-ref GC, no finalizers, explicit build-PVC delete
 
 |            |          |
 | ---------- | -------- |
