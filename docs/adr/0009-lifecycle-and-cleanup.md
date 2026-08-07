@@ -1,0 +1,48 @@
+# ADR-0009 — Lifecycle & cleanup: owner-ref GC, no finalizers, explicit build-PVC delete
+
+|            |          |
+| ---------- | -------- |
+| **Status** | Accepted |
+| **Date**   | 2026-08-06 |
+
+## Context
+
+An operator has to clean up the resources it creates when the parent goes away, and sometimes *before* that.
+Two mechanisms exist: **owner references** (Kubernetes garbage-collects children when the owner is deleted)
+and **finalizers** (the controller runs teardown logic before the owner's deletion completes). Finalizers
+are needed when cleanup touches *external* systems the GC can't reach (cloud buckets, DNS, etc.) — but they
+add a deletion-blocking code path that must be correct or resources get stuck. This operator's owned
+resources (Job, PVC, VolumeSnapshot) are all in-cluster.
+
+## Decision
+
+- **Owner-reference GC, no finalizers.** Every generated resource is stamped with a controller owner
+  reference (`controllerutil.SetControllerReference`), so deleting the `OSRMDataset` cascades to its Job,
+  PVC, and Snapshot automatically. There is **no finalizer** and no `DeletionTimestamp` handling — nothing
+  external needs teardown. (This is also why the `osrmdatasets/finalizers` RBAC grant is unused scaffold —
+  see ADR-0006.)
+- **One explicit, in-lifecycle deletion: the build PVC, delete-before-`Finished`.** The build PVC is a
+  transient scratch volume; once the VolumeSnapshot is `readyToUse` the data is durable and the PVC is
+  reclaimed *during* reconcile (`StorageHandler.DeleteBuildPVC`), not left for owner-ref GC. **Ordering is
+  deliberate: delete the PVC first, then set `Finished`.** If `Finished` were set first and the delete
+  failed, the terminal short-circuit (ADR-0001) would strand a leaked PVC; ordering it before `Finished`
+  means a failed delete surfaces as `BuildVolumeCleanupFailed` and is retried.
+- **Owner refs are set even on the reclaimed PVC**, so if the dataset is deleted mid-build (before the
+  explicit delete runs) the PVC is still GC'd.
+
+## Consequences
+
+- Cleanup is mostly free and correct-by-construction (GC) with no deletion-blocking finalizer to get wrong.
+- The one explicit deletion exists purely to reclaim standing disk cost early; its ordering relative to the
+  terminal condition is load-bearing — preserve it.
+- If a future resource needs external teardown (e.g. an object-store artifact), that's when a finalizer
+  becomes justified — add it deliberately (and the matching `finalizers` RBAC), superseding the "no
+  finalizers" stance here.
+
+## References
+
+- `controllerutil.SetControllerReference` in every `Build*` func (`internal/*/kubernetes.go`);
+  `StorageHandler.DeleteBuildPVC` and the delete-before-`Finished` ordering in
+  `internal/controller/osrmdataset_controller.go`.
+- Related: [ADR-0001](./0001-status-and-reconcile-conventions.md),
+  [ADR-0006](./0006-rbac-least-privilege.md); PRs #6 (build-PVC cleanup), #8 (Finished).
