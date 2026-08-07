@@ -110,7 +110,11 @@ func TestReconcileJobFailed(t *testing.T) {
 	ctx := context.Background()
 	ds := unitDataset()
 	failedJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: compiler.GetCompileJobName(ds.Name), Namespace: ds.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            compiler.GetCompileJobName(ds.Name),
+			Namespace:       ds.Namespace,
+			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
+		},
 		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
 			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
 		}},
@@ -149,7 +153,11 @@ func TestReconcileSourceNotFound(t *testing.T) {
 	// A compile Job that failed via the podFailurePolicy FailJob rule (wget 404 on a
 	// missing dated extract) — surfaced distinctly as SourceNotFound.
 	failedJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: compiler.GetCompileJobName(ds.Name), Namespace: ds.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            compiler.GetCompileJobName(ds.Name),
+			Namespace:       ds.Namespace,
+			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
+		},
 		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
 			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonPodFailurePolicy},
 		}},
@@ -252,10 +260,26 @@ func assertFinished(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset,
 	}
 }
 
+// datasetOwnerRef is a controller owner reference to the dataset, so the handlers'
+// IsControlledBy ownership check treats the seeded resource as owned.
+func datasetOwnerRef(ds *osrmv1alpha1.OSRMDataset) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: "osrm.juliorenner/v1alpha1",
+		Kind:       "OSRMDataset",
+		Name:       ds.Name,
+		UID:        ds.UID,
+		Controller: new(true),
+	}
+}
+
 // succeededJob is a compile Job carrying JobComplete=True, so reconcile advances to Step 3.
 func succeededJob(ds *osrmv1alpha1.OSRMDataset) *batchv1.Job {
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: compiler.GetCompileJobName(ds.Name), Namespace: ds.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            compiler.GetCompileJobName(ds.Name),
+			Namespace:       ds.Namespace,
+			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
+		},
 		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
 			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
 		}},
@@ -265,8 +289,12 @@ func succeededJob(ds *osrmv1alpha1.OSRMDataset) *batchv1.Job {
 func readySnapshot(ds *osrmv1alpha1.OSRMDataset) *snapshotv1.VolumeSnapshot {
 	ready := true
 	return &snapshotv1.VolumeSnapshot{
-		ObjectMeta: metav1.ObjectMeta{Name: ds.Name, Namespace: ds.Namespace},
-		Status:     &snapshotv1.VolumeSnapshotStatus{ReadyToUse: &ready},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            ds.Name,
+			Namespace:       ds.Namespace,
+			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
+		},
+		Status: &snapshotv1.VolumeSnapshotStatus{ReadyToUse: &ready},
 	}
 }
 
@@ -452,5 +480,65 @@ func TestReconcileSnapshotClassNotFound(t *testing.T) {
 	}
 	// Auto-retried (RequeueAfter) config error → NOT terminal, so the short-circuit never
 	// strands a dataset that recovers once the user installs the snapshot class.
+	assertFinished(t, c, ds, metav1.ConditionFalse)
+}
+
+func TestReconcileCompileJobConflict(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+	// A same-named compile Job the dataset does NOT own → conflict, not adoption.
+	foreign := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: compiler.GetCompileJobName(ds.Name), Namespace: ds.Namespace},
+	}
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, foreign).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonCompileJobConflict) {
+		t.Errorf("Ready reason = %q, want %q", reason, ReasonCompileJobConflict)
+	}
+	assertFinished(t, c, ds, metav1.ConditionFalse)
+}
+
+func TestReconcileSnapshotConflict(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+	// Owned, succeeded Job → advance to Step 3; a same-named Snapshot the dataset does NOT own.
+	foreign := &snapshotv1.VolumeSnapshot{
+		ObjectMeta: metav1.ObjectMeta{Name: ds.Name, Namespace: ds.Namespace},
+	}
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds), foreign).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonSnapshotConflict) {
+		t.Errorf("Ready reason = %q, want %q", reason, ReasonSnapshotConflict)
+	}
 	assertFinished(t, c, ds, metav1.ConditionFalse)
 }

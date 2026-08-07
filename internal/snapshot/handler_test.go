@@ -59,13 +59,44 @@ func newDataset() *osrmv1alpha1.OSRMDataset {
 
 func existingSnapshot(ds *osrmv1alpha1.OSRMDataset, status *snapshotv1.VolumeSnapshotStatus) *snapshotv1.VolumeSnapshot {
 	return &snapshotv1.VolumeSnapshot{
-		ObjectMeta: metav1.ObjectMeta{Name: ds.Name, Namespace: ds.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            ds.Name,
+			Namespace:       ds.Namespace,
+			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
+		},
 		Spec: snapshotv1.VolumeSnapshotSpec{
 			Source: snapshotv1.VolumeSnapshotSource{
 				PersistentVolumeClaimName: new(storage.GetBuildStorageName(ds.Name)),
 			},
 		},
 		Status: status,
+	}
+}
+
+// datasetOwnerRef is a controller owner reference to the dataset, so IsControlledBy(obj, ds)
+// is true.
+func datasetOwnerRef(ds *osrmv1alpha1.OSRMDataset) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: "osrm.juliorenner/v1alpha1",
+		Kind:       "OSRMDataset",
+		Name:       ds.Name,
+		UID:        ds.UID,
+		Controller: new(true),
+	}
+}
+
+func TestReconcileSnapshotConflict(t *testing.T) {
+	ctx := context.Background()
+	ds := newDataset()
+	// A same-named VolumeSnapshot the dataset does NOT own must not be adopted.
+	foreign := &snapshotv1.VolumeSnapshot{
+		ObjectMeta: metav1.ObjectMeta{Name: ds.Name, Namespace: ds.Namespace},
+	}
+
+	h := setup(t, ds, foreign)
+
+	if _, err := h.Reconcile(ctx, ds); !errors.Is(err, ErrSnapshotConflict) {
+		t.Fatalf("err = %v, want ErrSnapshotConflict", err)
 	}
 }
 
@@ -90,6 +121,9 @@ func TestReconcileCreates(t *testing.T) {
 	}
 	if !metav1.IsControlledBy(snap, ds) {
 		t.Errorf("snapshot should be controller-owned by the dataset")
+	}
+	if snap.Labels[osrmv1alpha1.DatasetLabel] != ds.Name {
+		t.Errorf("labels = %v, want %s=%s", snap.Labels, osrmv1alpha1.DatasetLabel, ds.Name)
 	}
 	if snap.Spec.Source.PersistentVolumeClaimName == nil ||
 		*snap.Spec.Source.PersistentVolumeClaimName != storage.GetBuildStorageName(ds.Name) {

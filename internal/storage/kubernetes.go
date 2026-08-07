@@ -61,6 +61,7 @@ func BuildBuildPVC(ds *osrmv1alpha1.OSRMDataset, scheme *runtime.Scheme) (*corev
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      GetBuildStorageName(ds.Name),
 			Namespace: ds.Namespace,
+			Labels:    osrmv1alpha1.DatasetLabels(ds.Name),
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			StorageClassName: &ds.Spec.Storage.StorageClassName,

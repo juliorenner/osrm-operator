@@ -2,14 +2,20 @@ package compiler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// ErrCompileJobConflict means a Job with the compile Job's name already exists but is not
+// owned by this OSRMDataset — the operator won't adopt a resource it doesn't control.
+var ErrCompileJobConflict = errors.New("compile job exists but is not owned by OSRMDataset")
 
 // JobPhase is the terminal-or-running state of the compile Job, derived from its
 // conditions rather than the raw succeeded/failed pod counts.
@@ -43,6 +49,9 @@ func (c *CompilerHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 	}
 
 	if exists {
+		if !metav1.IsControlledBy(job, ds) {
+			return "", ErrCompileJobConflict
+		}
 		return jobPhase(job), nil
 	}
 
