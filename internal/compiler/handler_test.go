@@ -70,14 +70,28 @@ func newOSRMDataset() *osrmv1alpha1.OSRMDataset {
 	}
 }
 
-// existingJob builds a Job named after the dataset carrying the given conditions.
+// existingJob builds a Job named after the dataset, controller-owned by it, carrying the
+// given conditions.
 func existingJob(ds *osrmv1alpha1.OSRMDataset, conds ...batchv1.JobCondition) *batchv1.Job {
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      GetCompileJobName(ds.Name),
-			Namespace: ds.Namespace,
+			Name:            GetCompileJobName(ds.Name),
+			Namespace:       ds.Namespace,
+			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
 		},
 		Status: batchv1.JobStatus{Conditions: conds},
+	}
+}
+
+// datasetOwnerRef is a controller owner reference to the dataset, so IsControlledBy(obj, ds)
+// is true.
+func datasetOwnerRef(ds *osrmv1alpha1.OSRMDataset) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: "osrm.juliorenner/v1alpha1",
+		Kind:       "OSRMDataset",
+		Name:       ds.Name,
+		UID:        ds.UID,
+		Controller: new(true),
 	}
 }
 
@@ -144,6 +158,9 @@ func TestReconcileCreatesJob(t *testing.T) {
 
 	if !metav1.IsControlledBy(job, ds) {
 		t.Errorf("job should be controller-owned by the dataset")
+	}
+	if job.Labels[osrmv1alpha1.DatasetLabel] != ds.Name {
+		t.Errorf("labels = %v, want %s=%s", job.Labels, osrmv1alpha1.DatasetLabel, ds.Name)
 	}
 	if job.Spec.BackoffLimit == nil || *job.Spec.BackoffLimit != compileBackoffLimit {
 		t.Errorf("backoffLimit = %v, want %d", job.Spec.BackoffLimit, compileBackoffLimit)
@@ -304,6 +321,21 @@ func TestReconcilePhase(t *testing.T) {
 				t.Errorf("phase = %q, want %q", phase, tt.want)
 			}
 		})
+	}
+}
+
+func TestReconcileJobConflict(t *testing.T) {
+	ctx := context.Background()
+	ds := newOSRMDataset()
+	// A same-named Job the dataset does NOT own must not be adopted.
+	foreign := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: GetCompileJobName(ds.Name), Namespace: ds.Namespace},
+	}
+
+	h := setup(t, ds, foreign)
+
+	if _, err := h.Reconcile(ctx, ds); !errors.Is(err, ErrCompileJobConflict) {
+		t.Fatalf("err = %v, want ErrCompileJobConflict", err)
 	}
 }
 

@@ -22,12 +22,16 @@ code actually calls.
   `config/rbac/role.yaml` (never edit the generated file — see `AGENTS.md`).
 - **Verify empirically.** Deploy on Kind and exercise the happy + failure paths; the controller logs must show
   **zero** `forbidden` errors.
-- **Adding a client call ⇒ add the matching verb** (and removing the last caller of a verb ⇒ drop it). Events
-  specifically need `events.k8s.io` (the recorder writes there), not just the core group.
+- **Adding a client call ⇒ add the matching verb** (and removing the last caller of a verb ⇒ drop it).
+- **Two grants aren't backed by a direct client call but are still required** (don't "trim" them):
+  `events.k8s.io` (the recorder — and leader election — write events there, not just the core group); and
+  `osrmdatasets/finalizers` (`update`), which looks unused because we run no finalizer logic but is needed
+  because `SetControllerReference` stamps children with `blockOwnerDeletion: true`, and the
+  `OwnerReferencesPermissionEnforcement` admission plugin rejects creating such children unless the
+  controller can `update` the owner's `finalizers` subresource.
 
-Known scaffold leftovers that don't yet meet this rule (an unused `finalizers` grant; the stub
-`OSRMDeployment`'s full-CRUD markers) are tracked in [issue #13](https://github.com/juliorenner/osrm-operator/issues/13),
-not enumerated here.
+The stub `OSRMDeployment` controller still carries the scaffold's full-CRUD markers; those get trimmed to
+actual usage when it's implemented (tracked in [issue #13](https://github.com/juliorenner/osrm-operator/issues/13)).
 
 ## Consequences
 

@@ -66,9 +66,7 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      GetCompileJobName(ds.Name),
 			Namespace: ds.Namespace,
-			Labels: map[string]string{
-				"osrm.juliorenner/dataset": ds.Name,
-			},
+			Labels:    v1alpha1.DatasetLabels(ds.Name),
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            ptr.To(compileBackoffLimit),

@@ -76,6 +76,9 @@ func TestReconcile(t *testing.T) {
 			t.Fatalf("PVC not found: %v", err)
 		}
 
+		if pvc.Labels[osrmv1alpha1.DatasetLabel] != ds.Name {
+			t.Errorf("labels = %v, want %s=%s", pvc.Labels, osrmv1alpha1.DatasetLabel, ds.Name)
+		}
 		if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName != "standard" {
 			t.Errorf("storageClassName = %v, want standard", pvc.Spec.StorageClassName)
 		}

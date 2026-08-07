@@ -58,9 +58,11 @@ const (
 	ReasonBuildVolumeInvalid       OSRMDatasetConditionReason = "BuildVolumeInvalid"
 	ReasonCompiling                OSRMDatasetConditionReason = "Compiling"
 	ReasonCompileJobSyncFailed     OSRMDatasetConditionReason = "CompileJobSyncFailed"
+	ReasonCompileJobConflict       OSRMDatasetConditionReason = "CompileJobConflict"
 	ReasonCompileJobFailed         OSRMDatasetConditionReason = "CompileJobFailed"
 	ReasonCreatingSnapshot         OSRMDatasetConditionReason = "CreatingSnapshot"
 	ReasonSnapshotClassNotFound    OSRMDatasetConditionReason = "SnapshotClassNotFound"
+	ReasonSnapshotConflict         OSRMDatasetConditionReason = "SnapshotConflict"
 	ReasonSnapshotSyncFailed       OSRMDatasetConditionReason = "SnapshotSyncFailed"
 	ReasonSnapshotFailed           OSRMDatasetConditionReason = "SnapshotFailed"
 	ReasonBuildVolumeCleanupFailed OSRMDatasetConditionReason = "BuildVolumeCleanupFailed"
@@ -98,6 +100,10 @@ const terminalRequeueAfter = 5 * time.Minute
 
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/status,verbs=get;update;patch
+// osrmdatasets/finalizers (update) is required even though we run no finalizer logic:
+// SetControllerReference stamps children with blockOwnerDeletion=true, and the
+// OwnerReferencesPermissionEnforcement admission plugin rejects creating such children unless
+// the controller can update the owner's finalizers subresource. See ADR-0006.
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;delete
@@ -166,6 +172,10 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// Step 2 — Create the compile Job.
 	jobPhase, err := r.CompilerHandler.Reconcile(ctx, ds)
 	if err != nil {
+		if errors.Is(err, compiler.ErrCompileJobConflict) {
+			r.setReady(ds, metav1.ConditionFalse, ReasonCompileJobConflict, err.Error())
+			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+		}
 		r.setReady(ds, metav1.ConditionFalse, ReasonCompileJobSyncFailed, err.Error())
 		r.triggerWarningEvent(ds, EventCompileJobSyncFailed, err.Error())
 		return ctrl.Result{}, fmt.Errorf("syncing compile job: %w", err)
@@ -193,6 +203,10 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err != nil {
 		if errors.Is(err, snapshot.ErrSnapshotClassNotFound) {
 			r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotClassNotFound, err.Error())
+			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+		}
+		if errors.Is(err, snapshot.ErrSnapshotConflict) {
+			r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotConflict, err.Error())
 			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 		}
 		r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotSyncFailed, err.Error())

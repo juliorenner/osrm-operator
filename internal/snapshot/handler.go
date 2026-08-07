@@ -7,6 +7,7 @@ import (
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -15,6 +16,10 @@ import (
 // exist. It is terminal and human-fixable — the controller surfaces it as a condition
 // and requeues to recover once the class is created.
 var ErrSnapshotClassNotFound = errors.New("volume snapshot class not found")
+
+// ErrSnapshotConflict means a VolumeSnapshot with the dataset's name already exists but is
+// not owned by this OSRMDataset — the operator won't adopt a resource it doesn't control.
+var ErrSnapshotConflict = errors.New("snapshot exists but is not owned by OSRMDataset")
 
 // SnapshotPhase is the state of the build-PVC snapshot, derived from its status.
 type SnapshotPhase string
@@ -54,6 +59,9 @@ func (s *SnapshotHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 	}
 
 	if exists {
+		if !metav1.IsControlledBy(snap, ds) {
+			return "", ErrSnapshotConflict
+		}
 		return snapshotPhase(snap), nil
 	}
 

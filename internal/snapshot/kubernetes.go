@@ -57,6 +57,7 @@ func BuildSnapshot(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*snapshotv
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      ds.Name,
 			Namespace: ds.Namespace,
+			Labels:    v1alpha1.DatasetLabels(ds.Name),
 		},
 		Spec: snapshotv1.VolumeSnapshotSpec{
 			Source: snapshotv1.VolumeSnapshotSource{
