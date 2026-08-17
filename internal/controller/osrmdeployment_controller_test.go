@@ -22,13 +22,16 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/serving"
 )
 
 var _ = Describe("OSRMDeployment Controller", func() {
@@ -84,16 +87,25 @@ var _ = Describe("OSRMDeployment Controller", func() {
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
 			controllerReconciler := &OSRMDeploymentReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
+				Client:         k8sClient,
+				Scheme:         k8sClient.Scheme(),
+				ServingHandler: serving.New(k8sClient, k8sClient.Scheme()),
+				Recorder:       events.NewFakeRecorder(10),
 			}
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
+			result, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: typeNamespacedName,
 			})
 			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
+
+			// envtest has no StorageClass, so the storage-prerequisite gate (KTD5)
+			// reports StorageClassNotFound and polls with terminalRequeueAfter.
+			Expect(result.RequeueAfter).To(Equal(terminalRequeueAfter))
+			Expect(k8sClient.Get(ctx, typeNamespacedName, osrmdeployment)).To(Succeed())
+			cond := apimeta.FindStatusCondition(osrmdeployment.Status.Conditions, string(ConditionReady))
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Reason).To(Equal(string(DeployReasonStorageClassNotFound)))
 		})
 	})
 })
