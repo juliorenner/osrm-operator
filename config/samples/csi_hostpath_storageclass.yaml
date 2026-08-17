@@ -3,11 +3,14 @@
 # prerequisite (see proposal 0002 and `make kind-install-snapshot`). The driver's
 # own deploy.sh installs the CSI driver + a VolumeSnapshotClass but NOT a
 # StorageClass, so we provide the one our sample datasets reference.
+# volumeBindingMode must be WaitForFirstConsumer: the OSRMDeployment controller's
+# storage gate rejects Immediate classes (an Immediate-bound snapshot restore can
+# land in a zone no pod can schedule into).
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: csi-hostpath-sc
 provisioner: hostpath.csi.k8s.io
 reclaimPolicy: Delete
-volumeBindingMode: Immediate
+volumeBindingMode: WaitForFirstConsumer
 allowVolumeExpansion: true
