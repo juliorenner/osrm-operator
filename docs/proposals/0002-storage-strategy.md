@@ -2,7 +2,7 @@
 
 |                          |                                                                          |
 | ------------------------ | ------------------------------------------------------------------------ |
-| **Status**               | Provisional (draft for discussion)                                       |
+| **Status**               | Adopted (accepted; see also [Proposal 0003](./0003-osrmdeployment-api.md)) |
 | **Authors**              | @juliorenner                                                             |
 | **Created**              | 2026-07-13                                                               |
 | **Supersedes (in part)** | [Proposal 0001](./0001-osrm-operator.md) — "Storage abstraction" section |
@@ -313,6 +313,13 @@ management, no StatefulSet, no PV surgery.
 - **Snapshot lifecycle.** The operator has to create the `VolumeSnapshot` when the dataset is
   Ready, retain it for the dataset's lifetime, and delete it on dataset teardown. Additional
   state, but small.
+- **Production constraint: snapshot-restore rate limits.** GCP Compute Engine allows roughly
+  **6 disk-restores per snapshot per target zone per hour**. Snapshot-per-pod makes every replica
+  a restore of the same snapshot, so an HPA burst or a rollout of more than ~6 pods into one zone
+  within an hour stalls the excess pods `Pending` until the window resets. Mitigations: spread
+  replicas across zones, keep rollout `maxSurge` at 1, and configure conservative HPA scale-up. A
+  future **seed-PVC-per-zone + PVC-clone** strategy (restore once per zone, clone per pod) removes
+  the limit entirely — post-v1, behind the same `StorageProvider` seam.
 
 ---
 
@@ -603,6 +610,12 @@ type StorageSpec struct {
 Three fields, one optional. No `strategy`. Field-level godoc doubles as the user-facing
 documentation of the prerequisites.
 
+In the final API this block lives at **`spec.storage`** within the grouped `OSRMDeployment` spec
+(`spec.dataset` / `spec.serving` / `spec.storage`), and the deployment's status carries observed
+fields (`servedDataset`, `servedSourceDate`, `servedBackendVersion`, `serviceName`,
+`observedGeneration`) alongside the conditions below — both per
+[proposal 0003](./0003-osrmdeployment-api.md).
+
 ### Reconciler validation → named conditions
 
 At reconcile time, the `OSRMDeployment` reconciler verifies the prerequisites and sets the
@@ -617,8 +630,10 @@ following conditions on failure (each is actionable, terminal-until-corrected):
 
 None of these are transient — they don't retry with exponential backoff. The reconciler surfaces
 them and waits for a spec change (a new StorageClass name) or a cluster change (admin installs the
-CRDs). Requeuing occurs only when the underlying object changes, via `Watches` on the relevant
-resources.
+CRDs). Per ADR-0001's shipped idiom, these conditions are **terminal-until-corrected** and are
+re-checked on a fixed `terminalRequeueAfter` interval — the controller does not install
+cluster-scoped `Watches` on StorageClasses or snapshot CRDs; a cheap periodic re-check keeps the
+watch topology `Owns`-only.
 
 ---
 
