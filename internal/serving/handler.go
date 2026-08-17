@@ -9,6 +9,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -85,10 +86,7 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeploy
 // controller has observed the current generation and every desired replica is
 // available, Pending otherwise (including rollouts in progress).
 func servePhase(deploy *appsv1.Deployment) ServePhase {
-	desired := defaultReplicas
-	if deploy.Spec.Replicas != nil {
-		desired = *deploy.Spec.Replicas
-	}
+	desired := ptr.Deref(deploy.Spec.Replicas, defaultReplicas)
 	if deploy.Status.ObservedGeneration >= deploy.Generation &&
 		deploy.Status.AvailableReplicas >= desired {
 		return ServingReady

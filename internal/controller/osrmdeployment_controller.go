@@ -387,7 +387,7 @@ func (r *OSRMDeploymentReconciler) failTerminal(dep *osrmv1alpha1.OSRMDeployment
 
 func (r *OSRMDeploymentReconciler) triggerWarningEvent(dep *osrmv1alpha1.OSRMDeployment,
 	event OSRMDeploymentEvent, msg string) {
-	r.Recorder.Eventf(dep, nil, corev1.EventTypeWarning, string(event), "Syncing", "%s", msg)
+	triggerWarningEvent(r.Recorder, dep, string(event), msg)
 }
 
 // setReady is the single writer of the OSRMDeployment's Ready condition. There is no

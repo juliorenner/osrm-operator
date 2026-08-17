@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 )
 
 // testRegion carries a Geofabrik continent prefix so tests exercise the leaf strip.
@@ -277,7 +278,7 @@ func TestBuildServingDeploymentReplicasAndStrategy(t *testing.T) {
 		want     int32
 	}{
 		{"nil defaults to one", nil, 1},
-		{"explicit value plumbed", new(int32(3)), 3},
+		{"explicit value plumbed", ptr.To(int32(3)), 3},
 	}
 
 	for _, tt := range tests {

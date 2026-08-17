@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -104,10 +105,10 @@ func TestReconcileUpdatesOwnedDeploymentInPlace(t *testing.T) {
 	dep, ds := newDeployment(), newBuiltDataset()
 
 	// Existing owned Deployment built from an older desired state (2 replicas).
-	dep.Spec.Serving.Replicas = new(int32(2))
+	dep.Spec.Serving.Replicas = ptr.To(int32(2))
 	existing := ownedDeployment(t, dep, ds, appsv1.DeploymentStatus{})
 	// The user then scales the OSRMDeployment to 3.
-	dep.Spec.Serving.Replicas = new(int32(3))
+	dep.Spec.Serving.Replicas = ptr.To(int32(3))
 
 	h := setup(t, dep, ds, existing)
 

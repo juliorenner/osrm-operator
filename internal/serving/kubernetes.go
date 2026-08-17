@@ -80,15 +80,16 @@ func (k *k8sHandler) updateDeployment(ctx context.Context,
 	unstructured.RemoveNestedField(obj, "status")
 	unstructured.RemoveNestedField(obj, "metadata", "creationTimestamp")
 	unstructured.RemoveNestedField(obj, "spec", "template", "metadata", "creationTimestamp")
-	if err := k.client.Apply(ctx,
-		client.ApplyConfigurationFromUnstructured(&unstructured.Unstructured{Object: obj}),
+	applied := &unstructured.Unstructured{Object: obj}
+	if err := k.client.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied),
 		client.FieldOwner(fieldManager), client.ForceOwnership); err != nil {
 		return nil, err
 	}
-	// Re-read so the caller derives phase from the server's view (generation and
-	// status) rather than the builder's.
+	// Apply decodes the API server's response — including status and the current
+	// generation — back into the passed object, so the caller derives phase from
+	// the server's view without a second read.
 	updated := &appsv1.Deployment{}
-	if err := k.client.Get(ctx, client.ObjectKeyFromObject(desired), updated); err != nil {
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, updated); err != nil {
 		return nil, err
 	}
 	return updated, nil
@@ -132,10 +133,7 @@ func BuildServingDeployment(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDatas
 	scheme *runtime.Scheme) (*appsv1.Deployment, error) {
 	labels := v1alpha1.DeploymentLabels(dep.Name)
 
-	replicas := defaultReplicas
-	if dep.Spec.Serving.Replicas != nil {
-		replicas = *dep.Spec.Serving.Replicas
-	}
+	replicas := ptr.Deref(dep.Spec.Serving.Replicas, defaultReplicas)
 
 	datasetPath := dataMountPath + "/" + DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + ".osrm"
 

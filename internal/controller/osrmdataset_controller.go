@@ -241,7 +241,13 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 func (r *OSRMDatasetReconciler) triggerWarningEvent(ds *osrmv1alpha1.OSRMDataset,
 	event OSRMDatasetEvent, msg string) {
-	r.Recorder.Eventf(ds, nil, corev1.EventTypeWarning, string(event), "Syncing", "%s", msg)
+	triggerWarningEvent(r.Recorder, ds, string(event), msg)
+}
+
+// triggerWarningEvent emits a Warning event through the shared recorder shape both
+// reconcilers use (ADR-0001: warning-only events, one helper).
+func triggerWarningEvent(rec events.EventRecorder, obj runtime.Object, reason, msg string) {
+	rec.Eventf(obj, nil, corev1.EventTypeWarning, reason, "Syncing", "%s", msg)
 }
 
 func (r *OSRMDatasetReconciler) setReady(ds *osrmv1alpha1.OSRMDataset,
