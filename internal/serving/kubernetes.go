@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
@@ -53,23 +54,44 @@ func (k *k8sHandler) createDeployment(ctx context.Context, dep *v1alpha1.OSRMDep
 	return deploy, nil
 }
 
-// updateDeployment rebuilds the desired Deployment and updates the live object in
-// place — serving resources are long-lived and ARE reconciled toward the spec, the
-// explicit carve-out from ADR-0008's write-once rule for build artifacts.
-func (k *k8sHandler) updateDeployment(ctx context.Context, live *appsv1.Deployment,
+// updateDeployment reconciles the live Deployment toward the desired spec via
+// server-side apply under the operator's field manager — serving resources are
+// long-lived and ARE reconciled toward the spec, the explicit carve-out from
+// ADR-0008's write-once rule for build artifacts. SSA asserts only the fields the
+// operator sets, so API-server defaulting never produces a spurious diff: a no-op
+// apply leaves the Deployment's generation unchanged. (A plain Update re-sent the
+// whole spec, differed from the defaulted stored object every time, bumped the
+// generation on each reconcile, and re-triggered the Owns watch in a hot loop.)
+func (k *k8sHandler) updateDeployment(ctx context.Context,
 	dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset) (*appsv1.Deployment, error) {
 	desired, err := BuildServingDeployment(dep, ds, k.scheme)
 	if err != nil {
 		return nil, err
 	}
-	desired.ResourceVersion = live.ResourceVersion
-	if err := k.client.Update(ctx, desired); err != nil {
+	// Apply configurations require the GVK on the object.
+	desired.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}
+	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
+	if err != nil {
 		return nil, err
 	}
-	// Update does not return status; carry the live status forward so the caller
-	// can derive availability from a single object.
-	desired.Status = live.Status
-	return desired, nil
+	// An apply configuration must carry only the fields the operator asserts:
+	// strip the builder's zero-valued status/creationTimestamp so SSA does not
+	// claim ownership of (or fight over) fields the operator never sets.
+	unstructured.RemoveNestedField(obj, "status")
+	unstructured.RemoveNestedField(obj, "metadata", "creationTimestamp")
+	unstructured.RemoveNestedField(obj, "spec", "template", "metadata", "creationTimestamp")
+	if err := k.client.Apply(ctx,
+		client.ApplyConfigurationFromUnstructured(&unstructured.Unstructured{Object: obj}),
+		client.FieldOwner(fieldManager), client.ForceOwnership); err != nil {
+		return nil, err
+	}
+	// Re-read so the caller derives phase from the server's view (generation and
+	// status) rather than the builder's.
+	updated := &appsv1.Deployment{}
+	if err := k.client.Get(ctx, client.ObjectKeyFromObject(desired), updated); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 func (k *k8sHandler) getService(ctx context.Context, key client.ObjectKey) (*corev1.Service, bool, error) {

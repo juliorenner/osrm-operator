@@ -12,6 +12,10 @@ const (
 	// from the dataset's VolumeSnapshot via a generic ephemeral volume. Short and
 	// distinctive on purpose: the per-pod PVC is named "<pod>-<volume>", and a
 	// collision with a pre-existing PVC blocks pod start.
+	// fieldManager identifies the operator's server-side-apply field ownership on
+	// the serving Deployment (see updateDeployment).
+	fieldManager = "osrm-operator-serving"
+
 	dataVolumeName = "osrm-data"
 
 	// tmpVolumeName is a small emptyDir mounted at /tmp as insurance for the

@@ -60,7 +60,7 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeploy
 	case !metav1.IsControlledBy(deploy, dep):
 		return "", ErrDeploymentConflict
 	default:
-		if deploy, err = h.k8s.updateDeployment(ctx, deploy, dep, ds); err != nil {
+		if deploy, err = h.k8s.updateDeployment(ctx, dep, ds); err != nil {
 			return "", fmt.Errorf("updating deployment: %w", err)
 		}
 	}
