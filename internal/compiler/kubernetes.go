@@ -122,7 +122,7 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 						{
 							Name:            downloadContainerName,
 							Image:           curlImage,
-							Command:         []string{"/bin/sh", "-c", buildDownloadScript()},
+							Command:         []string{shellInterpreter, "-c", buildDownloadScript()},
 							SecurityContext: containerSecurityContext(),
 							Env: []corev1.EnvVar{
 								{Name: envRegion, Value: ds.Spec.Region},
@@ -135,7 +135,7 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 						{
 							Name:            compileContainerName,
 							Image:           GetOSRMImage(ds.Spec.BackendVersion),
-							Command:         []string{"/bin/bash", "-c", buildCompileScript()},
+							Command:         []string{shellInterpreter, "-c", buildCompileScript()},
 							SecurityContext: containerSecurityContext(),
 							Env: []corev1.EnvVar{
 								{Name: envRegion, Value: ds.Spec.Region},

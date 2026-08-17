@@ -12,7 +12,7 @@ spec:
     # Pinned build version — "latest" is rejected because a moving tag can break
     # the data/engine coupling (see proposal 0003).
     backendVersion: "v6.0.0"
-    sourceDate: "260724"
+    sourceDate: "260815"
   serving:
     replicas: 1
   storage:

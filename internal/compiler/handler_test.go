@@ -220,7 +220,7 @@ func assertDownloadInitContainer(t *testing.T, pod corev1.PodSpec, ds *osrmv1alp
 		t.Errorf("init container = %q/%q, want %q/%q", dl.Name, dl.Image, downloadContainerName, curlImage)
 	}
 	assertHardenedContainer(t, dl)
-	if len(dl.Command) != 3 || dl.Command[0] != "/bin/sh" ||
+	if len(dl.Command) != 3 || dl.Command[0] != shellInterpreter ||
 		!strings.Contains(dl.Command[2], "curl") || !strings.Contains(dl.Command[2], "http_code") {
 		t.Errorf("download command = %v, want [/bin/sh -c <curl fetch script>]", dl.Command)
 	}
@@ -249,8 +249,9 @@ func assertCompileContainer(t *testing.T, pod corev1.PodSpec, ds *osrmv1alpha1.O
 		t.Errorf("env = %v, want REGION/PROFILE/SOURCE_DATE from spec", env)
 	}
 	script := ctr.Command[2]
-	if len(ctr.Command) != 3 || ctr.Command[0] != "/bin/bash" || ctr.Command[1] != "-c" {
-		t.Errorf("command = %v, want [/bin/bash -c <script>]", ctr.Command)
+	// /bin/sh, not bash: recent osrm-backend images (v6.0.0+) ship no bash.
+	if len(ctr.Command) != 3 || ctr.Command[0] != shellInterpreter || ctr.Command[1] != "-c" {
+		t.Errorf("command = %v, want [/bin/sh -c <script>]", ctr.Command)
 	}
 	if !strings.Contains(script, "osrm-extract") || !strings.Contains(script, "osrm-contract") {
 		t.Errorf("command script missing osrm-extract/osrm-contract: %q", script)
