@@ -58,12 +58,12 @@ var _ = Describe("OSRMDeployment Controller", func() {
 					Spec: osrmv1alpha1.OSRMDeploymentSpec{
 						Dataset: osrmv1alpha1.DatasetSpec{
 							Region:         "europe/monaco",
-							Profile:        "car",
+							Profile:        testProfileCar,
 							BackendVersion: "v6.0.0",
 							SourceDate:     "260724",
 						},
 						Storage: osrmv1alpha1.StorageSpec{
-							StorageClassName: "standard",
+							StorageClassName: testStorageClassName,
 							Size:             resource.MustParse("2Gi"),
 						},
 					},

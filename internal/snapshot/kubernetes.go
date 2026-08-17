@@ -55,7 +55,7 @@ func (k *k8sHandler) createSnapshot(ctx context.Context, ds *v1alpha1.OSRMDatase
 func BuildSnapshot(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*snapshotv1.VolumeSnapshot, error) {
 	snap := &snapshotv1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      ds.Name,
+			Name:      GetSnapshotName(ds.Name),
 			Namespace: ds.Namespace,
 			Labels:    v1alpha1.DatasetLabels(ds.Name),
 		},

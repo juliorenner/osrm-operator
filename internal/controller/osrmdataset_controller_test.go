@@ -84,10 +84,10 @@ var _ = Describe("OSRMDataset Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: resourceName, Namespace: testNamespace},
 				Spec: osrmv1alpha1.OSRMDatasetSpec{
 					Region:     "europe/germany",
-					Profile:    "car",
+					Profile:    testProfileCar,
 					SourceDate: "260713",
 					Storage: osrmv1alpha1.StorageSpec{
-						StorageClassName: "standard",
+						StorageClassName: testStorageClassName,
 						Size:             resource.MustParse("10Gi"),
 					},
 				},

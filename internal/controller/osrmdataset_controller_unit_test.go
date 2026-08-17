@@ -42,6 +42,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
+// Shared fixture values for the controller test package (goconst).
+const (
+	testProfileCar       = "car"
+	testStorageClassName = "standard"
+)
+
 func unitScheme(t *testing.T) *runtime.Scheme {
 	s := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
@@ -59,10 +65,10 @@ func unitDataset() *osrmv1alpha1.OSRMDataset {
 		ObjectMeta: metav1.ObjectMeta{Name: "ds", Namespace: "default", UID: "uid"},
 		Spec: osrmv1alpha1.OSRMDatasetSpec{
 			Region:     "europe/germany",
-			Profile:    "car",
+			Profile:    testProfileCar,
 			SourceDate: "260713",
 			Storage: osrmv1alpha1.StorageSpec{
-				StorageClassName: "standard",
+				StorageClassName: testStorageClassName,
 				Size:             resource.MustParse("10Gi"),
 			},
 		},
