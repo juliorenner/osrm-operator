@@ -46,6 +46,7 @@ import (
 const (
 	testProfileCar       = "car"
 	testStorageClassName = "standard"
+	resourceNamespace    = "default"
 )
 
 func unitScheme(t *testing.T) *runtime.Scheme {
@@ -62,7 +63,7 @@ func unitScheme(t *testing.T) *runtime.Scheme {
 
 func unitDataset() *osrmv1alpha1.OSRMDataset {
 	return &osrmv1alpha1.OSRMDataset{
-		ObjectMeta: metav1.ObjectMeta{Name: "ds", Namespace: "default", UID: "uid"},
+		ObjectMeta: metav1.ObjectMeta{Name: "ds", Namespace: resourceNamespace, UID: "uid"},
 		Spec: osrmv1alpha1.OSRMDatasetSpec{
 			Region:     "europe/germany",
 			Profile:    testProfileCar,

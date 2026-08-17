@@ -45,6 +45,7 @@ type DatasetSpec struct {
 	// loads with the OSRM version that produced it. "latest" is rejected: a moving
 	// tag lets the compile Job and a later serving pod pull different binaries
 	// behind the same tag, silently breaking the data/engine coupling.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$`
 	// +kubebuilder:validation:XValidation:rule="self != 'latest'",message="backendVersion must be a pinned version; 'latest' breaks the data/engine coupling (see proposal 0003)"
 	// +required
 	BackendVersion string `json:"backendVersion"`
@@ -137,6 +138,7 @@ type OSRMDeploymentStatus struct {
 // +kubebuilder:printcolumn:name="Profile",type=string,JSONPath=`.spec.dataset.profile`
 // +kubebuilder:printcolumn:name="SourceDate",type=string,JSONPath=`.spec.dataset.sourceDate`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 53",message="metadata.name must be at most 53 characters: it feeds label values and child resource names (see proposal 0003)"
 
 // OSRMDeployment is the Schema for the osrmdeployments API
 type OSRMDeployment struct {

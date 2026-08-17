@@ -106,8 +106,8 @@ var errDatasetConflict = errors.New("dataset exists but is not owned by OSRMDepl
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments/finalizers,verbs=update
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/status,verbs=get
-// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshotclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
@@ -169,7 +169,6 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 		return ctrl.Result{}, err
 	}
-	dep.Status.ServedDataset = ds.Name
 
 	// A dataset that Finished without becoming Ready failed terminally (e.g.
 	// SourceNotFound on a typo'd or expired pinned date). Surface the dataset's own
@@ -209,6 +208,10 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Step 4 — derive readiness from the serving Deployment's availability and record
 	// what is effectively served (which can lag spec.dataset while a new build runs).
 	if phase == serving.ServingReady {
+		// The served* triple updates atomically only when serving actually switches,
+		// so it never mixes the new dataset's name with the old dataset's metadata
+		// during a retarget's build window (proposal 0003).
+		dep.Status.ServedDataset = ds.Name
 		dep.Status.ServedSourceDate = ds.Spec.SourceDate
 		dep.Status.ServedBackendVersion = ds.Spec.BackendVersion
 		dep.Status.ServiceName = serving.GetServiceName(dep)

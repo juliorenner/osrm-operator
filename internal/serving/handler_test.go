@@ -135,23 +135,64 @@ func TestReconcilePhase(t *testing.T) {
 		want   ServePhase
 	}{
 		{
-			"ready when available >= desired and generation observed",
+			"ready when rollout complete and generation observed",
 			func(gen int64) appsv1.DeploymentStatus {
-				return appsv1.DeploymentStatus{ObservedGeneration: gen, AvailableReplicas: 1}
+				return appsv1.DeploymentStatus{
+					ObservedGeneration: gen,
+					Replicas:           1,
+					UpdatedReplicas:    1,
+					AvailableReplicas:  1,
+				}
 			},
 			ServingReady,
 		},
 		{
 			"pending while unavailable",
 			func(gen int64) appsv1.DeploymentStatus {
-				return appsv1.DeploymentStatus{ObservedGeneration: gen, AvailableReplicas: 0}
+				return appsv1.DeploymentStatus{
+					ObservedGeneration: gen,
+					Replicas:           1,
+					UpdatedReplicas:    1,
+					AvailableReplicas:  0,
+				}
 			},
 			ServingPending,
 		},
 		{
 			"pending while generation lags",
 			func(gen int64) appsv1.DeploymentStatus {
-				return appsv1.DeploymentStatus{ObservedGeneration: gen - 1, AvailableReplicas: 1}
+				return appsv1.DeploymentStatus{
+					ObservedGeneration: gen - 1,
+					Replicas:           1,
+					UpdatedReplicas:    1,
+					AvailableReplicas:  1,
+				}
+			},
+			ServingPending,
+		},
+		{
+			// maxUnavailable 0 keeps old-RS pods available through the whole
+			// rollout: availability alone must not report Ready.
+			"pending mid-rollout: available via old RS but not yet updated",
+			func(gen int64) appsv1.DeploymentStatus {
+				return appsv1.DeploymentStatus{
+					ObservedGeneration: gen,
+					Replicas:           2, // old pod + surge pod
+					UpdatedReplicas:    0,
+					AvailableReplicas:  1,
+				}
+			},
+			ServingPending,
+		},
+		{
+			"pending while a surge pod lingers: total replicas exceed desired",
+			func(gen int64) appsv1.DeploymentStatus {
+				return appsv1.DeploymentStatus{
+					ObservedGeneration: gen,
+					Replicas:           2,
+					UpdatedReplicas:    1,
+					AvailableReplicas:  1,
+				}
 			},
 			ServingPending,
 		},

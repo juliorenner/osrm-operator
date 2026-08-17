@@ -82,12 +82,17 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeploy
 	return servePhase(deploy), nil
 }
 
-// servePhase derives the serving phase from the Deployment: Ready once the Deployment
-// controller has observed the current generation and every desired replica is
-// available, Pending otherwise (including rollouts in progress).
+// servePhase derives the serving phase from the Deployment, mirroring the conditions
+// `kubectl rollout status` uses for completion. Availability alone is not enough: with
+// maxUnavailable 0, old-ReplicaSet pods keep AvailableReplicas >= desired through the
+// whole rollout, so a dataset swap would look Ready while pods still serve the old
+// dataset. Ready therefore also requires every replica to be updated to the current
+// spec (UpdatedReplicas) and old/surge pods to be gone (Replicas == desired).
 func servePhase(deploy *appsv1.Deployment) ServePhase {
 	desired := ptr.Deref(deploy.Spec.Replicas, defaultReplicas)
 	if deploy.Status.ObservedGeneration >= deploy.Generation &&
+		deploy.Status.UpdatedReplicas >= desired &&
+		deploy.Status.Replicas == desired &&
 		deploy.Status.AvailableReplicas >= desired {
 		return ServingReady
 	}

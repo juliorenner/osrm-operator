@@ -61,7 +61,7 @@ func deployUnitScheme(t *testing.T) *runtime.Scheme {
 
 func unitOSRMDeployment() *osrmv1alpha1.OSRMDeployment {
 	return &osrmv1alpha1.OSRMDeployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "dep", Namespace: "default", UID: "dep-uid"},
+		ObjectMeta: metav1.ObjectMeta{Name: "dep", Namespace: resourceNamespace, UID: "dep-uid"},
 		Spec: osrmv1alpha1.OSRMDeploymentSpec{
 			Dataset: osrmv1alpha1.DatasetSpec{
 				Region:         "europe/croatia",
@@ -353,8 +353,10 @@ func TestDeployReconcileCreatesDataset(t *testing.T) {
 			ds.Spec.Storage, dep.Spec.Storage)
 	}
 
-	if got := getDeploy(t, c, dep); got.Status.ServedDataset != name {
-		t.Errorf("status.servedDataset = %q, want %q", got.Status.ServedDataset, name)
+	// The served* triple only updates once serving is actually Ready — a dataset
+	// that is merely created (still building) must not be reported as served.
+	if got := getDeploy(t, c, dep); got.Status.ServedDataset != "" {
+		t.Errorf("status.servedDataset = %q, want empty until serving is Ready", got.Status.ServedDataset)
 	}
 	assertDeployReadyFalse(t, c, dep, DeployReasonDatasetNotReady)
 }
@@ -425,6 +427,8 @@ func TestDeployReconcileServingAvailable(t *testing.T) {
 		},
 		Status: appsv1.DeploymentStatus{
 			ObservedGeneration: 999,
+			Replicas:           1,
+			UpdatedReplicas:    1,
 			AvailableReplicas:  1,
 		},
 	}

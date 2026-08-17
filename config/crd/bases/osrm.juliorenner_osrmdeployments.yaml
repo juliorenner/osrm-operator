@@ -70,6 +70,7 @@ spec:
                       loads with the OSRM version that produced it. "latest" is rejected: a moving
                       tag lets the compile Job and a later serving pod pull different binaries
                       behind the same tag, silently breaking the data/engine coupling.
+                    pattern: ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$
                     type: string
                     x-kubernetes-validations:
                     - message: backendVersion must be a pinned version; 'latest' breaks
@@ -247,6 +248,10 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: 'metadata.name must be at most 53 characters: it feeds label values
+            and child resource names (see proposal 0003)'
+          rule: size(self.metadata.name) <= 53
     served: true
     storage: true
     subresources:

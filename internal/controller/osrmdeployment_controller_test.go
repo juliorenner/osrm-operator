@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -36,10 +37,7 @@ import (
 
 var _ = Describe("OSRMDeployment Controller", func() {
 	Context("When reconciling a resource", func() {
-		const (
-			resourceName      = "test-resource"
-			resourceNamespace = "default"
-		)
+		const resourceName = "test-resource"
 
 		ctx := context.Background()
 
@@ -106,6 +104,62 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 			Expect(cond.Reason).To(Equal(string(DeployReasonStorageClassNotFound)))
+		})
+	})
+
+	Context("API validation", func() {
+		ctx := context.Background()
+
+		newDeployment := func(name string) *osrmv1alpha1.OSRMDeployment {
+			return &osrmv1alpha1.OSRMDeployment{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: resourceNamespace,
+				},
+				Spec: osrmv1alpha1.OSRMDeploymentSpec{
+					Dataset: osrmv1alpha1.DatasetSpec{
+						Region:         "europe/monaco",
+						Profile:        testProfileCar,
+						BackendVersion: "v6.0.0",
+						SourceDate:     "260724",
+					},
+					Storage: osrmv1alpha1.StorageSpec{
+						StorageClassName: testStorageClassName,
+						Size:             resource.MustParse("2Gi"),
+					},
+				},
+			}
+		}
+
+		It("should accept a valid resource", func() {
+			deployment := newDeployment("valid-name")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+		})
+
+		It("should reject a metadata.name longer than 53 characters", func() {
+			// 54 chars: still a valid DNS subdomain, but over the cap that keeps
+			// child resource names and label values within their limits.
+			deployment := newDeployment(strings.Repeat("a", 54))
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("metadata.name must be at most 53 characters"))
+		})
+
+		It("should reject an empty backendVersion", func() {
+			deployment := newDeployment("empty-backend-version")
+			deployment.Spec.Dataset.BackendVersion = ""
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("backendVersion"))
+		})
+
+		It("should reject a malformed backendVersion", func() {
+			deployment := newDeployment("malformed-backend-version")
+			deployment.Spec.Dataset.BackendVersion = "bad tag!"
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("backendVersion"))
 		})
 	})
 })
