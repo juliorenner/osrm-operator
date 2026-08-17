@@ -23,8 +23,66 @@ import (
 
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
+// DatasetSpec identifies the dataset the OSRMDeployment builds and serves. Every
+// field under it is dataset intent — editing one is a declared dataset-definition
+// change, never a serving-config change (see proposal 0003).
+type DatasetSpec struct {
+	// Region defines the data region to be made available by the OSRMDeployment.
+	// +kubebuilder:validation:Pattern=^[a-z-]+(/[a-z-]+)*$
+	// +required
+	Region string `json:"region"`
+
+	// Profile defines the routing profile to use for the dataset. Defaults to "car".
+	// +kubebuilder:validation:Enum=car;bicycle;foot
+	// +kubebuilder:default=car
+	// +optional
+	Profile string `json:"profile,omitempty"`
+
+	// BackendVersion is the OSRM backend version the operator should compile the
+	// next dataset with — desired BUILD policy, not the serving image tag. The
+	// serving pod always runs the engine version of the built dataset it serves
+	// (surfaced as status.servedBackendVersion), because compiled OSRM data only
+	// loads with the OSRM version that produced it. "latest" is rejected: a moving
+	// tag lets the compile Job and a later serving pod pull different binaries
+	// behind the same tag, silently breaking the data/engine coupling.
+	// +kubebuilder:validation:XValidation:rule="self != 'latest'",message="backendVersion must be a pinned version; 'latest' breaks the data/engine coupling (see proposal 0003)"
+	// +required
+	BackendVersion string `json:"backendVersion"`
+
+	// SourceDate is the Geofabrik dated snapshot the dataset is built from, in
+	// YYMMDD format (e.g. "260801"). A set date is the pin: it freezes the
+	// deployment on that snapshot (proposal 0003). Later slices make it optional —
+	// unset will mean "track the latest upstream date on the opt-in schedule".
+	// +kubebuilder:validation:Pattern=`^[0-9]{6}$`
+	// +required
+	SourceDate string `json:"sourceDate"`
+}
+
+// ServingSpec defines how the dataset is served. Editing it reconciles the
+// serving resources in place and never triggers a rebuild or dataset swap.
+type ServingSpec struct {
+	// Replicas is the number of OSRM server pods. Defaults to 1.
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
+}
+
 // OSRMDeploymentSpec defines the desired state of OSRMDeployment
 type OSRMDeploymentSpec struct {
+	// Dataset identifies the dataset to build and serve.
+	// +required
+	Dataset DatasetSpec `json:"dataset"`
+
+	// Serving defines how the dataset is served.
+	// +optional
+	Serving ServingSpec `json:"serving,omitempty"`
+
+	// Storage defines the storage configuration used for both the dataset build
+	// and the per-pod serving volumes.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.storage is immutable for now; its edit semantics are an open question (see proposal 0003)"
+	// +required
+	Storage StorageSpec `json:"storage"`
 }
 
 // OSRMDeploymentStatus defines the observed state of OSRMDeployment.
@@ -34,16 +92,51 @@ type OSRMDeploymentStatus struct {
 
 	// conditions represent the current state of the OSRMDeployment resource.
 	// Each condition has a unique type and reflects the status of a specific aspect of the
-	// resource; the status of each is one of True, False, or Unknown. The concrete condition
-	// types are defined when the OSRMDeployment controller is implemented.
+	// resource; the status of each is one of True, False, or Unknown.
+	//
+	// Condition types:
+	// - "Ready": True while the deployment is serving the desired dataset.
+	//
+	// There is no "Finished" condition: the OSRMDeployment is a long-lived resource
+	// that keeps reconciling for as long as it exists (see proposal 0003 scoping
+	// ADR-0001's one-shot conventions).
 	// +listType=map
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// observedGeneration is the .metadata.generation the controller last reconciled.
+	// It lets clients tell whether the current status reflects the latest spec.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// ServedDataset is the name of the concrete OSRMDataset currently targeted/served.
+	// +optional
+	ServedDataset string `json:"servedDataset,omitempty"`
+
+	// ServedSourceDate is the served dataset's sourceDate (YYMMDD).
+	// +optional
+	ServedSourceDate string `json:"servedSourceDate,omitempty"`
+
+	// ServedBackendVersion is the engine version the served dataset was compiled
+	// with — the effective serving version, which can differ from
+	// spec.dataset.backendVersion (the desired build version).
+	// +optional
+	ServedBackendVersion string `json:"servedBackendVersion,omitempty"`
+
+	// ServiceName is the name of the Service exposing the deployment.
+	// +optional
+	ServiceName string `json:"serviceName,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// +kubebuilder:printcolumn:name="Region",type=string,JSONPath=`.spec.dataset.region`
+// +kubebuilder:printcolumn:name="Profile",type=string,JSONPath=`.spec.dataset.profile`
+// +kubebuilder:printcolumn:name="SourceDate",type=string,JSONPath=`.spec.dataset.sourceDate`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // OSRMDeployment is the Schema for the osrmdeployments API
 type OSRMDeployment struct {

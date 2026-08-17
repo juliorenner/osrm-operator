@@ -14,7 +14,26 @@ spec:
     singular: osrmdeployment
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .spec.dataset.region
+      name: Region
+      type: string
+    - jsonPath: .spec.dataset.profile
+      name: Profile
+      type: string
+    - jsonPath: .spec.dataset.sourceDate
+      name: SourceDate
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: OSRMDeployment is the Schema for the osrmdeployments API
@@ -38,6 +57,96 @@ spec:
             type: object
           spec:
             description: spec defines the desired state of OSRMDeployment
+            properties:
+              dataset:
+                description: Dataset identifies the dataset to build and serve.
+                properties:
+                  backendVersion:
+                    description: |-
+                      BackendVersion is the OSRM backend version the operator should compile the
+                      next dataset with — desired BUILD policy, not the serving image tag. The
+                      serving pod always runs the engine version of the built dataset it serves
+                      (surfaced as status.servedBackendVersion), because compiled OSRM data only
+                      loads with the OSRM version that produced it. "latest" is rejected: a moving
+                      tag lets the compile Job and a later serving pod pull different binaries
+                      behind the same tag, silently breaking the data/engine coupling.
+                    type: string
+                    x-kubernetes-validations:
+                    - message: backendVersion must be a pinned version; 'latest' breaks
+                        the data/engine coupling (see proposal 0003)
+                      rule: self != 'latest'
+                  profile:
+                    default: car
+                    description: Profile defines the routing profile to use for the
+                      dataset. Defaults to "car".
+                    enum:
+                    - car
+                    - bicycle
+                    - foot
+                    type: string
+                  region:
+                    description: Region defines the data region to be made available
+                      by the OSRMDeployment.
+                    pattern: ^[a-z-]+(/[a-z-]+)*$
+                    type: string
+                  sourceDate:
+                    description: |-
+                      SourceDate is the Geofabrik dated snapshot the dataset is built from, in
+                      YYMMDD format (e.g. "260801"). A set date is the pin: it freezes the
+                      deployment on that snapshot (proposal 0003). Later slices make it optional —
+                      unset will mean "track the latest upstream date on the opt-in schedule".
+                    pattern: ^[0-9]{6}$
+                    type: string
+                required:
+                - backendVersion
+                - region
+                - sourceDate
+                type: object
+              serving:
+                description: Serving defines how the dataset is served.
+                properties:
+                  replicas:
+                    default: 1
+                    description: Replicas is the number of OSRM server pods. Defaults
+                      to 1.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                type: object
+              storage:
+                description: |-
+                  Storage defines the storage configuration used for both the dataset build
+                  and the per-pod serving volumes.
+                properties:
+                  size:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Size is the requested storage size for the build
+                      PVC.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  snapshotClassName:
+                    description: |-
+                      VolumeSnapshotClass used for snapshotting the compiled dataset.
+                      If unset, the cluster's default VolumeSnapshotClass is used.
+                    type: string
+                  storageClassName:
+                    description: |-
+                      storageClassName is the name of the StorageClass to use for provisioning
+                      the PersistentVolumeClaim.
+                    type: string
+                required:
+                - size
+                - storageClassName
+                type: object
+                x-kubernetes-validations:
+                - message: spec.storage is immutable for now; its edit semantics are
+                    an open question (see proposal 0003)
+                  rule: self == oldSelf
+            required:
+            - dataset
+            - storage
             type: object
           status:
             description: status defines the observed state of OSRMDeployment
@@ -46,8 +155,14 @@ spec:
                 description: |-
                   conditions represent the current state of the OSRMDeployment resource.
                   Each condition has a unique type and reflects the status of a specific aspect of the
-                  resource; the status of each is one of True, False, or Unknown. The concrete condition
-                  types are defined when the OSRMDeployment controller is implemented.
+                  resource; the status of each is one of True, False, or Unknown.
+
+                  Condition types:
+                  - "Ready": True while the deployment is serving the desired dataset.
+
+                  There is no "Finished" condition: the OSRMDeployment is a long-lived resource
+                  that keeps reconciling for as long as it exists (see proposal 0003 scoping
+                  ADR-0001's one-shot conventions).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -106,6 +221,28 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              observedGeneration:
+                description: |-
+                  observedGeneration is the .metadata.generation the controller last reconciled.
+                  It lets clients tell whether the current status reflects the latest spec.
+                format: int64
+                type: integer
+              servedBackendVersion:
+                description: |-
+                  ServedBackendVersion is the engine version the served dataset was compiled
+                  with — the effective serving version, which can differ from
+                  spec.dataset.backendVersion (the desired build version).
+                type: string
+              servedDataset:
+                description: ServedDataset is the name of the concrete OSRMDataset
+                  currently targeted/served.
+                type: string
+              servedSourceDate:
+                description: ServedSourceDate is the served dataset's sourceDate (YYMMDD).
+                type: string
+              serviceName:
+                description: ServiceName is the name of the Service exposing the deployment.
+                type: string
             type: object
         required:
         - spec
