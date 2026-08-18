@@ -549,6 +549,7 @@ func TestReconcileGateStorageClassNotFound(t *testing.T) {
 	ds := unitDataset()
 
 	s := unitScheme(t)
+	rec := events.NewFakeRecorder(10)
 	// No StorageClass seeded: the gate must block before any build work starts.
 	c := fake.NewClientBuilder().
 		WithScheme(s).
@@ -556,7 +557,7 @@ func TestReconcileGateStorageClassNotFound(t *testing.T) {
 		WithObjects(ds).
 		Build()
 
-	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
 	})
 	if err != nil {
@@ -567,6 +568,9 @@ func TestReconcileGateStorageClassNotFound(t *testing.T) {
 	}
 	if reason := readyReason(t, c, ds); reason != string(ReasonStorageClassNotFound) {
 		t.Errorf("Ready reason = %q, want %q", reason, ReasonStorageClassNotFound)
+	}
+	if e := drainEvent(rec); !strings.Contains(e, string(EventBuildStorageClassNotFound)) {
+		t.Errorf("event %q should mention %q", e, EventStorageClassNotFound)
 	}
 	// The gate never yields Finished=True (KTD4): the derived Finished stays False so
 	// the terminal short-circuit cannot strand a dataset that heals.
@@ -689,6 +693,45 @@ func TestReconcileGateSelfHeals(t *testing.T) {
 	if err := c.Get(ctx, types.NamespacedName{Name: storage.GetBuildStorageName(ds.Name), Namespace: ds.Namespace}, pvc); err != nil {
 		t.Errorf("build PVC should exist after the gate clears: %v", err)
 	}
+}
+
+func TestReconcileStep3SnapshotClassNotFoundPastGate(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+	className := "vanished-mid-build"
+	ds.Spec.Storage.SnapshotClassName = &className
+
+	s := unitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	// The gate is skipped (build PVC exists) and the compile succeeded, but the named
+	// snapshot class disappeared mid-build: Step 3's own mapping must surface the
+	// same reason and detailed message the gate would have.
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, ownedBuildPVC(ds), succeededJob(ds)).
+		Build()
+
+	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+	cond := readyCondition(t, c, ds)
+	if cond.Reason != string(ReasonSnapshotClassNotFound) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, ReasonSnapshotClassNotFound)
+	}
+	if !strings.Contains(cond.Message, className) {
+		t.Errorf("message %q should name the missing class %q", cond.Message, className)
+	}
+	if e := drainEvent(rec); !strings.Contains(e, string(EventSnapshotClassNotFound)) {
+		t.Errorf("event %q should mention %q", e, EventSnapshotClassNotFound)
+	}
+	assertFinished(t, c, ds, metav1.ConditionFalse)
 }
 
 func TestReconcileGateSkippedOncePVCExists(t *testing.T) {

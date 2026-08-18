@@ -75,13 +75,19 @@ const (
 type OSRMDatasetEvent string
 
 const (
-	EventBuildVolumeSyncFailed    OSRMDatasetEvent = "BuildVolumeSyncFailed"
-	EventCompileJobSyncFailed     OSRMDatasetEvent = "CompileJobSyncFailed"
-	EventCompileJobFailed         OSRMDatasetEvent = "CompileJobFailed"
-	EventSnapshotSyncFailed       OSRMDatasetEvent = "SnapshotSyncFailed"
-	EventSnapshotFailed           OSRMDatasetEvent = "SnapshotFailed"
-	EventBuildVolumeCleanupFailed OSRMDatasetEvent = "BuildVolumeCleanupFailed"
-	EventSourceNotFound           OSRMDatasetEvent = "SourceNotFound"
+	// EventBuildStorageClassNotFound emits the reason string "StorageClassNotFound";
+	// the Go identifier is prefixed to avoid colliding with the deployment
+	// controller's same-named event in this shared package.
+	EventBuildStorageClassNotFound OSRMDatasetEvent = "StorageClassNotFound"
+	EventSnapshotAPIMissing        OSRMDatasetEvent = "SnapshotAPIMissing"
+	EventSnapshotClassNotFound     OSRMDatasetEvent = "SnapshotClassNotFound"
+	EventBuildVolumeSyncFailed     OSRMDatasetEvent = "BuildVolumeSyncFailed"
+	EventCompileJobSyncFailed      OSRMDatasetEvent = "CompileJobSyncFailed"
+	EventCompileJobFailed          OSRMDatasetEvent = "CompileJobFailed"
+	EventSnapshotSyncFailed        OSRMDatasetEvent = "SnapshotSyncFailed"
+	EventSnapshotFailed            OSRMDatasetEvent = "SnapshotFailed"
+	EventBuildVolumeCleanupFailed  OSRMDatasetEvent = "BuildVolumeCleanupFailed"
+	EventSourceNotFound            OSRMDatasetEvent = "SourceNotFound"
 )
 
 type OSRMDatasetConditionName string
@@ -233,7 +239,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	snapPhase, err := r.SnapshotHandler.Reconcile(ctx, ds)
 	if err != nil {
 		if errors.Is(err, snapshot.ErrSnapshotClassNotFound) {
-			r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotClassNotFound,
+			r.failPrereq(ds, ReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
 				snapshotClassNotFoundMsg(ds.Spec.Storage))
 			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 		}
@@ -284,10 +290,13 @@ func (r *OSRMDatasetReconciler) checkBuildPrereqs(ctx context.Context,
 	ds *osrmv1alpha1.OSRMDataset) (bool, error) {
 	if err := r.StorageHandler.CheckBuildStorageClass(ctx, ds.Spec.Storage.StorageClassName); err != nil {
 		if errors.Is(err, storage.ErrStorageClassNotFound) {
-			r.setReady(ds, metav1.ConditionFalse, ReasonStorageClassNotFound,
+			r.failPrereq(ds, ReasonStorageClassNotFound, EventBuildStorageClassNotFound,
 				fmt.Sprintf("StorageClass %q not found", ds.Spec.Storage.StorageClassName))
 			return true, nil
 		}
+		r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeSyncFailed, err.Error())
+		r.triggerWarningEvent(ds, EventBuildVolumeSyncFailed, err.Error())
+		logf.FromContext(ctx).Error(err, "Failed to check storage class")
 		return false, err
 	}
 
@@ -296,14 +305,27 @@ func (r *OSRMDatasetReconciler) checkBuildPrereqs(ctx context.Context,
 	case err == nil:
 		return false, nil
 	case errors.Is(err, snapshot.ErrSnapshotAPIMissing):
-		r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotAPIMissing, snapshotAPIMissingMsg)
+		r.failPrereq(ds, ReasonSnapshotAPIMissing, EventSnapshotAPIMissing, snapshotAPIMissingMsg)
 		return true, nil
 	case errors.Is(err, snapshot.ErrSnapshotClassNotFound):
-		r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotClassNotFound,
+		r.failPrereq(ds, ReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
 			snapshotClassNotFoundMsg(ds.Spec.Storage))
 		return true, nil
 	}
+	r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotSyncFailed, err.Error())
+	r.triggerWarningEvent(ds, EventSnapshotSyncFailed, err.Error())
+	logf.FromContext(ctx).Error(err, "Failed to check snapshot prerequisites")
 	return false, err
+}
+
+// failPrereq records a gate-blocked prerequisite: Ready=False with the named reason
+// plus a warning event (the plan's "+ matching events" contract, mirroring the
+// pre-move deployment gate). Never terminal — setReady derives Finished=False for
+// these reasons, so the caller's poll resumes the build once the cluster is fixed.
+func (r *OSRMDatasetReconciler) failPrereq(ds *osrmv1alpha1.OSRMDataset,
+	reason OSRMDatasetConditionReason, event OSRMDatasetEvent, msg string) {
+	r.setReady(ds, metav1.ConditionFalse, reason, msg)
+	r.triggerWarningEvent(ds, event, msg)
 }
 
 // snapshotClassNotFoundMsg names the missing VolumeSnapshotClass precisely: the
