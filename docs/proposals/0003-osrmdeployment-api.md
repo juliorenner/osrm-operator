@@ -292,8 +292,9 @@ time".
 
 This proposal **confirms proposal 0002 as adopted**: serving storage is snapshot-per-pod via
 generic ephemeral volumes, `StorageSpec` is `storageClassName` + `size` + optional
-`snapshotClassName` (no `strategy`), and the storage-prerequisite checks surface 0002's four named
-conditions on the `OSRMDeployment`. Two clarifications from the serving-controller planning:
+`snapshotClassName` (no `strategy`), and the storage-prerequisite checks surface 0002's named
+conditions (see [Prerequisite ownership follows consumption](#prerequisite-ownership-follows-consumption)
+for which CR surfaces which). Two clarifications from the serving-controller planning:
 
 - **The build-PVC deletion race is a non-issue.** The dataset controller deletes the build PVC
   before the dataset finishes (ADR-0009). Serving pods never mount that PVC — every per-pod volume
@@ -307,6 +308,37 @@ conditions on the `OSRMDeployment`. Two clarifications from the serving-controll
 Also see [Where `spec.storage` fits](#where-specstorage-fits-open-question) for the edit-class
 question and the future `serveSize` split, and 0002's production note on snapshot-restore rate
 limits (added by this proposal's edit list below).
+
+## Prerequisite ownership follows consumption
+
+The prerequisite checks split by who *consumes* the cluster resource, under one rule that scales
+to future deployment/storage types: **the dataset validates build prerequisites; each deployment
+type validates its own consumption prerequisites.**
+
+- **`OSRMDataset` gates on its build-time prerequisites** — the referenced StorageClass exists
+  (build PVC) and the named-or-default VolumeSnapshotClass resolves (`VolumeSnapshot` creation) —
+  **before provisioning anything**, so a standalone dataset fails fast with
+  `StorageClassNotFound` / `SnapshotAPIMissing` / `SnapshotClassNotFound` instead of a
+  forever-Pending PVC or a wasted compile. The gate **polls** (`Ready=False` + requeue, never
+  `Finished=True`): a corrected cluster resumes the build on the next poll with no CR edits —
+  terminal failure here would force delete + recreate of an immutable resource for a fault that
+  was never in its spec. The gate is scoped to the pre-provisioning window (skipped once the
+  build PVC exists), so a StorageClass deleted mid-build cannot stall a running build.
+- **`OSRMDeployment` keeps exactly one check** — the StorageClass exists *and* binds
+  `WaitForFirstConsumer`, which is a requirement of the snapshot-per-pod serving mode, not of the
+  dataset (a standalone dataset on an `Immediate` class is valid). A future serving mode brings
+  its own consumption checks; the dataset never encodes one serving mode's assumptions.
+- **The deployment relays a blocked dataset.** While the dataset is gate-blocked, the
+  deployment's `DatasetNotReady` message embeds the dataset's own reason and message, so
+  `kubectl get osrmdeployments` stays diagnosable without inspecting the dataset.
+
+**Recovery caveat — storage fields are frozen into the dataset.** The dataset's identity hash
+covers only `region|profile|sourceDate|backendVersion`; `spec.storage` is copied into the
+CEL-immutable dataset spec but is *not* part of the name. A deployment created with a broken
+`snapshotClassName` therefore mints a dataset that stays gate-blocked even after the deployment's
+storage spec is corrected — the fix reaches new datasets only. Recovery is deleting the blocked
+dataset (the deployment recreates it from the corrected spec) or advancing the identity tuple.
+Cluster-side fixes (creating the missing class) need no intervention — the poll picks them up.
 
 ## Impact on proposals 0001 & 0002
 
