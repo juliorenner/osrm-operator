@@ -18,19 +18,17 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
+	"github.com/juliorenner/osrm-operator/internal/snapshot"
+	"github.com/juliorenner/osrm-operator/internal/storage"
 
-	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,16 +36,18 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // OSRMDeploymentReconciler reconciles a OSRMDeployment object
 type OSRMDeploymentReconciler struct {
 	client.Client
-	Scheme         *runtime.Scheme
-	ServingHandler *serving.ServingHandler
-	Recorder       events.EventRecorder
+	Scheme          *runtime.Scheme
+	StorageHandler  *storage.StorageHandler
+	SnapshotHandler *snapshot.SnapshotHandler
+	DatasetHandler  *dataset.Handler
+	ServingHandler  *serving.ServingHandler
+	Recorder        events.EventRecorder
 }
 
 type OSRMDeploymentConditionReason string
@@ -79,23 +79,10 @@ const (
 	EventSnapshotClassNotFound     OSRMDeploymentEvent = "SnapshotClassNotFound"
 )
 
-const (
-	// datasetNameHashLen and maxDatasetNameLen implement KTD4 / proposal 0003
-	// §Deterministic hash-based dataset naming: a 10-hex-char identity hash, and a
-	// 53-char ceiling because the dataset name feeds a label value and the
-	// "<name>-compile" Job name, whose binding limit is 63.
-	datasetNameHashLen = 10
-	maxDatasetNameLen  = 53
-
-	// defaultSnapshotClassAnnotation marks the cluster's default VolumeSnapshotClass,
-	// used when spec.storage.snapshotClassName is unset.
-	defaultSnapshotClassAnnotation = "snapshot.storage.kubernetes.io/is-default-class"
-)
-
-// errDatasetConflict means an OSRMDataset already exists at the deterministic target
-// name but is not owned by this OSRMDeployment — the operator won't adopt a resource
-// it doesn't control (KTD4, mirrors ADR-0008's verify-before-adopt rule).
-var errDatasetConflict = errors.New("dataset exists but is not owned by OSRMDeployment")
+// snapshotAPIMissingMsg is the condition message for a cluster without the
+// external-snapshotter CRDs.
+const snapshotAPIMissingMsg = "The snapshot.storage.k8s.io API is not installed; install the " +
+	"external-snapshotter CRDs and controller"
 
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments,verbs=get;list;watch
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments/status,verbs=get;update;patch
@@ -161,9 +148,9 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Step 2 — ensure the target OSRMDataset exists under its deterministic hash name
 	// (KTD4): get-or-create is idempotent by construction, and a same-named dataset
 	// this deployment doesn't own is a conflict, never an adoption.
-	ds, err := r.ensureDataset(ctx, dep)
+	ds, err := r.DatasetHandler.Reconcile(ctx, dep)
 	if err != nil {
-		if errors.Is(err, errDatasetConflict) {
+		if errors.Is(err, dataset.ErrDatasetConflict) {
 			r.failTerminal(dep, DeployReasonDatasetConflict, EventDatasetConflict, err.Error())
 			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 		}
@@ -229,27 +216,28 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 // checkStoragePrereqs validates the storage prerequisites every serving pod depends on
 // (KTD5). On a failed prerequisite it records the named Ready=False condition plus a
 // warning event and returns true — the caller polls with terminalRequeueAfter until
-// the operator's user corrects the cluster.
+// the operator's user corrects the cluster. The checks live with their owning domain
+// packages (ADR-0002); this controller only maps sentinels to condition reasons and
+// messages (ADR-0001 single chokepoint).
 func (r *OSRMDeploymentReconciler) checkStoragePrereqs(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment) (bool, error) {
-	sc := &storagev1.StorageClass{}
-	if err := r.Get(ctx, client.ObjectKey{Name: dep.Spec.Storage.StorageClassName}, sc); err != nil {
-		if apierrors.IsNotFound(err) {
+	scName := dep.Spec.Storage.StorageClassName
+	if err := r.StorageHandler.CheckServingStorageClass(ctx, scName); err != nil {
+		switch {
+		case errors.Is(err, storage.ErrStorageClassNotFound):
 			r.failTerminal(dep, DeployReasonStorageClassNotFound, EventStorageClassNotFound,
-				fmt.Sprintf("StorageClass %q not found", dep.Spec.Storage.StorageClassName))
+				fmt.Sprintf("StorageClass %q not found", scName))
+			return true, nil
+		case errors.Is(err, storage.ErrStorageClassNotWFFC):
+			// Snapshot-per-pod restores the dataset volume where each pod lands, so the
+			// class must delay binding until the pod is scheduled; Immediate binding can
+			// provision the restored disk in a zone the pod can never reach.
+			r.failTerminal(dep, DeployReasonStorageClassMisconfigured, EventStorageClassMisconfigured,
+				fmt.Sprintf("StorageClass %q must set volumeBindingMode: WaitForFirstConsumer for per-pod snapshot restores",
+					scName))
 			return true, nil
 		}
-		return false, fmt.Errorf("retrieving storage class: %w", err)
-	}
-
-	// Snapshot-per-pod restores the dataset volume where each pod lands, so the class
-	// must delay binding until the pod is scheduled; Immediate binding can provision
-	// the restored disk in a zone the pod can never reach.
-	if sc.VolumeBindingMode == nil || *sc.VolumeBindingMode != storagev1.VolumeBindingWaitForFirstConsumer {
-		r.failTerminal(dep, DeployReasonStorageClassMisconfigured, EventStorageClassMisconfigured,
-			fmt.Sprintf("StorageClass %q must set volumeBindingMode: WaitForFirstConsumer for per-pod snapshot restores",
-				dep.Spec.Storage.StorageClassName))
-		return true, nil
+		return false, err
 	}
 
 	return r.checkSnapshotClass(ctx, dep)
@@ -260,123 +248,23 @@ func (r *OSRMDeploymentReconciler) checkStoragePrereqs(ctx context.Context,
 // cluster default (the is-default-class annotation).
 func (r *OSRMDeploymentReconciler) checkSnapshotClass(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment) (bool, error) {
-	snapshotAPIMissingMsg := "The snapshot.storage.k8s.io API is not installed; install the " +
-		"external-snapshotter CRDs and controller"
-
-	if name := dep.Spec.Storage.SnapshotClassName; name != nil {
-		err := r.Get(ctx, client.ObjectKey{Name: *name}, &snapshotv1.VolumeSnapshotClass{})
-		switch {
-		case err == nil:
-			return false, nil
-		case apierrors.IsNotFound(err):
-			r.failTerminal(dep, DeployReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
-				fmt.Sprintf("VolumeSnapshotClass %q not found", *name))
-			return true, nil
-		case meta.IsNoMatchError(err):
-			r.failTerminal(dep, DeployReasonSnapshotAPIMissing, EventSnapshotAPIMissing, snapshotAPIMissingMsg)
-			return true, nil
-		default:
-			return false, fmt.Errorf("retrieving volume snapshot class: %w", err)
+	err := r.SnapshotHandler.CheckSnapshotPrereqs(ctx, dep.Spec.Storage)
+	switch {
+	case err == nil:
+		return false, nil
+	case errors.Is(err, snapshot.ErrSnapshotAPIMissing):
+		r.failTerminal(dep, DeployReasonSnapshotAPIMissing, EventSnapshotAPIMissing, snapshotAPIMissingMsg)
+		return true, nil
+	case errors.Is(err, snapshot.ErrSnapshotClassNotFound):
+		msg := "No default VolumeSnapshotClass found; set spec.storage.snapshotClassName or annotate one with " +
+			snapshot.DefaultSnapshotClassAnnotation
+		if name := dep.Spec.Storage.SnapshotClassName; name != nil {
+			msg = fmt.Sprintf("VolumeSnapshotClass %q not found", *name)
 		}
+		r.failTerminal(dep, DeployReasonSnapshotClassNotFound, EventSnapshotClassNotFound, msg)
+		return true, nil
 	}
-
-	classes := &snapshotv1.VolumeSnapshotClassList{}
-	if err := r.List(ctx, classes); err != nil {
-		if meta.IsNoMatchError(err) {
-			r.failTerminal(dep, DeployReasonSnapshotAPIMissing, EventSnapshotAPIMissing, snapshotAPIMissingMsg)
-			return true, nil
-		}
-		return false, fmt.Errorf("listing volume snapshot classes: %w", err)
-	}
-	for i := range classes.Items {
-		if classes.Items[i].Annotations[defaultSnapshotClassAnnotation] == "true" {
-			return false, nil
-		}
-	}
-
-	r.failTerminal(dep, DeployReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
-		"No default VolumeSnapshotClass found; set spec.storage.snapshotClassName or annotate one with "+
-			defaultSnapshotClassAnnotation)
-	return true, nil
-}
-
-// ensureDataset gets or creates the OSRMDeployment's target OSRMDataset under its
-// deterministic name (KTD4). A same-named dataset not controlled by this deployment
-// yields errDatasetConflict — never adoption.
-func (r *OSRMDeploymentReconciler) ensureDataset(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment) (*osrmv1alpha1.OSRMDataset, error) {
-	name := GetTargetDatasetName(dep)
-
-	ds := &osrmv1alpha1.OSRMDataset{}
-	err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: dep.Namespace}, ds)
-	if err == nil {
-		if !metav1.IsControlledBy(ds, dep) {
-			return nil, fmt.Errorf("%w: %s", errDatasetConflict, name)
-		}
-		return ds, nil
-	}
-	if !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("retrieving dataset: %w", err)
-	}
-
-	ds, err = r.buildTargetDataset(dep, name)
-	if err != nil {
-		return nil, fmt.Errorf("building dataset: %w", err)
-	}
-	// AlreadyExists is the deterministic-name race collapsing into a no-op: another
-	// reconcile created the same dataset first; the next pass reads it.
-	if err := r.Create(ctx, ds); err != nil && !apierrors.IsAlreadyExists(err) {
-		return nil, fmt.Errorf("creating dataset: %w", err)
-	}
-	return ds, nil
-}
-
-// buildTargetDataset constructs (without creating) the OSRMDataset the deployment
-// wants built: spec.dataset mirrored into the dataset's spec, the shared storage
-// config copied, controller-owned by the OSRMDeployment.
-func (r *OSRMDeploymentReconciler) buildTargetDataset(dep *osrmv1alpha1.OSRMDeployment,
-	name string) (*osrmv1alpha1.OSRMDataset, error) {
-	ds := &osrmv1alpha1.OSRMDataset{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: dep.Namespace,
-			Labels:    osrmv1alpha1.DeploymentLabels(dep.Name),
-		},
-		Spec: osrmv1alpha1.OSRMDatasetSpec{
-			Region:         dep.Spec.Dataset.Region,
-			Profile:        dep.Spec.Dataset.Profile,
-			SourceDate:     dep.Spec.Dataset.SourceDate,
-			BackendVersion: dep.Spec.Dataset.BackendVersion,
-			Storage:        dep.Spec.Storage,
-		},
-	}
-
-	if err := controllerutil.SetControllerReference(dep, ds, r.Scheme); err != nil {
-		return nil, err
-	}
-
-	return ds, nil
-}
-
-// GetTargetDatasetName returns the deterministic name of the OSRMDataset an
-// OSRMDeployment builds and serves: "<deploymentName>-<hash>", where the hash is the
-// first 10 hex chars of the SHA-256 of the identity tuple
-// "region|profile|sourceDate|backendVersion" and the deployment name is truncated so
-// the whole name stays within 53 characters (KTD4; proposal 0003 §Deterministic
-// hash-based dataset naming). Deterministic naming makes get-or-create idempotent — a
-// duplicate create collapses into AlreadyExists instead of a second multi-hour
-// compile.
-func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
-	d := dep.Spec.Dataset
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s", d.Region, d.Profile, d.SourceDate, d.BackendVersion))
-	hash := hex.EncodeToString(sum[:])[:datasetNameHashLen]
-
-	name := dep.Name
-	if maxPrefix := maxDatasetNameLen - datasetNameHashLen - 1; len(name) > maxPrefix {
-		// Trim any trailing hyphens the cut leaves behind so the name never carries "--".
-		name = strings.TrimRight(name[:maxPrefix], "-")
-	}
-	return name + "-" + hash
+	return false, err
 }
 
 // failTerminal records a terminal-until-corrected failure: Ready=False with the named

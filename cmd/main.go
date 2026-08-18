@@ -38,6 +38,7 @@ import (
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
 	"github.com/juliorenner/osrm-operator/internal/controller"
+	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
@@ -200,10 +201,13 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.OSRMDeploymentReconciler{
-		Client:         mgr.GetClient(),
-		Scheme:         mgr.GetScheme(),
-		ServingHandler: serving.New(mgr.GetClient(), mgr.GetScheme()),
-		Recorder:       mgr.GetEventRecorder("osrmdeployment-controller"),
+		Client:          mgr.GetClient(),
+		Scheme:          mgr.GetScheme(),
+		StorageHandler:  storageHandler,
+		SnapshotHandler: snapshotHandler,
+		DatasetHandler:  dataset.New(mgr.GetClient(), mgr.GetScheme()),
+		ServingHandler:  serving.New(mgr.GetClient(), mgr.GetScheme()),
+		Recorder:        mgr.GetEventRecorder("osrmdeployment-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "osrmdeployment")
 		os.Exit(1)

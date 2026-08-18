@@ -18,12 +18,14 @@ package controller
 
 import (
 	"context"
-	"regexp"
 	"strings"
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
+	"github.com/juliorenner/osrm-operator/internal/snapshot"
+	"github.com/juliorenner/osrm-operator/internal/storage"
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -103,10 +105,13 @@ func defaultSnapshotClass() *snapshotv1.VolumeSnapshotClass {
 
 func newDeployReconciler(c client.Client, s *runtime.Scheme, rec events.EventRecorder) *OSRMDeploymentReconciler {
 	return &OSRMDeploymentReconciler{
-		Client:         c,
-		Scheme:         s,
-		ServingHandler: serving.New(c, s),
-		Recorder:       rec,
+		Client:          c,
+		Scheme:          s,
+		StorageHandler:  storage.New(c, s),
+		SnapshotHandler: snapshot.New(c, s),
+		DatasetHandler:  dataset.New(c, s),
+		ServingHandler:  serving.New(c, s),
+		Recorder:        rec,
 	}
 }
 
@@ -174,7 +179,7 @@ func deploymentOwnerRef(dep *osrmv1alpha1.OSRMDeployment) metav1.OwnerReference 
 func ownedDataset(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDataset {
 	return &osrmv1alpha1.OSRMDataset{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            GetTargetDatasetName(dep),
+			Name:            dataset.GetTargetDatasetName(dep),
 			Namespace:       dep.Namespace,
 			OwnerReferences: []metav1.OwnerReference{deploymentOwnerRef(dep)},
 		},
@@ -220,7 +225,7 @@ func TestDeployReconcileStorageClassNotFound(t *testing.T) {
 	// Nothing downstream may exist: no dataset, no serving Deployment.
 	ds := &osrmv1alpha1.OSRMDataset{}
 	if err := c.Get(context.Background(), types.NamespacedName{
-		Name: GetTargetDatasetName(dep), Namespace: dep.Namespace}, ds); !apierrors.IsNotFound(err) {
+		Name: dataset.GetTargetDatasetName(dep), Namespace: dep.Namespace}, ds); !apierrors.IsNotFound(err) {
 		t.Errorf("dataset should not be created, get err = %v", err)
 	}
 	assertNoServingDeployment(t, c, dep)
@@ -332,7 +337,7 @@ func TestDeployReconcileCreatesDataset(t *testing.T) {
 		t.Errorf("result = %+v, want no requeue (the dataset watch wakes us)", result)
 	}
 
-	name := GetTargetDatasetName(dep)
+	name := dataset.GetTargetDatasetName(dep)
 	ds := &osrmv1alpha1.OSRMDataset{}
 	if err := c.Get(ctx, types.NamespacedName{Name: name, Namespace: dep.Namespace}, ds); err != nil {
 		t.Fatalf("expected the dataset to have been created: %v", err)
@@ -456,8 +461,8 @@ func TestDeployReconcileServingAvailable(t *testing.T) {
 	}
 
 	got := getDeploy(t, c, dep)
-	if got.Status.ServedDataset != GetTargetDatasetName(dep) {
-		t.Errorf("status.servedDataset = %q, want %q", got.Status.ServedDataset, GetTargetDatasetName(dep))
+	if got.Status.ServedDataset != dataset.GetTargetDatasetName(dep) {
+		t.Errorf("status.servedDataset = %q, want %q", got.Status.ServedDataset, dataset.GetTargetDatasetName(dep))
 	}
 	if got.Status.ServedSourceDate != dep.Spec.Dataset.SourceDate {
 		t.Errorf("status.servedSourceDate = %q, want %q", got.Status.ServedSourceDate, dep.Spec.Dataset.SourceDate)
@@ -589,35 +594,6 @@ func TestDeployReconcileIdempotent(t *testing.T) {
 	}
 	if len(list.Items) != 1 {
 		t.Errorf("dataset count = %d, want exactly 1 (re-reconcile must be a no-op)", len(list.Items))
-	}
-}
-
-func TestGetTargetDatasetName(t *testing.T) {
-	dep := unitOSRMDeployment()
-
-	name := GetTargetDatasetName(dep)
-	if again := GetTargetDatasetName(dep); again != name {
-		t.Errorf("name not deterministic: %q vs %q", name, again)
-	}
-	if !strings.HasPrefix(name, dep.Name+"-") {
-		t.Errorf("name %q should be prefixed with the deployment name", name)
-	}
-
-	other := unitOSRMDeployment()
-	other.Spec.Dataset.BackendVersion = "v6.1.0"
-	if GetTargetDatasetName(other) == name {
-		t.Error("a different backendVersion must hash to a different dataset name")
-	}
-
-	long := unitOSRMDeployment()
-	long.Name = strings.Repeat("very-long-deployment-name-", 3)
-	long.Spec.Dataset.Region = "north-america/us/california"
-	got := GetTargetDatasetName(long)
-	if len(got) > 53 {
-		t.Errorf("name %q is %d chars, want <= 53", got, len(got))
-	}
-	if ok, _ := regexp.MatchString(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, got); !ok {
-		t.Errorf("name %q is not a valid DNS label", got)
 	}
 }
 
