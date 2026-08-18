@@ -24,7 +24,6 @@ import (
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
-	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -42,12 +41,11 @@ import (
 // OSRMDeploymentReconciler reconciles a OSRMDeployment object
 type OSRMDeploymentReconciler struct {
 	client.Client
-	Scheme          *runtime.Scheme
-	StorageHandler  *storage.StorageHandler
-	SnapshotHandler *snapshot.SnapshotHandler
-	DatasetHandler  *dataset.Handler
-	ServingHandler  *serving.ServingHandler
-	Recorder        events.EventRecorder
+	Scheme         *runtime.Scheme
+	StorageHandler *storage.StorageHandler
+	DatasetHandler *dataset.Handler
+	ServingHandler *serving.ServingHandler
+	Recorder       events.EventRecorder
 }
 
 type OSRMDeploymentConditionReason string
@@ -58,8 +56,6 @@ const (
 	DeployReasonDatasetConflict           OSRMDeploymentConditionReason = "DatasetConflict"
 	DeployReasonStorageClassNotFound      OSRMDeploymentConditionReason = "StorageClassNotFound"
 	DeployReasonStorageClassMisconfigured OSRMDeploymentConditionReason = "StorageClassMisconfigured"
-	DeployReasonSnapshotAPIMissing        OSRMDeploymentConditionReason = "SnapshotAPIMissing"
-	DeployReasonSnapshotClassNotFound     OSRMDeploymentConditionReason = "SnapshotClassNotFound"
 	DeployReasonDeploymentConflict        OSRMDeploymentConditionReason = "DeploymentConflict"
 	DeployReasonServiceConflict           OSRMDeploymentConditionReason = "ServiceConflict"
 	DeployReasonDeploying                 OSRMDeploymentConditionReason = "Deploying"
@@ -75,14 +71,7 @@ const (
 	EventServiceConflict           OSRMDeploymentEvent = "ServiceConflict"
 	EventStorageClassNotFound      OSRMDeploymentEvent = "StorageClassNotFound"
 	EventStorageClassMisconfigured OSRMDeploymentEvent = "StorageClassMisconfigured"
-	EventSnapshotAPIMissing        OSRMDeploymentEvent = "SnapshotAPIMissing"
-	EventSnapshotClassNotFound     OSRMDeploymentEvent = "SnapshotClassNotFound"
 )
-
-// snapshotAPIMissingMsg is the condition message for a cluster without the
-// external-snapshotter CRDs.
-const snapshotAPIMissingMsg = "The snapshot.storage.k8s.io API is not installed; install the " +
-	"external-snapshotter CRDs and controller"
 
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments,verbs=get;list;watch
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments/status,verbs=get;update;patch
@@ -96,7 +85,6 @@ const snapshotAPIMissingMsg = "The snapshot.storage.k8s.io API is not installed;
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
-// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshotclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
@@ -134,8 +122,10 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}()
 
-	// Step 1 — storage prerequisites (KTD5): the referenced StorageClass must exist
-	// and bind WaitForFirstConsumer, and a VolumeSnapshotClass must resolve. Each
+	// Step 1 — serving-mode prerequisite (KTD5, scoped by proposal 0003's ownership
+	// split): the referenced StorageClass must exist and bind WaitForFirstConsumer —
+	// the requirement of snapshot-per-pod restores. Build-time prerequisites (the
+	// snapshot API and class) are validated by the dataset that consumes them. A
 	// failure is terminal-until-corrected: set the named condition and poll.
 	failed, err := r.checkStoragePrereqs(ctx, dep)
 	if err != nil {
@@ -171,8 +161,15 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	if !meta.IsStatusConditionTrue(ds.Status.Conditions, string(ConditionReady)) {
-		r.setReady(dep, metav1.ConditionFalse, DeployReasonDatasetNotReady,
-			fmt.Sprintf("Waiting for dataset %q to be built", ds.Name))
+		msg := fmt.Sprintf("Waiting for dataset %q to be built", ds.Name)
+		// Relay the dataset's own blocker (e.g. a build prerequisite the dataset
+		// validates since proposal 0003's ownership split) so the deployment stays
+		// diagnosable without inspecting the dataset.
+		if cond := meta.FindStatusCondition(ds.Status.Conditions, string(ConditionReady)); cond != nil {
+			msg = fmt.Sprintf("Waiting for dataset %q to be built (dataset: %s: %s)",
+				ds.Name, cond.Reason, cond.Message)
+		}
+		r.setReady(dep, metav1.ConditionFalse, DeployReasonDatasetNotReady, msg)
 		// No requeue: the Owns(OSRMDataset) watch wakes us when the dataset changes.
 		return ctrl.Result{}, nil
 	}
@@ -213,11 +210,12 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return ctrl.Result{}, nil
 }
 
-// checkStoragePrereqs validates the storage prerequisites every serving pod depends on
-// (KTD5). On a failed prerequisite it records the named Ready=False condition plus a
-// warning event and returns true — the caller polls with terminalRequeueAfter until
-// the operator's user corrects the cluster. The checks live with their owning domain
-// packages (ADR-0002); this controller only maps sentinels to condition reasons and
+// checkStoragePrereqs validates the serving-mode prerequisite every serving pod
+// depends on (KTD5): the referenced StorageClass exists and binds
+// WaitForFirstConsumer. On a failure it records the named Ready=False condition plus
+// a warning event and returns true — the caller polls with terminalRequeueAfter until
+// the operator's user corrects the cluster. The check lives with its owning domain
+// package (ADR-0002); this controller only maps sentinels to condition reasons and
 // messages (ADR-0001 single chokepoint).
 func (r *OSRMDeploymentReconciler) checkStoragePrereqs(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment) (bool, error) {
@@ -239,32 +237,7 @@ func (r *OSRMDeploymentReconciler) checkStoragePrereqs(ctx context.Context,
 		}
 		return false, err
 	}
-
-	return r.checkSnapshotClass(ctx, dep)
-}
-
-// checkSnapshotClass resolves the VolumeSnapshotClass the serving volumes restore
-// through: the named class when spec.storage.snapshotClassName is set, otherwise the
-// cluster default (the is-default-class annotation).
-func (r *OSRMDeploymentReconciler) checkSnapshotClass(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment) (bool, error) {
-	err := r.SnapshotHandler.CheckSnapshotPrereqs(ctx, dep.Spec.Storage)
-	switch {
-	case err == nil:
-		return false, nil
-	case errors.Is(err, snapshot.ErrSnapshotAPIMissing):
-		r.failTerminal(dep, DeployReasonSnapshotAPIMissing, EventSnapshotAPIMissing, snapshotAPIMissingMsg)
-		return true, nil
-	case errors.Is(err, snapshot.ErrSnapshotClassNotFound):
-		msg := "No default VolumeSnapshotClass found; set spec.storage.snapshotClassName or annotate one with " +
-			snapshot.DefaultSnapshotClassAnnotation
-		if name := dep.Spec.Storage.SnapshotClassName; name != nil {
-			msg = fmt.Sprintf("VolumeSnapshotClass %q not found", *name)
-		}
-		r.failTerminal(dep, DeployReasonSnapshotClassNotFound, EventSnapshotClassNotFound, msg)
-		return true, nil
-	}
-	return false, err
+	return false, nil
 }
 
 // failTerminal records a terminal-until-corrected failure: Ready=False with the named

@@ -24,7 +24,6 @@ import (
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
-	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -35,13 +34,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -84,7 +81,7 @@ func wffcStorageClass() *storagev1.StorageClass {
 	mode := storagev1.VolumeBindingWaitForFirstConsumer
 	return &storagev1.StorageClass{
 		ObjectMeta:        metav1.ObjectMeta{Name: testStorageClassName},
-		Provisioner:       "test.csi.example.com",
+		Provisioner:       testCSIDriver,
 		VolumeBindingMode: &mode,
 	}
 }
@@ -98,20 +95,19 @@ func defaultSnapshotClass() *snapshotv1.VolumeSnapshotClass {
 				"snapshot.storage.kubernetes.io/is-default-class": "true",
 			},
 		},
-		Driver:         "test.csi.example.com",
+		Driver:         testCSIDriver,
 		DeletionPolicy: snapshotv1.VolumeSnapshotContentDelete,
 	}
 }
 
 func newDeployReconciler(c client.Client, s *runtime.Scheme, rec events.EventRecorder) *OSRMDeploymentReconciler {
 	return &OSRMDeploymentReconciler{
-		Client:          c,
-		Scheme:          s,
-		StorageHandler:  storage.New(c, s),
-		SnapshotHandler: snapshot.New(c, s),
-		DatasetHandler:  dataset.New(c, s),
-		ServingHandler:  serving.New(c, s),
-		Recorder:        rec,
+		Client:         c,
+		Scheme:         s,
+		StorageHandler: storage.New(c, s),
+		DatasetHandler: dataset.New(c, s),
+		ServingHandler: serving.New(c, s),
+		Recorder:       rec,
 	}
 }
 
@@ -255,71 +251,35 @@ func TestDeployReconcileStorageClassImmediateBinding(t *testing.T) {
 	}
 }
 
-func TestDeployReconcileNoDefaultSnapshotClass(t *testing.T) {
+func TestDeployReconcileRelaysDatasetGateReason(t *testing.T) {
 	dep := unitOSRMDeployment()
+	// The owned dataset is blocked on a build prerequisite it now validates itself
+	// (the deployment no longer checks snapshot classes). The deployment must relay
+	// the dataset's reason through its DatasetNotReady message (R6) so
+	// `kubectl get osrmdeployments` stays diagnosable.
+	ds := ownedDataset(dep)
+	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
+		Type: string(ConditionReady), Status: metav1.ConditionFalse,
+		Reason:  string(ReasonSnapshotClassNotFound),
+		Message: "No default VolumeSnapshotClass found",
+	})
+
 	s := deployUnitScheme(t)
 	rec := events.NewFakeRecorder(10)
-	// StorageClass OK, but no VolumeSnapshotClass carries the default annotation.
-	c := deployFakeClientBuilder(s).WithObjects(dep, wffcStorageClass()).Build()
+	c := deployFakeClientBuilder(s).WithObjects(dep, wffcStorageClass(), ds).Build()
 
 	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue (the dataset watch wakes us)", result)
 	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonSnapshotClassNotFound)
-}
-
-func TestDeployReconcileNamedSnapshotClassNotFound(t *testing.T) {
-	dep := unitOSRMDeployment()
-	dep.Spec.Storage.SnapshotClassName = ptr.To("missing-class")
-
-	s := deployUnitScheme(t)
-	rec := events.NewFakeRecorder(10)
-	// A default class exists, but the explicitly named one does not — the named class wins.
-	c := deployFakeClientBuilder(s).WithObjects(dep, wffcStorageClass(), defaultSnapshotClass()).Build()
-
-	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	assertDeployReadyFalse(t, c, dep, DeployReasonDatasetNotReady)
+	cond := deployReadyCondition(t, c, dep)
+	if !strings.Contains(cond.Message, string(ReasonSnapshotClassNotFound)) {
+		t.Errorf("message %q should relay the dataset's reason %q", cond.Message, ReasonSnapshotClassNotFound)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
-	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonSnapshotClassNotFound)
-}
-
-func TestDeployReconcileSnapshotAPIMissing(t *testing.T) {
-	dep := unitOSRMDeployment()
-	s := deployUnitScheme(t)
-	rec := events.NewFakeRecorder(10)
-	noMatch := &meta.NoKindMatchError{GroupKind: schema.GroupKind{
-		Group: "snapshot.storage.k8s.io", Kind: "VolumeSnapshotClass",
-	}}
-	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass()).
-		WithInterceptorFuncs(interceptor.Funcs{
-			// The snapshot.storage.k8s.io API group is not installed at all.
-			List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList,
-				opts ...client.ListOption) error {
-				if _, ok := list.(*snapshotv1.VolumeSnapshotClassList); ok {
-					return noMatch
-				}
-				return cl.List(ctx, list, opts...)
-			},
-		}).
-		Build()
-
-	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
-	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonSnapshotAPIMissing)
 }
 
 func TestDeployReconcileCreatesDataset(t *testing.T) {

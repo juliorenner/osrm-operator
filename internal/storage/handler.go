@@ -55,6 +55,19 @@ func (s *StorageHandler) Reconcile(ctx context.Context, ds *osrmv1alpha1.OSRMDat
 	return nil
 }
 
+// HasBuildPVC reports whether the dataset's build PVC already exists. The dataset
+// controller uses it to scope the build-prereq gate to the pre-provisioning window —
+// the StorageClass is only consumed at provisioning time, so a class deleted mid-build
+// must not stall a build that is already running.
+func (s *StorageHandler) HasBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) (bool, error) {
+	key := client.ObjectKey{Name: GetBuildStorageName(ds.Name), Namespace: ds.Namespace}
+	_, exists, err := s.k8s.getPVC(ctx, key)
+	if err != nil {
+		return false, fmt.Errorf("checking if PVC exists: %w", err)
+	}
+	return exists, nil
+}
+
 // DeleteBuildPVC removes the dataset's build PVC. It is idempotent: an already-deleted
 // PVC is treated as success, so it is safe to call repeatedly (e.g. on reconcile retries).
 func (s *StorageHandler) DeleteBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {

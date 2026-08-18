@@ -29,11 +29,13 @@ import (
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -47,12 +49,14 @@ const (
 	testProfileCar       = "car"
 	testStorageClassName = "standard"
 	resourceNamespace    = "default"
+	testCSIDriver        = "test.csi.example.com"
 )
 
 func unitScheme(t *testing.T) *runtime.Scheme {
 	s := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
-		osrmv1alpha1.AddToScheme, corev1.AddToScheme, batchv1.AddToScheme, snapshotv1.AddToScheme,
+		osrmv1alpha1.AddToScheme, corev1.AddToScheme, batchv1.AddToScheme,
+		storagev1.AddToScheme, snapshotv1.AddToScheme,
 	} {
 		if err := add(s); err != nil {
 			t.Fatalf("failed to build scheme: %v", err)
@@ -132,7 +136,7 @@ func TestReconcileJobFailed(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, failedJob).
+		WithObjects(ds, failedJob, wffcStorageClass(), defaultSnapshotClass()).
 		Build()
 
 	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
@@ -175,7 +179,7 @@ func TestReconcileSourceNotFound(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, failedJob).
+		WithObjects(ds, failedJob, wffcStorageClass(), defaultSnapshotClass()).
 		Build()
 
 	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
@@ -313,7 +317,7 @@ func TestReconcileSnapshotReady(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, succeededJob(ds), readySnapshot(ds)).
+		WithObjects(ds, succeededJob(ds), readySnapshot(ds), wffcStorageClass(), defaultSnapshotClass()).
 		Build()
 
 	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
@@ -394,7 +398,7 @@ func TestReconcileBuildVolumeCleanupFailed(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, succeededJob(ds), readySnapshot(ds)).
+		WithObjects(ds, succeededJob(ds), readySnapshot(ds), wffcStorageClass(), defaultSnapshotClass()).
 		WithInterceptorFuncs(interceptor.Funcs{
 			// Fail only the build-PVC delete; everything else proceeds normally.
 			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,
@@ -433,7 +437,7 @@ func TestReconcileSnapshotPending(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, succeededJob(ds)).
+		WithObjects(ds, succeededJob(ds), wffcStorageClass(), defaultSnapshotClass()).
 		Build()
 
 	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
@@ -466,11 +470,12 @@ func TestReconcileSnapshotClassNotFound(t *testing.T) {
 	ds.Spec.Storage.SnapshotClassName = &className
 
 	s := unitScheme(t)
-	// Succeeded Job, but the named VolumeSnapshotClass is not seeded.
+	// Succeeded Job + StorageClass, but the named VolumeSnapshotClass is not seeded —
+	// the gate reports it before any further work.
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, succeededJob(ds)).
+		WithObjects(ds, succeededJob(ds), wffcStorageClass()).
 		Build()
 
 	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
@@ -502,7 +507,7 @@ func TestReconcileCompileJobConflict(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, foreign).
+		WithObjects(ds, foreign, wffcStorageClass(), defaultSnapshotClass()).
 		Build()
 
 	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
@@ -520,6 +525,200 @@ func TestReconcileCompileJobConflict(t *testing.T) {
 	assertFinished(t, c, ds, metav1.ConditionFalse)
 }
 
+// ownedBuildPVC is the dataset's build PVC as Step 1 would create it, so the gate's
+// PVC-exists scoping can be exercised.
+func ownedBuildPVC(ds *osrmv1alpha1.OSRMDataset) *corev1.PersistentVolumeClaim {
+	return &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            storage.GetBuildStorageName(ds.Name),
+			Namespace:       ds.Namespace,
+			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			StorageClassName: &ds.Spec.Storage.StorageClassName,
+			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: ds.Spec.Storage.Size},
+			},
+		},
+	}
+}
+
+func TestReconcileGateStorageClassNotFound(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+
+	s := unitScheme(t)
+	// No StorageClass seeded: the gate must block before any build work starts.
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v (polling gate)", result.RequeueAfter, terminalRequeueAfter)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonStorageClassNotFound) {
+		t.Errorf("Ready reason = %q, want %q", reason, ReasonStorageClassNotFound)
+	}
+	// The gate never yields Finished=True (KTD4): the derived Finished stays False so
+	// the terminal short-circuit cannot strand a dataset that heals.
+	assertFinished(t, c, ds, metav1.ConditionFalse)
+
+	// No build work may have started.
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := c.Get(ctx, types.NamespacedName{Name: storage.GetBuildStorageName(ds.Name), Namespace: ds.Namespace}, pvc); !apierrors.IsNotFound(err) {
+		t.Errorf("build PVC should not be created while the gate blocks, get err = %v", err)
+	}
+}
+
+func TestReconcileGateSnapshotAPIMissing(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+	noMatch := &meta.NoKindMatchError{GroupKind: schema.GroupKind{
+		Group: "snapshot.storage.k8s.io", Kind: "VolumeSnapshotClass",
+	}}
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, wffcStorageClass()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			// The snapshot.storage.k8s.io API group is not installed at all.
+			List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList,
+				opts ...client.ListOption) error {
+				if _, ok := list.(*snapshotv1.VolumeSnapshotClassList); ok {
+					return noMatch
+				}
+				return cl.List(ctx, list, opts...)
+			},
+		}).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonSnapshotAPIMissing) {
+		t.Errorf("Ready reason = %q, want %q", reason, ReasonSnapshotAPIMissing)
+	}
+	assertFinished(t, c, ds, metav1.ConditionFalse)
+}
+
+func TestReconcileGateNoDefaultSnapshotClass(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+
+	s := unitScheme(t)
+	// StorageClass OK, but no VolumeSnapshotClass carries the default annotation.
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, wffcStorageClass()).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonSnapshotClassNotFound) {
+		t.Errorf("Ready reason = %q, want %q", reason, ReasonSnapshotClassNotFound)
+	}
+	assertFinished(t, c, ds, metav1.ConditionFalse)
+
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := c.Get(ctx, types.NamespacedName{Name: storage.GetBuildStorageName(ds.Name), Namespace: ds.Namespace}, pvc); !apierrors.IsNotFound(err) {
+		t.Errorf("build PVC should not be created while the gate blocks, get err = %v", err)
+	}
+}
+
+func TestReconcileGateSelfHeals(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds).
+		Build()
+	r := newFakeReconciler(c, s, events.NewFakeRecorder(10))
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}}
+
+	// Blocked at the gate first.
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonStorageClassNotFound) {
+		t.Fatalf("Ready reason = %q, want %q", reason, ReasonStorageClassNotFound)
+	}
+
+	// The admin fixes the cluster: SC + default snapshot class appear. The next poll
+	// must resume the build without any CR edits (KTD4).
+	if err := c.Create(ctx, wffcStorageClass()); err != nil {
+		t.Fatalf("create StorageClass: %v", err)
+	}
+	if err := c.Create(ctx, defaultSnapshotClass()); err != nil {
+		t.Fatalf("create VolumeSnapshotClass: %v", err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonCompiling) {
+		t.Errorf("Ready reason = %q, want %q (build resumed)", reason, ReasonCompiling)
+	}
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := c.Get(ctx, types.NamespacedName{Name: storage.GetBuildStorageName(ds.Name), Namespace: ds.Namespace}, pvc); err != nil {
+		t.Errorf("build PVC should exist after the gate clears: %v", err)
+	}
+}
+
+func TestReconcileGateSkippedOncePVCExists(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+
+	s := unitScheme(t)
+	// The build PVC already exists and the compile succeeded, but the StorageClass is
+	// gone (deleted mid-build — it is only needed at provisioning). The gate must NOT
+	// re-run and stall the build: reconcile proceeds to the snapshot step.
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, ownedBuildPVC(ds), succeededJob(ds)).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue", result)
+	}
+	if reason := readyReason(t, c, ds); reason != string(ReasonCreatingSnapshot) {
+		t.Errorf("Ready reason = %q, want %q (gate skipped, build progressed)", reason, ReasonCreatingSnapshot)
+	}
+}
+
 func TestReconcileSnapshotConflict(t *testing.T) {
 	ctx := context.Background()
 	ds := unitDataset()
@@ -532,7 +731,7 @@ func TestReconcileSnapshotConflict(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, succeededJob(ds), foreign).
+		WithObjects(ds, succeededJob(ds), foreign, wffcStorageClass(), defaultSnapshotClass()).
 		Build()
 
 	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{

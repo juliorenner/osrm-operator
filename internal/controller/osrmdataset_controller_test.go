@@ -20,16 +20,19 @@ import (
 	"context"
 	"fmt"
 
+	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -44,6 +47,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 
 		var (
 			testNamespace      string
+			testSCName         string
 			typeNamespacedName types.NamespacedName
 			pvcKey             types.NamespacedName
 			jobKey             types.NamespacedName
@@ -79,6 +83,25 @@ var _ = Describe("OSRMDataset Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: testNamespace},
 			})).To(Succeed())
 
+			By("creating the build prerequisites the dataset gate validates")
+			// A per-test StorageClass name keeps this suite from satisfying the
+			// deployment tests' expectation that no StorageClass exists (both are
+			// cluster-scoped).
+			testSCName = fmt.Sprintf("sc-%s", rand.String(8))
+			Expect(k8sClient.Create(ctx, &storagev1.StorageClass{
+				ObjectMeta:  metav1.ObjectMeta{Name: testSCName},
+				Provisioner: testCSIDriver,
+			})).To(Succeed())
+			defaultClass := &snapshotv1.VolumeSnapshotClass{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "envtest-default-snapclass",
+					Annotations: map[string]string{snapshot.DefaultSnapshotClassAnnotation: "true"},
+				},
+				Driver:         testCSIDriver,
+				DeletionPolicy: snapshotv1.VolumeSnapshotContentDelete,
+			}
+			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, defaultClass))).To(Succeed())
+
 			By("creating the custom resource for the Kind OSRMDataset")
 			resource := &osrmv1alpha1.OSRMDataset{
 				ObjectMeta: metav1.ObjectMeta{Name: resourceName, Namespace: testNamespace},
@@ -87,7 +110,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 					Profile:    testProfileCar,
 					SourceDate: "260713",
 					Storage: osrmv1alpha1.StorageSpec{
-						StorageClassName: testStorageClassName,
+						StorageClassName: testSCName,
 						Size:             resource.MustParse("10Gi"),
 					},
 				},

@@ -34,7 +34,6 @@ import (
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
-	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
 )
 
@@ -88,13 +87,12 @@ var _ = Describe("OSRMDeployment Controller", func() {
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
 			controllerReconciler := &OSRMDeploymentReconciler{
-				Client:          k8sClient,
-				Scheme:          k8sClient.Scheme(),
-				StorageHandler:  storage.New(k8sClient, k8sClient.Scheme()),
-				SnapshotHandler: snapshot.New(k8sClient, k8sClient.Scheme()),
-				DatasetHandler:  dataset.New(k8sClient, k8sClient.Scheme()),
-				ServingHandler:  serving.New(k8sClient, k8sClient.Scheme()),
-				Recorder:        events.NewFakeRecorder(10),
+				Client:         k8sClient,
+				Scheme:         k8sClient.Scheme(),
+				StorageHandler: storage.New(k8sClient, k8sClient.Scheme()),
+				DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
+				ServingHandler: serving.New(k8sClient, k8sClient.Scheme()),
+				Recorder:       events.NewFakeRecorder(10),
 			}
 
 			result, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
