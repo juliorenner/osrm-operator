@@ -233,7 +233,8 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	snapPhase, err := r.SnapshotHandler.Reconcile(ctx, ds)
 	if err != nil {
 		if errors.Is(err, snapshot.ErrSnapshotClassNotFound) {
-			r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotClassNotFound, err.Error())
+			r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotClassNotFound,
+				snapshotClassNotFoundMsg(ds.Spec.Storage))
 			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 		}
 		if errors.Is(err, snapshot.ErrSnapshotConflict) {
@@ -298,15 +299,23 @@ func (r *OSRMDatasetReconciler) checkBuildPrereqs(ctx context.Context,
 		r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotAPIMissing, snapshotAPIMissingMsg)
 		return true, nil
 	case errors.Is(err, snapshot.ErrSnapshotClassNotFound):
-		msg := "No default VolumeSnapshotClass found; set spec.storage.snapshotClassName or annotate one with " +
-			snapshot.DefaultSnapshotClassAnnotation
-		if name := ds.Spec.Storage.SnapshotClassName; name != nil {
-			msg = fmt.Sprintf("VolumeSnapshotClass %q not found", *name)
-		}
-		r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotClassNotFound, msg)
+		r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotClassNotFound,
+			snapshotClassNotFoundMsg(ds.Spec.Storage))
 		return true, nil
 	}
 	return false, err
+}
+
+// snapshotClassNotFoundMsg names the missing VolumeSnapshotClass precisely: the
+// explicitly named class when set, otherwise the missing cluster default. Shared by
+// the prereq gate and the snapshot step so the condition text is identical no matter
+// which step detects the miss.
+func snapshotClassNotFoundMsg(spec osrmv1alpha1.StorageSpec) string {
+	if name := spec.SnapshotClassName; name != nil {
+		return fmt.Sprintf("VolumeSnapshotClass %q not found", *name)
+	}
+	return "No default VolumeSnapshotClass found; set spec.storage.snapshotClassName or annotate one with " +
+		snapshot.DefaultSnapshotClassAnnotation
 }
 
 func (r *OSRMDatasetReconciler) triggerWarningEvent(ds *osrmv1alpha1.OSRMDataset,

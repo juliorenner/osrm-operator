@@ -30,10 +30,7 @@ var (
 // created (RWO, owned by the dataset, named <datasetName>-build); an existing one is validated
 // against the requested storage class and size.
 func (s *StorageHandler) Reconcile(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
-	key := client.ObjectKey{Name: GetBuildStorageName(ds.Name), Namespace: ds.Namespace}
-
-	pvc, exists, err := s.k8s.getPVC(ctx, key)
-
+	pvc, exists, err := s.getBuildPVC(ctx, ds)
 	if err != nil {
 		return fmt.Errorf("checking if PVC exists: %w", err)
 	}
@@ -60,12 +57,18 @@ func (s *StorageHandler) Reconcile(ctx context.Context, ds *osrmv1alpha1.OSRMDat
 // the StorageClass is only consumed at provisioning time, so a class deleted mid-build
 // must not stall a build that is already running.
 func (s *StorageHandler) HasBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) (bool, error) {
-	key := client.ObjectKey{Name: GetBuildStorageName(ds.Name), Namespace: ds.Namespace}
-	_, exists, err := s.k8s.getPVC(ctx, key)
+	_, exists, err := s.getBuildPVC(ctx, ds)
 	if err != nil {
 		return false, fmt.Errorf("checking if PVC exists: %w", err)
 	}
 	return exists, nil
+}
+
+// getBuildPVC reads the dataset's build PVC under its deterministic name.
+func (s *StorageHandler) getBuildPVC(ctx context.Context,
+	ds *osrmv1alpha1.OSRMDataset) (*corev1.PersistentVolumeClaim, bool, error) {
+	key := client.ObjectKey{Name: GetBuildStorageName(ds.Name), Namespace: ds.Namespace}
+	return s.k8s.getPVC(ctx, key)
 }
 
 // DeleteBuildPVC removes the dataset's build PVC. It is idempotent: an already-deleted
