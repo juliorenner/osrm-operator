@@ -37,6 +37,7 @@ adopted in proposal 0002; this proposal only fixes where the fields live and fla
 - [Proposal 0003 — OSRMDeployment API: pinning, spec layout, and dataset naming](#proposal-0003--osrmdeployment-api-pinning-spec-layout-and-dataset-naming)
   - [Summary](#summary)
   - [Table of contents](#table-of-contents)
+  - [Product scope and defaults](#product-scope-and-defaults)
   - [Grouped spec layout](#grouped-spec-layout)
   - [Pinning: `sourceDate` is the pin](#pinning-sourcedate-is-the-pin)
   - [Three edit classes](#three-edit-classes)
@@ -49,10 +50,40 @@ adopted in proposal 0002; this proposal only fixes where the fields live and fla
   - [Scoping ADR-0001 for long-lived resources](#scoping-adr-0001-for-long-lived-resources)
   - [Upstream retention × pin-by-date](#upstream-retention--pin-by-date)
   - [Storage: snapshot-per-pod confirmed](#storage-snapshot-per-pod-confirmed)
+  - [Prerequisite ownership follows consumption](#prerequisite-ownership-follows-consumption)
   - [Impact on proposals 0001 & 0002](#impact-on-proposals-0001--0002)
   - [Open questions](#open-questions)
 
 ---
+
+## Product scope and defaults
+
+Product-level decisions for the OSRMDeployment feature line, settled during planning and binding
+on the delivery slices (tracked as GitHub issues under the "OSRMDeployment v1" milestone):
+
+- **One `OSRMDeployment` per region+profile.** Chosen over a many-regions-per-CR shape: rollback
+  stays independent per region, and it matches the operator's one-dataset-per-build grain. A
+  multi-region convenience abstraction over many CRs is a possible later addition, not v1.
+- **Parity with the internal deploy tool means *outcomes*, delivered through operator-native
+  mechanisms — decided per feature.** The operator does not reproduce that tool's mechanisms: no
+  external config repo, no RWO→ReadOnlyMany disk flip, no vendor-specific ingress coupling, no
+  per-region hardcoded resource tables.
+- **Exposure stops at the Service — permanently.** Promoted to [ADR-0010](../adr/0010-exposure-stops-at-the-service.md):
+  Ingress/Gateway/DNS/TLS are the user's platform, never operator API surface.
+- **Dataset upgrades are isolated from serving-config reconciliation.** Editing serving fields
+  (replicas, resources) never triggers a dataset upgrade; upgrades happen only when the upgrade
+  schedule fires — with one deliberate exception: editing a dataset-definition field
+  (`backendVersion`) rebuilds immediately, because that is the user explicitly asking for a new
+  dataset (see [Three edit classes](#three-edit-classes)).
+- **Automatic upgrade is opt-in and off by default.** An `OSRMDeployment` with no schedule
+  configured serves its pinned dataset indefinitely.
+- **Fallback defaults to auto-revert to the last-known-good dataset.** Matches the replaced tool's
+  behavior and avoids on-call toil; a halt-and-alert mode is a backlog option.
+- **Outside the product's identity** (not deferred — never in scope): triggering test suites
+  (load/perf or otherwise) from the operator or its rollouts, and managing edge, DNS, or TLS.
+- **Deferred, eventually wanted:** post-deploy smoke checks in the swap gate, continuous
+  upstream-staleness detection (vs. schedule-only), the halt-and-alert fallback mode, a
+  multi-region abstraction, additional deployment/storage types.
 
 ## Grouped spec layout
 

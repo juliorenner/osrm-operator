@@ -72,6 +72,7 @@ quietly. Index: [`docs/adr/README.md`](./docs/adr/README.md).
 - **[0007](./docs/adr/0007-verification-and-static-analysis.md) — Verification & static analysis:** unit tests (table-driven + fake client for logic, Ginkgo/envtest + `test/e2e/` for controller/API behavior) + kube-linter/trivy (scanning even the *generated* manifests) + Kind e2e. Runbook: [`docs/local-testing.md`](./docs/local-testing.md).
 - **[0008](./docs/adr/0008-build-artifacts-write-once.md) — Build artifacts are write-once:** the OSRMDataset's Job/PVC/Snapshot are get-then-create, never updated; drift is *reported* as a terminal error, not reconciled away. (Scoped to build artifacts — OSRMDeployment's serving resources will be updated.)
 - **[0009](./docs/adr/0009-lifecycle-and-cleanup.md) — Lifecycle & cleanup:** owner-ref GC, no finalizers; the build PVC is explicitly deleted *before* `Finished`.
+- **[0010](./docs/adr/0010-exposure-stops-at-the-service.md) — Exposure stops at the Service:** the operator owns Deployment + ClusterIP Service only; Ingress/Gateway/DNS/TLS are permanently the user's platform — never operator API surface.
 
 ## After Making Changes
 
