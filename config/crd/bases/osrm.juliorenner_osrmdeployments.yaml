@@ -73,8 +73,8 @@ spec:
                     pattern: ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$
                     type: string
                     x-kubernetes-validations:
-                    - message: backendVersion must be a pinned version; 'latest' breaks
-                        the data/engine coupling (see proposal 0003)
+                    - message: backendVersion must be a pinned version; a moving 'latest'
+                        tag can break the data/engine coupling
                       rule: self != 'latest'
                   profile:
                     default: car
@@ -94,7 +94,7 @@ spec:
                     description: |-
                       SourceDate is the Geofabrik dated snapshot the dataset is built from, in
                       YYMMDD format (e.g. "260801"). A set date is the pin: it freezes the
-                      deployment on that snapshot (proposal 0003). Later slices make it optional —
+                      deployment on that snapshot. The field is planned to become optional —
                       unset will mean "track the latest upstream date on the opt-in schedule".
                     pattern: ^[0-9]{6}$
                     type: string
@@ -142,8 +142,8 @@ spec:
                 - storageClassName
                 type: object
                 x-kubernetes-validations:
-                - message: spec.storage is immutable for now; its edit semantics are
-                    an open question (see proposal 0003)
+                - message: spec.storage is immutable for now; recreate the OSRMDeployment
+                    to change it
                   rule: self == oldSelf
             required:
             - dataset
@@ -162,8 +162,8 @@ spec:
                   - "Ready": True while the deployment is serving the desired dataset.
 
                   There is no "Finished" condition: the OSRMDeployment is a long-lived resource
-                  that keeps reconciling for as long as it exists (see proposal 0003 scoping
-                  ADR-0001's one-shot conventions).
+                  that keeps reconciling for as long as it exists, unlike the one-shot
+                  OSRMDataset.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -250,7 +250,7 @@ spec:
         type: object
         x-kubernetes-validations:
         - message: 'metadata.name must be at most 53 characters: it feeds label values
-            and child resource names (see proposal 0003)'
+            and child resource names'
           rule: size(self.metadata.name) <= 53
     served: true
     storage: true

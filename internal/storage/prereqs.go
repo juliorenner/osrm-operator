@@ -38,7 +38,7 @@ var (
 // CheckBuildStorageClass verifies the build-time prerequisite the dataset's build PVC
 // depends on: the referenced StorageClass exists. Any binding mode builds fine — WFFC
 // is a requirement of the snapshot-per-pod *serving* mode, not of the dataset, so a
-// standalone dataset on an Immediate class stays valid (proposal 0003).
+// standalone dataset on an Immediate class stays valid.
 func (s *StorageHandler) CheckBuildStorageClass(ctx context.Context, name string) error {
 	_, err := s.k8s.getStorageClass(ctx, name)
 	return err

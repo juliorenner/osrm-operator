@@ -25,7 +25,7 @@ import (
 
 // DatasetSpec identifies the dataset the OSRMDeployment builds and serves. Every
 // field under it is dataset intent — editing one is a declared dataset-definition
-// change, never a serving-config change (see proposal 0003).
+// change (a new dataset gets built), never a serving-config change.
 type DatasetSpec struct {
 	// Region defines the data region to be made available by the OSRMDeployment.
 	// +kubebuilder:validation:Pattern=^[a-z-]+(/[a-z-]+)*$
@@ -46,13 +46,13 @@ type DatasetSpec struct {
 	// tag lets the compile Job and a later serving pod pull different binaries
 	// behind the same tag, silently breaking the data/engine coupling.
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$`
-	// +kubebuilder:validation:XValidation:rule="self != 'latest'",message="backendVersion must be a pinned version; 'latest' breaks the data/engine coupling (see proposal 0003)"
+	// +kubebuilder:validation:XValidation:rule="self != 'latest'",message="backendVersion must be a pinned version; a moving 'latest' tag can break the data/engine coupling"
 	// +required
 	BackendVersion string `json:"backendVersion"`
 
 	// SourceDate is the Geofabrik dated snapshot the dataset is built from, in
 	// YYMMDD format (e.g. "260801"). A set date is the pin: it freezes the
-	// deployment on that snapshot (proposal 0003). Later slices make it optional —
+	// deployment on that snapshot. The field is planned to become optional —
 	// unset will mean "track the latest upstream date on the opt-in schedule".
 	// +kubebuilder:validation:Pattern=`^[0-9]{6}$`
 	// +required
@@ -81,7 +81,7 @@ type OSRMDeploymentSpec struct {
 
 	// Storage defines the storage configuration used for both the dataset build
 	// and the per-pod serving volumes.
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.storage is immutable for now; its edit semantics are an open question (see proposal 0003)"
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.storage is immutable for now; recreate the OSRMDeployment to change it"
 	// +required
 	Storage StorageSpec `json:"storage"`
 }
@@ -99,8 +99,8 @@ type OSRMDeploymentStatus struct {
 	// - "Ready": True while the deployment is serving the desired dataset.
 	//
 	// There is no "Finished" condition: the OSRMDeployment is a long-lived resource
-	// that keeps reconciling for as long as it exists (see proposal 0003 scoping
-	// ADR-0001's one-shot conventions).
+	// that keeps reconciling for as long as it exists, unlike the one-shot
+	// OSRMDataset.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -138,7 +138,7 @@ type OSRMDeploymentStatus struct {
 // +kubebuilder:printcolumn:name="Profile",type=string,JSONPath=`.spec.dataset.profile`
 // +kubebuilder:printcolumn:name="SourceDate",type=string,JSONPath=`.spec.dataset.sourceDate`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 53",message="metadata.name must be at most 53 characters: it feeds label values and child resource names (see proposal 0003)"
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 53",message="metadata.name must be at most 53 characters: it feeds label values and child resource names"
 
 // OSRMDeployment is the Schema for the osrmdeployments API
 type OSRMDeployment struct {

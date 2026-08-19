@@ -89,12 +89,12 @@ const (
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile drives an OSRMDeployment toward serving its dataset: validate the storage
-// prerequisites (KTD5), ensure the target OSRMDataset exists under its deterministic
-// name (KTD4), then — once the dataset is built — reconcile the serving Deployment and
-// Service and derive Ready from the Deployment's availability. Unlike the one-shot
-// OSRMDataset there is no terminal short-circuit: the OSRMDeployment is long-lived and
-// keeps reconciling for as long as it exists (KTD3; proposal 0003 scopes ADR-0001's
-// Finished convention to one-shot resources).
+// prerequisites, ensure the target OSRMDataset exists under its deterministic name,
+// then — once the dataset is built — reconcile the serving Deployment and Service and
+// derive Ready from the Deployment's availability. Unlike the one-shot OSRMDataset
+// there is no terminal short-circuit: the OSRMDeployment is long-lived and keeps
+// reconciling for as long as it exists (ADR-0001's Finished convention applies only
+// to one-shot resources).
 func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, retErr error) {
 	logger := logf.FromContext(ctx)
 
@@ -122,11 +122,11 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}()
 
-	// Step 1 — serving-mode prerequisite (KTD5, scoped by proposal 0003's ownership
-	// split): the referenced StorageClass must exist and bind WaitForFirstConsumer —
-	// the requirement of snapshot-per-pod restores. Build-time prerequisites (the
-	// snapshot API and class) are validated by the dataset that consumes them. A
-	// failure is terminal-until-corrected: set the named condition and poll.
+	// Step 1 — serving-mode prerequisite: the referenced StorageClass must exist and
+	// bind WaitForFirstConsumer, which per-pod snapshot restores depend on. Build-time
+	// prerequisites (the snapshot API and class) are validated by the dataset that
+	// consumes them. A failure persists until corrected: set the named condition
+	// and poll.
 	failed, err := r.checkStoragePrereqs(ctx, dep)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -135,9 +135,9 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 	}
 
-	// Step 2 — ensure the target OSRMDataset exists under its deterministic hash name
-	// (KTD4): get-or-create is idempotent by construction, and a same-named dataset
-	// this deployment doesn't own is a conflict, never an adoption.
+	// Step 2 — ensure the target OSRMDataset exists under its deterministic hash name:
+	// get-or-create is idempotent by construction, and a same-named dataset this
+	// deployment doesn't own is a conflict, never an adoption.
 	ds, err := r.DatasetHandler.Reconcile(ctx, dep)
 	if err != nil {
 		if errors.Is(err, dataset.ErrDatasetConflict) {
@@ -149,7 +149,8 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// A dataset that Finished without becoming Ready failed terminally (e.g.
 	// SourceNotFound on a typo'd or expired pinned date). Surface the dataset's own
-	// reason; recovery is a spec edit that advances the identity tuple (KTD4).
+	// reason; recovery is a spec edit that changes the dataset identity
+	// (region/profile/sourceDate/backendVersion), which mints a fresh dataset.
 	if meta.IsStatusConditionTrue(ds.Status.Conditions, string(ConditionFinished)) &&
 		!meta.IsStatusConditionTrue(ds.Status.Conditions, string(ConditionReady)) {
 		msg := fmt.Sprintf("Dataset %q failed terminally", ds.Name)
@@ -162,9 +163,8 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	if !meta.IsStatusConditionTrue(ds.Status.Conditions, string(ConditionReady)) {
 		msg := fmt.Sprintf("Waiting for dataset %q to be built", ds.Name)
-		// Relay the dataset's own blocker (e.g. a build prerequisite the dataset
-		// validates since proposal 0003's ownership split) so the deployment stays
-		// diagnosable without inspecting the dataset.
+		// Relay the dataset's own blocker (e.g. a failed build prerequisite) so the
+		// deployment stays diagnosable without inspecting the dataset.
 		if cond := meta.FindStatusCondition(ds.Status.Conditions, string(ConditionReady)); cond != nil {
 			msg = fmt.Sprintf("Waiting for dataset %q to be built (dataset: %s: %s)",
 				ds.Name, cond.Reason, cond.Message)
@@ -194,7 +194,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if phase == serving.ServingReady {
 		// The served* triple updates atomically only when serving actually switches,
 		// so it never mixes the new dataset's name with the old dataset's metadata
-		// during a retarget's build window (proposal 0003).
+		// while a retargeted dataset is still building.
 		dep.Status.ServedDataset = ds.Name
 		dep.Status.ServedSourceDate = ds.Spec.SourceDate
 		dep.Status.ServedBackendVersion = ds.Spec.BackendVersion
@@ -211,7 +211,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 }
 
 // checkStoragePrereqs validates the serving-mode prerequisite every serving pod
-// depends on (KTD5): the referenced StorageClass exists and binds
+// depends on: the referenced StorageClass exists and binds
 // WaitForFirstConsumer. On a failure it records the named Ready=False condition plus
 // a warning event and returns true — the caller polls with terminalRequeueAfter until
 // the operator's user corrects the cluster. The check lives with its owning domain
@@ -256,7 +256,7 @@ func (r *OSRMDeploymentReconciler) triggerWarningEvent(dep *osrmv1alpha1.OSRMDep
 
 // setReady is the single writer of the OSRMDeployment's Ready condition. There is no
 // Finished condition and no terminal derivation: a long-lived resource's "terminal"
-// states persist only until the spec or the cluster changes (KTD3, proposal 0003).
+// states persist only until the spec or the cluster changes.
 func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment,
 	status metav1.ConditionStatus, reason OSRMDeploymentConditionReason, msg string) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{

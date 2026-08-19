@@ -166,7 +166,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}()
 
-	// Step 0 — build-prereq gate (proposal 0003): the dataset validates the build-time
+	// Step 0 — build-prereq gate: the dataset validates the build-time
 	// prerequisites it consumes — StorageClass existence for the build PVC, and a
 	// resolvable VolumeSnapshotClass for the snapshot — before provisioning anything,
 	// so a standalone dataset fails fast instead of waiting through a Pending PVC or a
@@ -277,9 +277,9 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	return ctrl.Result{}, nil
 }
 
-// checkBuildPrereqs validates the build-time prerequisites the dataset consumes
-// (proposal 0003 ownership split: the dataset validates build prerequisites; each
-// deployment type validates its own consumption prerequisites). On a failed
+// checkBuildPrereqs validates the build-time prerequisites the dataset consumes —
+// ownership follows consumption: the dataset validates build prerequisites; each
+// deployment type validates its own consumption prerequisites. On a failed
 // prerequisite it records the named Ready=False condition and returns true — the
 // caller polls with terminalRequeueAfter until the operator's user corrects the
 // cluster. These reasons never yield Finished=True (isTerminal returns false for
@@ -319,9 +319,8 @@ func (r *OSRMDatasetReconciler) checkBuildPrereqs(ctx context.Context,
 }
 
 // failPrereq records a gate-blocked prerequisite: Ready=False with the named reason
-// plus a warning event (the plan's "+ matching events" contract, mirroring the
-// pre-move deployment gate). Never terminal — setReady derives Finished=False for
-// these reasons, so the caller's poll resumes the build once the cluster is fixed.
+// plus a warning event. Never terminal — setReady derives Finished=False for these
+// reasons, so the caller's poll resumes the build once the cluster is fixed.
 func (r *OSRMDatasetReconciler) failPrereq(ds *osrmv1alpha1.OSRMDataset,
 	reason OSRMDatasetConditionReason, event OSRMDatasetEvent, msg string) {
 	r.setReady(ds, metav1.ConditionFalse, reason, msg)

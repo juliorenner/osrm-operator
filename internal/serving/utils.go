@@ -42,7 +42,8 @@ const (
 	// The startup window must cover dataset load PLUS lazy snapshot hydration —
 	// restored cloud disks pull blocks on first read at ~50-100 MB/s — so the
 	// ceiling is generous: 10s * 180 ≈ 30 minutes. Liveness/readiness only run
-	// after startup passes and use modest defaults. Tunability is a later slice.
+	// after startup passes and use modest defaults. Probe tuning knobs can be
+	// added to the API later if real datasets need them.
 	startupProbePeriodSeconds    int32 = 10
 	startupProbeFailureThreshold int32 = 180
 	probePeriodSeconds           int32 = 10

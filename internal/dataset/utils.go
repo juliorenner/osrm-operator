@@ -29,10 +29,10 @@ import (
 )
 
 const (
-	// datasetNameHashLen and maxDatasetNameLen implement proposal 0003
-	// §Deterministic hash-based dataset naming: a 10-hex-char identity hash, and a
-	// 53-char ceiling because the dataset name feeds a label value and the
-	// "<name>-compile" Job name, whose binding limit is 63.
+	// datasetNameHashLen and maxDatasetNameLen bound the deterministic dataset name:
+	// a 10-hex-char identity hash, and a 53-char ceiling because the dataset name
+	// feeds a label value and the "<name>-compile" Job name, whose binding limit
+	// is 63.
 	datasetNameHashLen = 10
 	maxDatasetNameLen  = 53
 )
@@ -41,9 +41,9 @@ const (
 // OSRMDeployment builds and serves: "<deploymentName>-<hash>", where the hash is the
 // first 10 hex chars of the SHA-256 of the identity tuple
 // "region|profile|sourceDate|backendVersion" and the deployment name is truncated so
-// the whole name stays within 53 characters (proposal 0003 §Deterministic hash-based
-// dataset naming). Deterministic naming makes get-or-create idempotent — a duplicate
-// create collapses into AlreadyExists instead of a second multi-hour compile.
+// the whole name stays within 53 characters. Deterministic naming makes
+// get-or-create idempotent — a duplicate create collapses into AlreadyExists instead
+// of a second multi-hour compile.
 func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
 	d := dep.Spec.Dataset
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s", d.Region, d.Profile, d.SourceDate, d.BackendVersion))
