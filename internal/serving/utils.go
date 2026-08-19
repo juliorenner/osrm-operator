@@ -18,14 +18,9 @@ const (
 	// collision with a pre-existing PVC blocks pod start.
 	dataVolumeName = "osrm-data"
 
-	// tmpVolumeName is a small emptyDir mounted at /tmp as insurance for the
-	// read-only root filesystem (ADR-0005).
-	tmpVolumeName = "tmp"
-
 	// dataMountPath is where the dataset volume is mounted inside the serving pod
-	// (read-only); tmpMountPath is where the scratch emptyDir is mounted.
+	// (read-only).
 	dataMountPath = "/data"
-	tmpMountPath  = "/tmp"
 
 	// servingContainerName is the name of the osrm-routed container.
 	servingContainerName = "osrm"

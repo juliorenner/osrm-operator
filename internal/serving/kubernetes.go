@@ -189,10 +189,6 @@ func BuildServingDeployment(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDatas
 								},
 							},
 						},
-						{
-							Name:         tmpVolumeName,
-							VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-						},
 					},
 					Containers: []corev1.Container{
 						{
@@ -203,7 +199,6 @@ func BuildServingDeployment(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDatas
 							SecurityContext: containerSecurityContext(),
 							VolumeMounts: []corev1.VolumeMount{
 								{Name: dataVolumeName, MountPath: dataMountPath, ReadOnly: true},
-								{Name: tmpVolumeName, MountPath: tmpMountPath},
 							},
 							// The startup window covers dataset load plus lazy snapshot
 							// hydration (~30 min ceiling); liveness and readiness only
@@ -288,8 +283,11 @@ func podSecurityContext() *corev1.PodSecurityContext {
 }
 
 // containerSecurityContext hardens the serving container: drop all Linux
-// capabilities, block privilege escalation, and run with a read-only root filesystem
-// (the dataset mount is read-only; scratch writes go to the /tmp emptyDir).
+// capabilities, block privilege escalation, and run with a read-only root filesystem.
+// osrm-routed serves entirely from the read-only dataset mount and writes nothing at
+// runtime — verified by running it with no writable volume at all. If a future image
+// ever needs scratch space, its pod fails the startup probe and the rollout stalls
+// without dropping availability (maxUnavailable=0).
 func containerSecurityContext() *corev1.SecurityContext {
 	return &corev1.SecurityContext{
 		AllowPrivilegeEscalation: ptr.To(false),
