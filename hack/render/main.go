@@ -1,7 +1,8 @@
 // Command render emits the Kubernetes objects the controller generates at runtime (the
-// compile Job, the build PVC, and the VolumeSnapshot) as YAML into a directory, so they
-// can be statically scanned by kube-linter. These resources never exist as manifests on
-// disk — they're built in Go — so this renderer is how the security scan "sees" them.
+// compile Job, the build PVC, the VolumeSnapshot, and the serving Deployment/Service)
+// as YAML into a directory, so they can be statically scanned by kube-linter. These
+// resources never exist as manifests on disk — they're built in Go — so this renderer
+// is how the security scan "sees" them.
 //
 // Usage: go run ./hack/render [outputDir]   (default: dist/generated)
 package main
@@ -13,11 +14,13 @@ import (
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
+	"github.com/juliorenner/osrm-operator/internal/serving"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 )
 
@@ -72,10 +75,45 @@ func run(outDir string) error {
 	}
 	snap.APIVersion, snap.Kind = "snapshot.storage.k8s.io/v1", "VolumeSnapshot"
 
+	// A representative deployment serving the dataset above: same pinned versions so
+	// the rendered pod runs the engine the dataset was built with (R23).
+	dep := &osrmv1alpha1.OSRMDeployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default", UID: "00000000-0000-0000-0000-000000000001"},
+		Spec: osrmv1alpha1.OSRMDeploymentSpec{
+			Dataset: osrmv1alpha1.DatasetSpec{
+				Region:         ds.Spec.Region,
+				Profile:        ds.Spec.Profile,
+				BackendVersion: ds.Spec.BackendVersion,
+				SourceDate:     ds.Spec.SourceDate,
+			},
+			Serving: osrmv1alpha1.ServingSpec{Replicas: ptr.To(int32(1))},
+			Storage: ds.Spec.Storage,
+		},
+	}
+
+	deploy, err := serving.BuildServingDeployment(dep, ds, scheme)
+	if err != nil {
+		return fmt.Errorf("build serving deployment: %w", err)
+	}
+	deploy.APIVersion, deploy.Kind = "apps/v1", "Deployment"
+
+	svc, err := serving.BuildServingService(dep, scheme)
+	if err != nil {
+		return fmt.Errorf("build serving service: %w", err)
+	}
+	svc.APIVersion, svc.Kind = "v1", "Service"
+
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}
-	for name, obj := range map[string]any{"job.yaml": job, "pvc.yaml": pvc, "snapshot.yaml": snap} {
+	manifests := map[string]any{
+		"job.yaml":        job,
+		"pvc.yaml":        pvc,
+		"snapshot.yaml":   snap,
+		"deployment.yaml": deploy,
+		"service.yaml":    svc,
+	}
+	for name, obj := range manifests {
 		b, err := yaml.Marshal(obj)
 		if err != nil {
 			return fmt.Errorf("marshal %s: %w", name, err)

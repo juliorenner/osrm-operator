@@ -6,4 +6,19 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: osrmdeployment-sample
 spec:
-  # TODO(user): Add fields here
+  dataset:
+    region: "europe/monaco"
+    profile: "car"
+    # Pinned build version — "latest" is rejected because a moving tag can break
+    # the data/engine coupling (see proposal 0003).
+    backendVersion: "v6.0.0"
+    sourceDate: "260815"
+  serving:
+    replicas: 1
+  storage:
+    # Snapshot-capable CSI storage from `make kind-install-snapshot`. The default
+    # local-path StorageClass ("standard") cannot snapshot, so the pipeline would
+    # stall at Step 3.
+    storageClassName: csi-hostpath-sc
+    snapshotClassName: csi-hostpath-snapclass
+    size: 2Gi

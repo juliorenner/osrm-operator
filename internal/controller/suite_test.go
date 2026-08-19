@@ -19,7 +19,9 @@ package controller
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,8 +71,16 @@ var _ = BeforeSuite(func() {
 	// +kubebuilder:scaffold:scheme
 
 	By("bootstrapping test environment")
+	// The external-snapshotter CRDs are resolved from the vendored client module —
+	// the same source `make kind-install-snapshot` applies — so envtest serves the
+	// VolumeSnapshot API the dataset prereq gate and snapshot handler depend on.
+	snapCRDDir, err := externalSnapshotterCRDDir()
+	Expect(err).NotTo(HaveOccurred())
 	testEnv = &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		CRDDirectoryPaths: []string{
+			filepath.Join("..", "..", "config", "crd", "bases"),
+			snapCRDDir,
+		},
 		ErrorIfCRDPathMissing: true,
 	}
 
@@ -96,6 +106,19 @@ var _ = AfterSuite(func() {
 		return testEnv.Stop()
 	}, time.Minute, time.Second).Should(Succeed())
 })
+
+// externalSnapshotterCRDDir resolves the external-snapshotter client module's CRD
+// directory from the module cache, pinned by go.mod — the same CRDs (and version)
+// `make kind-install-snapshot` installs. envtest ignores the non-CRD documents
+// (kustomization.yaml) in the directory.
+func externalSnapshotterCRDDir() (string, error) {
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}",
+		"github.com/kubernetes-csi/external-snapshotter/client/v8").Output()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(strings.TrimSpace(string(out)), "config", "crd"), nil
+}
 
 // getFirstFoundEnvTestBinaryDir locates the first binary in the specified path.
 // ENVTEST-based tests depend on specific binaries, usually located in paths set by

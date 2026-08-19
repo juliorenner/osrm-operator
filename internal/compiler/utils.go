@@ -20,6 +20,10 @@ const (
 	// dataMountPath is where the build PVC is mounted inside the compile Job.
 	dataMountPath = "/data"
 
+	// shellInterpreter runs both container scripts. POSIX sh, not bash: recent
+	// osrm-backend images (v6.0.0+) ship no bash, and neither script needs one.
+	shellInterpreter = "/bin/sh"
+
 	// Environment variable names carrying the per-dataset values the compile
 	// script reads. Shared with the Job builder so the names cannot drift.
 	envRegion     = "REGION"
@@ -110,11 +114,13 @@ md5sum -c "${PBF}.md5"
 `, dataMountPath, envRegion, envSourceDate, geofabrikBaseURL, sourceNotFoundExitCode)
 }
 
-// buildCompileScript returns the bash script run by the main compile container. The
+// buildCompileScript returns the POSIX sh script run by the main compile container. The
 // download initContainer has already staged the verified .pbf in /data, so this only
-// runs osrm-extract + osrm-contract into /data. bash is required for `set -o pipefail`.
+// runs osrm-extract + osrm-contract into /data. It must stay /bin/sh-compatible: recent
+// osrm-backend images (e.g. v6.0.0) ship no bash, and the script has no pipelines, so
+// `set -eu` gives the same failure semantics.
 func buildCompileScript() string {
-	return fmt.Sprintf(`set -euo pipefail
+	return fmt.Sprintf(`set -eu
 cd %[1]s
 
 BASENAME="${%[2]s##*/}-${%[4]s}"

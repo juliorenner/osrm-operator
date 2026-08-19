@@ -16,12 +16,31 @@ rules:
   - watch
 - apiGroups:
   - ""
+  resources:
+  - services
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
   - events.k8s.io
   resources:
   - events
   verbs:
   - create
   - patch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - watch
 - apiGroups:
   - batch
   resources:
@@ -36,6 +55,7 @@ rules:
   resources:
   - osrmdatasets
   verbs:
+  - create
   - get
   - list
   - watch
@@ -60,12 +80,8 @@ rules:
   resources:
   - osrmdeployments
   verbs:
-  - create
-  - delete
   - get
   - list
-  - patch
-  - update
   - watch
 - apiGroups:
   - snapshot.storage.k8s.io
@@ -81,6 +97,14 @@ rules:
   - volumesnapshots
   verbs:
   - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - storage.k8s.io
+  resources:
+  - storageclasses
+  verbs:
   - get
   - list
   - watch

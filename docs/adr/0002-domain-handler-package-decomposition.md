@@ -43,8 +43,24 @@ independently testable and the controller to read as an orchestration.
   and tests stay cluster-free.
 - Slightly more indirection than a monolithic controller, accepted for testability and reuse.
 
+## Amendment (2026-08-18): the OSRMDeployment controller follows the same shape
+
+The decomposition extends unchanged to the second controller:
+
+- **`internal/serving`** owns the serving Deployment + Service concern; **`internal/dataset`** owns
+  the OSRMDeployment→OSRMDataset provisioning concern (deterministic hash naming, get-or-create,
+  ownership guard). Same shape: `Handler` + unexported `k8sHandler` + pure `Build*`/`Get*Name`.
+- **Prereq checks live with the package owning their API group:** StorageClass validation in
+  `internal/storage`, snapshot API/VolumeSnapshotClass validation in `internal/snapshot`. Handlers
+  return sentinels; each controller maps them to its own condition reasons (ADR-0001 chokepoint).
+- **RBAC markers are the authoritative per-controller permission record.** Both controllers run in
+  one manager under one ServiceAccount today, so the aggregated `role.yaml` is a deduped union —
+  but each controller file's markers must list exactly what *that* controller calls, so a future
+  ServiceAccount split inherits correct least-privilege grants (ADR-0006).
+
 ## References
 
 - `internal/storage/`, `internal/compiler/`, `internal/snapshot/` (`handler.go`, `kubernetes.go`).
+- `internal/serving/`, `internal/dataset/` (the OSRMDeployment controller's domains).
 - `hack/render/` consumes the `Build*` funcs (ADR-0007).
-- PR #11 (extracted the pure `Build*` funcs).
+- PR #11 (extracted the pure `Build*` funcs); PR #28 (OSRMDeployment decomposition).

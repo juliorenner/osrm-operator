@@ -2,9 +2,11 @@ package storage
 
 import (
 	"context"
+	"fmt"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -40,6 +42,19 @@ func (k *k8sHandler) getPVC(ctx context.Context, key client.ObjectKey) (*corev1.
 	}
 
 	return pvc, true, err
+}
+
+// getStorageClass reads the named cluster-scoped StorageClass, mapping a NotFound to
+// the ErrStorageClassNotFound sentinel the prereq checks report.
+func (k *k8sHandler) getStorageClass(ctx context.Context, name string) (*storagev1.StorageClass, error) {
+	sc := &storagev1.StorageClass{}
+	if err := k.client.Get(ctx, client.ObjectKey{Name: name}, sc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, ErrStorageClassNotFound
+		}
+		return nil, fmt.Errorf("retrieving storage class: %w", err)
+	}
+	return sc, nil
 }
 
 func (k *k8sHandler) createBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) (*corev1.PersistentVolumeClaim, error) {
