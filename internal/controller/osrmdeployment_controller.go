@@ -76,7 +76,7 @@ const (
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments,verbs=get;list;watch
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments/status,verbs=get;update;patch
 // osrmdeployments/finalizers (update) is required even though we run no finalizer logic:
-// SetControllerReference stamps children with blockOwnerDeletion=true, and the
+// children are stamped with an owner reference carrying blockOwnerDeletion=true, and the
 // OwnerReferencesPermissionEnforcement admission plugin rejects creating such children unless
 // the controller can update the owner's finalizers subresource. See ADR-0006.
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments/finalizers,verbs=update

@@ -9,7 +9,9 @@ import (
 
 const (
 	// fieldManager identifies the operator's server-side-apply field ownership on
-	// the serving Deployment (see updateDeployment).
+	// the serving Deployment and Service — every write to them is an apply under
+	// this manager (see applyDeployment/applyService). The value is frozen: renaming
+	// it would strand the fields owned by the old manager on live objects.
 	fieldManager = "osrm-operator-serving"
 
 	// dataVolumeName is the pod volume holding the compiled dataset, restored per-pod

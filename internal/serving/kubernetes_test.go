@@ -1,6 +1,7 @@
 package serving
 
 import (
+	"encoding/json"
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -70,14 +71,32 @@ func newBuiltDataset() *osrmv1alpha1.OSRMDataset {
 	}
 }
 
+// buildDeployment renders the Deployment apply configuration as a typed Deployment so
+// assertions navigate plain fields; apply-configuration types marshal to the same
+// JSON shape as the API types, so the conversion preserves every asserted value.
 func buildDeployment(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) *appsv1.Deployment {
 	t.Helper()
-	obj, err := BuildServingDeployment(dep, ds, buildScheme(t))
+	obj, err := deploymentFromApply(BuildServingDeployment(dep, ds))
 	if err != nil {
-		t.Fatalf("BuildServingDeployment: %v", err)
+		t.Fatalf("converting deployment apply configuration: %v", err)
 	}
 	return obj
+}
+
+// buildService renders the Service apply configuration as a typed Service, mirroring
+// buildDeployment.
+func buildService(t *testing.T, dep *osrmv1alpha1.OSRMDeployment) *corev1.Service {
+	t.Helper()
+	raw, err := json.Marshal(BuildServingService(dep))
+	if err != nil {
+		t.Fatalf("marshaling service apply configuration: %v", err)
+	}
+	svc := &corev1.Service{}
+	if err := json.Unmarshal(raw, svc); err != nil {
+		t.Fatalf("converting service apply configuration: %v", err)
+	}
+	return svc
 }
 
 func servingContainer(t *testing.T, obj *appsv1.Deployment) *corev1.Container {
@@ -328,10 +347,7 @@ func TestBuildServingDeploymentSelectorMatchesPodLabels(t *testing.T) {
 func TestBuildServingService(t *testing.T) {
 	dep := newDeployment()
 	ds := newBuiltDataset()
-	svc, err := BuildServingService(dep, buildScheme(t))
-	if err != nil {
-		t.Fatalf("BuildServingService: %v", err)
-	}
+	svc := buildService(t, dep)
 
 	if svc.Name != GetServiceName(dep) || svc.Namespace != dep.Namespace {
 		t.Errorf("name/namespace = %s/%s, want %s/%s", svc.Namespace, svc.Name, dep.Namespace, GetServiceName(dep))
@@ -365,18 +381,69 @@ func TestBuildServingService(t *testing.T) {
 func TestBuildOwnerReferences(t *testing.T) {
 	dep := newDeployment()
 	ds := newBuiltDataset()
-	scheme := buildScheme(t)
 
 	obj := buildDeployment(t, dep, ds)
 	if !metav1.IsControlledBy(obj, dep) {
 		t.Error("Deployment must be controller-owned by the OSRMDeployment")
 	}
 
-	svc, err := BuildServingService(dep, scheme)
-	if err != nil {
-		t.Fatalf("BuildServingService: %v", err)
-	}
+	svc := buildService(t, dep)
 	if !metav1.IsControlledBy(svc, dep) {
 		t.Error("Service must be controller-owned by the OSRMDeployment")
+	}
+
+	// blockOwnerDeletion keeps the owner around until its children are gone so
+	// deleting the OSRMDeployment garbage-collects the serving resources (ADR-0009).
+	ref := metav1.GetControllerOf(obj)
+	if ref.APIVersion != "osrm.juliorenner/v1alpha1" || ref.Kind != "OSRMDeployment" {
+		t.Errorf("controller ref = %s/%s, want osrm.juliorenner/v1alpha1/OSRMDeployment", ref.APIVersion, ref.Kind)
+	}
+	if ref.BlockOwnerDeletion == nil || !*ref.BlockOwnerDeletion {
+		t.Error("controller ref must set blockOwnerDeletion=true")
+	}
+}
+
+// An apply configuration must carry only the fields the operator asserts. The ac
+// types guarantee this structurally — every field is optional, so zero-valued
+// status/creationTimestamp can never leak into the payload the way they did from a
+// fully-populated typed struct.
+func TestBuildServingDeploymentPayloadShape(t *testing.T) {
+	raw, err := json.Marshal(BuildServingDeployment(newDeployment(), newBuiltDataset()))
+	if err != nil {
+		t.Fatalf("marshaling deployment apply configuration: %v", err)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshaling payload: %v", err)
+	}
+
+	if _, ok := payload["status"]; ok {
+		t.Error("apply payload must not carry a status key")
+	}
+
+	var findKey func(v any, key string) bool
+	findKey = func(v any, key string) bool {
+		switch val := v.(type) {
+		case map[string]any:
+			if _, ok := val[key]; ok {
+				return true
+			}
+			for _, nested := range val {
+				if findKey(nested, key) {
+					return true
+				}
+			}
+		case []any:
+			for _, item := range val {
+				if findKey(item, key) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if findKey(payload, "creationTimestamp") {
+		t.Error("apply payload must not carry any creationTimestamp key")
 	}
 }

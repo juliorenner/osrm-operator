@@ -3,6 +3,7 @@ package serving
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -10,6 +11,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -18,18 +21,19 @@ import (
 
 func setup(t *testing.T, objs ...client.Object) *ServingHandler {
 	t.Helper()
-	s := buildScheme(t)
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
-	return New(c, s)
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).Build()
+	return New(c)
 }
 
 func setupWithInterceptor(t *testing.T, fns interceptor.Funcs, objs ...client.Object) *ServingHandler {
 	t.Helper()
-	s := buildScheme(t)
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithInterceptorFuncs(fns).Build()
-	return New(c, s)
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).
+		WithInterceptorFuncs(fns).Build()
+	return New(c)
 }
 
+// ownedDeployment is a typed fixture for seeding the fake client: the desired
+// Deployment (as the builder renders it) with a caller-chosen status.
 func ownedDeployment(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset, status appsv1.DeploymentStatus) *appsv1.Deployment {
 	t.Helper()
@@ -60,6 +64,19 @@ func TestReconcileCreatesDeploymentAndService(t *testing.T) {
 	if !metav1.IsControlledBy(deploy, dep) {
 		t.Error("deployment should be controller-owned by the OSRMDeployment")
 	}
+	// The applied owner reference is what GC (ADR-0009), the Owns() watches, and the
+	// conflict guard all key on — pin its full shape.
+	ref := metav1.GetControllerOf(deploy)
+	if ref.APIVersion != "osrm.juliorenner/v1alpha1" || ref.Kind != "OSRMDeployment" {
+		t.Errorf("controller ref = %s/%s, want osrm.juliorenner/v1alpha1/OSRMDeployment",
+			ref.APIVersion, ref.Kind)
+	}
+	if ref.Name != dep.Name || ref.UID != dep.UID {
+		t.Errorf("controller ref name/uid = %s/%s, want %s/%s", ref.Name, ref.UID, dep.Name, dep.UID)
+	}
+	if ref.BlockOwnerDeletion == nil || !*ref.BlockOwnerDeletion {
+		t.Error("controller ref must set blockOwnerDeletion=true")
+	}
 
 	svc := &corev1.Service{}
 	svcKey := client.ObjectKey{Name: GetServiceName(dep), Namespace: dep.Namespace}
@@ -84,6 +101,17 @@ func TestReconcileDeploymentConflict(t *testing.T) {
 	if _, err := h.Reconcile(ctx, dep, ds); !errors.Is(err, ErrDeploymentConflict) {
 		t.Fatalf("err = %v, want ErrDeploymentConflict", err)
 	}
+
+	// The conflict must short-circuit before the write: the foreign Deployment
+	// keeps its (empty) spec instead of being forced to the desired state.
+	live := &appsv1.Deployment{}
+	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
+	if err := h.k8s.client.Get(ctx, key, live); err != nil {
+		t.Fatalf("deployment not found: %v", err)
+	}
+	if len(live.Spec.Template.Spec.Containers) != 0 {
+		t.Error("foreign deployment must not be written to")
+	}
 }
 
 func TestReconcileServiceConflict(t *testing.T) {
@@ -97,6 +125,15 @@ func TestReconcileServiceConflict(t *testing.T) {
 
 	if _, err := h.Reconcile(ctx, dep, ds); !errors.Is(err, ErrServiceConflict) {
 		t.Fatalf("err = %v, want ErrServiceConflict", err)
+	}
+
+	live := &corev1.Service{}
+	key := client.ObjectKey{Name: GetServiceName(dep), Namespace: dep.Namespace}
+	if err := h.k8s.client.Get(ctx, key, live); err != nil {
+		t.Fatalf("service not found: %v", err)
+	}
+	if len(live.Spec.Ports) != 0 {
+		t.Error("foreign service must not be written to")
 	}
 }
 
@@ -123,6 +160,67 @@ func TestReconcileUpdatesOwnedDeploymentInPlace(t *testing.T) {
 	}
 	if live.Spec.Replicas == nil || *live.Spec.Replicas != 3 {
 		t.Errorf("replicas = %v, want 3 (serving resources reconcile in place)", live.Spec.Replicas)
+	}
+}
+
+// The Service is applied on every reconcile, so drift on an operator-asserted field
+// is reverted rather than surviving indefinitely (it was create-only before ADR-0011).
+func TestReconcileCorrectsServiceDrift(t *testing.T) {
+	ctx := context.Background()
+	dep, ds := newDeployment(), newBuiltDataset()
+
+	drifted := buildService(t, dep)
+	drifted.Spec.Ports[0].TargetPort = intstr.FromInt32(8080)
+
+	h := setup(t, dep, ds, drifted)
+
+	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	live := &corev1.Service{}
+	key := client.ObjectKey{Name: GetServiceName(dep), Namespace: dep.Namespace}
+	if err := h.k8s.client.Get(ctx, key, live); err != nil {
+		t.Fatalf("service not found: %v", err)
+	}
+	if got := live.Spec.Ports[0].TargetPort; got != intstr.FromInt32(5000) {
+		t.Errorf("targetPort = %v, want 5000 (drift must be corrected)", got)
+	}
+}
+
+// A reconcile of unchanged desired state must be a no-op write: SSA asserts only the
+// operator-set fields, so the stored spec — and with it the generation — stays put
+// instead of churning the Owns() watch.
+func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
+	ctx := context.Background()
+	dep, ds := newDeployment(), newBuiltDataset()
+
+	h := setup(t, dep, ds)
+
+	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
+	get := func() *appsv1.Deployment {
+		live := &appsv1.Deployment{}
+		if err := h.k8s.client.Get(ctx, key, live); err != nil {
+			t.Fatalf("deployment not found: %v", err)
+		}
+		return live
+	}
+
+	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	first := get()
+
+	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	second := get()
+
+	if !reflect.DeepEqual(first.Spec, second.Spec) {
+		t.Errorf("spec changed across a no-op reconcile:\nfirst:  %+v\nsecond: %+v", first.Spec, second.Spec)
+	}
+	if first.Generation != second.Generation {
+		t.Errorf("generation churned across a no-op reconcile: %d -> %d", first.Generation, second.Generation)
 	}
 }
 
@@ -202,14 +300,11 @@ func TestReconcilePhase(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dep, ds := newDeployment(), newBuiltDataset()
 			existing := ownedDeployment(t, dep, ds, appsv1.DeploymentStatus{})
-			svc, err := BuildServingService(dep, buildScheme(t))
-			if err != nil {
-				t.Fatalf("BuildServingService: %v", err)
-			}
+			svc := buildService(t, dep)
 
 			h := setup(t, dep, ds, existing, svc)
 
-			// Reconcile once so the fake client assigns the post-update generation,
+			// Reconcile once so the fake client assigns the post-apply generation,
 			// then stamp the status the Deployment controller would have written.
 			if _, err := h.Reconcile(ctx, dep, ds); err != nil {
 				t.Fatalf("unexpected error: %v", err)
@@ -256,11 +351,11 @@ func TestReconcileErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("wraps Create failure", func(t *testing.T) {
+	t.Run("wraps Apply failure", func(t *testing.T) {
 		dep, ds := newDeployment(), newBuiltDataset()
 		h := setupWithInterceptor(t, interceptor.Funcs{
-			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object,
-				opts ...client.CreateOption) error {
+			Apply: func(ctx context.Context, cl client.WithWatch, obj runtime.ApplyConfiguration,
+				opts ...client.ApplyOption) error {
 				return apierrors.NewInternalError(errors.New("boom"))
 			},
 		}, dep, ds)

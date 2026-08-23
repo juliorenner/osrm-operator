@@ -8,7 +8,6 @@ import (
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -35,35 +34,29 @@ type ServingHandler struct {
 	k8s *k8sHandler
 }
 
-func New(c client.Client, s *runtime.Scheme) *ServingHandler {
-	return &ServingHandler{newK8sHandler(c, s)}
+func New(c client.Client) *ServingHandler {
+	return &ServingHandler{newK8sHandler(c)}
 }
 
 // Reconcile ensures the serving Deployment and Service exist and match the desired
 // state derived from the OSRMDeployment and the built dataset, and reports the serving
-// phase. The Deployment is updated in place toward the built spec — the explicit
-// serving carve-out from ADR-0008's write-once rule; the Service is create-only for
-// now. Same-named resources not owned by the OSRMDeployment are never adopted
-// (ErrDeploymentConflict / ErrServiceConflict).
+// phase. Both resources are server-side applied toward the built spec on every pass —
+// the explicit serving carve-out from ADR-0008's write-once rule (ADR-0011) — so drift
+// on operator-asserted fields is corrected. Same-named resources not owned by the
+// OSRMDeployment are never adopted (ErrDeploymentConflict / ErrServiceConflict).
 func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeployment,
 	ds *v1alpha1.OSRMDataset) (ServePhase, error) {
 	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
-	deploy, exists, err := h.k8s.getDeployment(ctx, key)
+	existing, exists, err := h.k8s.getDeployment(ctx, key)
 	if err != nil {
 		return "", fmt.Errorf("retrieving deployment: %w", err)
 	}
-
-	switch {
-	case !exists:
-		if deploy, err = h.k8s.createDeployment(ctx, dep, ds); err != nil {
-			return "", fmt.Errorf("creating deployment: %w", err)
-		}
-	case !metav1.IsControlledBy(deploy, dep):
+	if exists && !metav1.IsControlledBy(existing, dep) {
 		return "", ErrDeploymentConflict
-	default:
-		if deploy, err = h.k8s.updateDeployment(ctx, dep, ds); err != nil {
-			return "", fmt.Errorf("updating deployment: %w", err)
-		}
+	}
+	deploy, err := h.k8s.applyDeployment(ctx, dep, ds)
+	if err != nil {
+		return "", fmt.Errorf("applying deployment: %w", err)
 	}
 
 	svcKey := client.ObjectKey{Name: GetServiceName(dep), Namespace: dep.Namespace}
@@ -71,12 +64,11 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeploy
 	if err != nil {
 		return "", fmt.Errorf("retrieving service: %w", err)
 	}
-	if !svcExists {
-		if _, err := h.k8s.createService(ctx, dep); err != nil {
-			return "", fmt.Errorf("creating service: %w", err)
-		}
-	} else if !metav1.IsControlledBy(svc, dep) {
+	if svcExists && !metav1.IsControlledBy(svc, dep) {
 		return "", ErrServiceConflict
+	}
+	if err := h.k8s.applyService(ctx, dep); err != nil {
+		return "", fmt.Errorf("applying service: %w", err)
 	}
 
 	return servePhase(deploy), nil

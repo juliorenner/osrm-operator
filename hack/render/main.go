@@ -91,17 +91,10 @@ func run(outDir string) error {
 		},
 	}
 
-	deploy, err := serving.BuildServingDeployment(dep, ds, scheme)
-	if err != nil {
-		return fmt.Errorf("build serving deployment: %w", err)
-	}
-	deploy.APIVersion, deploy.Kind = "apps/v1", "Deployment"
-
-	svc, err := serving.BuildServingService(dep, scheme)
-	if err != nil {
-		return fmt.Errorf("build serving service: %w", err)
-	}
-	svc.APIVersion, svc.Kind = "v1", "Service"
+	// The serving builders return apply configurations whose constructors already set
+	// apiVersion/kind, and sigs.k8s.io/yaml marshals them like the typed API objects.
+	deploy := serving.BuildServingDeployment(dep, ds)
+	svc := serving.BuildServingService(dep)
 
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err

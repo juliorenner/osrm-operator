@@ -2,6 +2,7 @@ package serving
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
@@ -9,22 +10,20 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
+	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 type k8sHandler struct {
 	client client.Client
-	scheme *runtime.Scheme
 }
 
-func newK8sHandler(c client.Client, s *runtime.Scheme) *k8sHandler {
-	return &k8sHandler{c, s}
+func newK8sHandler(c client.Client) *k8sHandler {
+	return &k8sHandler{c}
 }
 
 func (k *k8sHandler) getDeployment(ctx context.Context, key client.ObjectKey) (*appsv1.Deployment, bool, error) {
@@ -41,58 +40,41 @@ func (k *k8sHandler) getDeployment(ctx context.Context, key client.ObjectKey) (*
 	return deploy, true, nil
 }
 
-// createDeployment builds and creates the serving Deployment.
-func (k *k8sHandler) createDeployment(ctx context.Context, dep *v1alpha1.OSRMDeployment,
-	ds *v1alpha1.OSRMDataset) (*appsv1.Deployment, error) {
-	deploy, err := BuildServingDeployment(dep, ds, k.scheme)
-	if err != nil {
-		return nil, err
-	}
-	if err := k.client.Create(ctx, deploy); err != nil {
-		return nil, err
-	}
-	return deploy, nil
-}
-
-// updateDeployment reconciles the live Deployment toward the desired spec via
-// server-side apply under the operator's field manager — serving resources are
-// long-lived and ARE reconciled toward the spec, the explicit carve-out from
-// ADR-0008's write-once rule for build artifacts. SSA asserts only the fields the
-// operator sets, so API-server defaulting never produces a spurious diff: a no-op
-// apply leaves the Deployment's generation unchanged. (A plain Update re-sent the
-// whole spec, differed from the defaulted stored object every time, bumped the
-// generation on each reconcile, and re-triggered the Owns watch in a hot loop.)
-func (k *k8sHandler) updateDeployment(ctx context.Context,
+// applyDeployment reconciles the serving Deployment toward the desired spec via
+// server-side apply under the operator's field manager, creating it if absent —
+// serving resources are long-lived and ARE reconciled toward the spec, the explicit
+// carve-out from ADR-0008's write-once rule for build artifacts (ADR-0011). SSA
+// asserts only the fields the operator sets, so API-server defaulting never produces
+// a spurious diff: a no-op apply leaves the Deployment's generation unchanged. (A
+// plain Update re-sent the whole spec, differed from the defaulted stored object
+// every time, bumped the generation on each reconcile, and re-triggered the Owns
+// watch in a hot loop.)
+func (k *k8sHandler) applyDeployment(ctx context.Context,
 	dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset) (*appsv1.Deployment, error) {
-	desired, err := BuildServingDeployment(dep, ds, k.scheme)
-	if err != nil {
-		return nil, err
-	}
-	// Apply configurations require the GVK on the object.
-	desired.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}
-	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
-	if err != nil {
-		return nil, err
-	}
-	// An apply configuration must carry only the fields the operator asserts:
-	// strip the builder's zero-valued status/creationTimestamp so SSA does not
-	// claim ownership of (or fight over) fields the operator never sets.
-	unstructured.RemoveNestedField(obj, "status")
-	unstructured.RemoveNestedField(obj, "metadata", "creationTimestamp")
-	unstructured.RemoveNestedField(obj, "spec", "template", "metadata", "creationTimestamp")
-	applied := &unstructured.Unstructured{Object: obj}
-	if err := k.client.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied),
+	desired := BuildServingDeployment(dep, ds)
+	if err := k.client.Apply(ctx, desired,
 		client.FieldOwner(fieldManager), client.ForceOwnership); err != nil {
 		return nil, err
 	}
 	// Apply decodes the API server's response — including status and the current
 	// generation — back into the passed object, so the caller derives phase from
 	// the server's view without a second read.
-	updated := &appsv1.Deployment{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, updated); err != nil {
+	return deploymentFromApply(desired)
+}
+
+// deploymentFromApply converts an applied Deployment configuration to the typed
+// Deployment at a single chokepoint: apply-configuration types marshal to the same
+// JSON shape as the API types, so a JSON round-trip is a faithful conversion.
+func deploymentFromApply(ac *appsv1ac.DeploymentApplyConfiguration) (*appsv1.Deployment, error) {
+	raw, err := json.Marshal(ac)
+	if err != nil {
 		return nil, err
 	}
-	return updated, nil
+	deploy := &appsv1.Deployment{}
+	if err := json.Unmarshal(raw, deploy); err != nil {
+		return nil, err
+	}
+	return deploy, nil
 }
 
 func (k *k8sHandler) getService(ctx context.Context, key client.ObjectKey) (*corev1.Service, bool, error) {
@@ -109,177 +91,144 @@ func (k *k8sHandler) getService(ctx context.Context, key client.ObjectKey) (*cor
 	return svc, true, nil
 }
 
-// createService builds and creates the serving Service.
-func (k *k8sHandler) createService(ctx context.Context, dep *v1alpha1.OSRMDeployment) (*corev1.Service, error) {
-	svc, err := BuildServingService(dep, k.scheme)
-	if err != nil {
-		return nil, err
-	}
-	if err := k.client.Create(ctx, svc); err != nil {
-		return nil, err
-	}
-	return svc, nil
+// applyService reconciles the serving Service toward the desired spec via server-side
+// apply under the operator's field manager, creating it if absent — drift on the
+// fields the operator asserts is corrected on every reconcile (ADR-0011).
+func (k *k8sHandler) applyService(ctx context.Context, dep *v1alpha1.OSRMDeployment) error {
+	return k.client.Apply(ctx, BuildServingService(dep),
+		client.FieldOwner(fieldManager), client.ForceOwnership)
 }
 
-// BuildServingDeployment constructs (without creating) the OSRMDeployment's serving
-// Deployment, controller-owned by it. Every pod restores its own copy of the compiled
-// dataset from the built OSRMDataset's VolumeSnapshot through a generic ephemeral
-// volume (snapshot-per-pod), and runs osrm-routed with the engine version the dataset
-// was BUILT with — never the deployment's desired build version — because compiled
-// OSRM data only loads with the engine that produced it (R23). Exported so the
-// manifest renderer (hack/render) can emit the generated Deployment for static
-// scanning.
-func BuildServingDeployment(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
-	scheme *runtime.Scheme) (*appsv1.Deployment, error) {
+// BuildServingDeployment constructs the apply configuration for the OSRMDeployment's
+// serving Deployment, controller-owned by it. Every field in the configuration is
+// asserted by the operator — anything not set here is left to other field managers.
+// Every pod restores its own copy of the compiled dataset from the built OSRMDataset's
+// VolumeSnapshot through a generic ephemeral volume (snapshot-per-pod), and runs
+// osrm-routed with the engine version the dataset was BUILT with — never the
+// deployment's desired build version — because compiled OSRM data only loads with the
+// engine that produced it (R23). Exported so the manifest renderer (hack/render) can
+// emit the generated Deployment for static scanning.
+func BuildServingDeployment(dep *v1alpha1.OSRMDeployment,
+	ds *v1alpha1.OSRMDataset) *appsv1ac.DeploymentApplyConfiguration {
 	labels := v1alpha1.DeploymentLabels(dep.Name)
 
 	replicas := ptr.Deref(dep.Spec.Serving.Replicas, defaultReplicas)
 
 	datasetPath := dataMountPath + "/" + DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + ".osrm"
 
-	deploy := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      GetServingName(dep),
-			Namespace: dep.Namespace,
-			Labels:    labels,
-		},
-		Spec: appsv1.DeploymentSpec{
-			Replicas: ptr.To(replicas),
-			Selector: &metav1.LabelSelector{MatchLabels: labels},
-			Strategy: appsv1.DeploymentStrategy{
-				Type: appsv1.RollingUpdateDeploymentStrategyType,
+	return appsv1ac.Deployment(GetServingName(dep), dep.Namespace).
+		WithLabels(labels).
+		WithOwnerReferences(controllerOwnerRef(dep)).
+		WithSpec(appsv1ac.DeploymentSpec().
+			WithReplicas(replicas).
+			WithSelector(metav1ac.LabelSelector().WithMatchLabels(labels)).
+			WithStrategy(appsv1ac.DeploymentStrategy().
+				WithType(appsv1.RollingUpdateDeploymentStrategyType).
 				// Surge cost is one transient extra restored disk; never trade away
 				// availability. Also caps concurrent snapshot restores per rollout —
 				// cloud providers rate-limit restores per snapshot per zone.
-				RollingUpdate: &appsv1.RollingUpdateDeployment{
-					MaxSurge:       ptr.To(intstr.FromInt32(1)),
-					MaxUnavailable: ptr.To(intstr.FromInt32(0)),
-				},
-			},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
-				Spec: corev1.PodSpec{
-					SecurityContext: podSecurityContext(),
-					Volumes: []corev1.Volume{
-						{
-							Name: dataVolumeName,
-							VolumeSource: corev1.VolumeSource{
-								Ephemeral: &corev1.EphemeralVolumeSource{
-									VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{
-										ObjectMeta: metav1.ObjectMeta{Labels: labels},
-										Spec: corev1.PersistentVolumeClaimSpec{
-											AccessModes: []corev1.PersistentVolumeAccessMode{
-												corev1.ReadWriteOnce,
-											},
-											StorageClassName: &dep.Spec.Storage.StorageClassName,
-											// Must be >= the snapshot's restoreSize; the snapshot is
-											// cut from the build PVC sized by this same field.
-											Resources: corev1.VolumeResourceRequirements{
-												Requests: corev1.ResourceList{
-													corev1.ResourceStorage: dep.Spec.Storage.Size,
-												},
-											},
-											DataSource: &corev1.TypedLocalObjectReference{
-												APIGroup: ptr.To("snapshot.storage.k8s.io"),
-												Kind:     "VolumeSnapshot",
-												Name:     snapshot.GetSnapshotName(ds.Name),
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-					Containers: []corev1.Container{
-						{
-							Name:            servingContainerName,
-							Image:           compiler.GetOSRMImage(ds.Spec.BackendVersion),
-							Command:         []string{"osrm-routed", "--algorithm", "ch", datasetPath},
-							Ports:           []corev1.ContainerPort{{ContainerPort: servingPort, Name: "http"}},
-							SecurityContext: containerSecurityContext(),
-							VolumeMounts: []corev1.VolumeMount{
-								{Name: dataVolumeName, MountPath: dataMountPath, ReadOnly: true},
-							},
-							// The startup window covers dataset load plus lazy snapshot
-							// hydration (~30 min ceiling); liveness and readiness only
-							// start once startup has passed.
-							StartupProbe:   probe(startupProbePeriodSeconds, startupProbeFailureThreshold),
-							LivenessProbe:  probe(probePeriodSeconds, probeFailureThreshold),
-							ReadinessProbe: probe(probePeriodSeconds, probeFailureThreshold),
-						},
-					},
-				},
-			},
-		},
-	}
-
-	if err := controllerutil.SetControllerReference(dep, deploy, scheme); err != nil {
-		return nil, err
-	}
-
-	return deploy, nil
+				WithRollingUpdate(appsv1ac.RollingUpdateDeployment().
+					WithMaxSurge(intstr.FromInt32(1)).
+					WithMaxUnavailable(intstr.FromInt32(0)))).
+			WithTemplate(corev1ac.PodTemplateSpec().
+				WithLabels(labels).
+				WithSpec(corev1ac.PodSpec().
+					WithSecurityContext(podSecurityContext()).
+					WithVolumes(corev1ac.Volume().
+						WithName(dataVolumeName).
+						WithEphemeral(corev1ac.EphemeralVolumeSource().
+							WithVolumeClaimTemplate(corev1ac.PersistentVolumeClaimTemplate().
+								WithLabels(labels).
+								WithSpec(corev1ac.PersistentVolumeClaimSpec().
+									WithAccessModes(corev1.ReadWriteOnce).
+									WithStorageClassName(dep.Spec.Storage.StorageClassName).
+									// Must be >= the snapshot's restoreSize; the snapshot is
+									// cut from the build PVC sized by this same field.
+									WithResources(corev1ac.VolumeResourceRequirements().
+										WithRequests(corev1.ResourceList{
+											corev1.ResourceStorage: dep.Spec.Storage.Size,
+										})).
+									WithDataSource(corev1ac.TypedLocalObjectReference().
+										WithAPIGroup("snapshot.storage.k8s.io").
+										WithKind("VolumeSnapshot").
+										WithName(snapshot.GetSnapshotName(ds.Name))))))).
+					WithContainers(corev1ac.Container().
+						WithName(servingContainerName).
+						WithImage(compiler.GetOSRMImage(ds.Spec.BackendVersion)).
+						WithCommand("osrm-routed", "--algorithm", "ch", datasetPath).
+						WithPorts(corev1ac.ContainerPort().
+							WithContainerPort(servingPort).
+							WithName("http")).
+						WithSecurityContext(containerSecurityContext()).
+						WithVolumeMounts(corev1ac.VolumeMount().
+							WithName(dataVolumeName).
+							WithMountPath(dataMountPath).
+							WithReadOnly(true)).
+						// The startup window covers dataset load plus lazy snapshot
+						// hydration (~30 min ceiling); liveness and readiness only
+						// start once startup has passed.
+						WithStartupProbe(probe(startupProbePeriodSeconds, startupProbeFailureThreshold)).
+						WithLivenessProbe(probe(probePeriodSeconds, probeFailureThreshold)).
+						WithReadinessProbe(probe(probePeriodSeconds, probeFailureThreshold))))))
 }
 
-// BuildServingService constructs (without creating) the ClusterIP Service in front of
-// the serving pods (stable port 80 -> osrm-routed's 5000), controller-owned by the
-// OSRMDeployment. Exported so the manifest renderer (hack/render) can emit the
+// BuildServingService constructs the apply configuration for the ClusterIP Service in
+// front of the serving pods (stable port 80 -> osrm-routed's 5000), controller-owned
+// by the OSRMDeployment. Exported so the manifest renderer (hack/render) can emit the
 // generated Service for static scanning.
-func BuildServingService(dep *v1alpha1.OSRMDeployment, scheme *runtime.Scheme) (*corev1.Service, error) {
+func BuildServingService(dep *v1alpha1.OSRMDeployment) *corev1ac.ServiceApplyConfiguration {
 	labels := v1alpha1.DeploymentLabels(dep.Name)
 
-	svc := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      GetServiceName(dep),
-			Namespace: dep.Namespace,
-			Labels:    labels,
-		},
-		Spec: corev1.ServiceSpec{
-			Type:     corev1.ServiceTypeClusterIP,
-			Selector: labels,
-			Ports: []corev1.ServicePort{
-				{
-					Name:       "http",
-					Port:       servicePort,
-					TargetPort: intstr.FromInt32(servingPort),
-				},
-			},
-		},
-	}
+	return corev1ac.Service(GetServiceName(dep), dep.Namespace).
+		WithLabels(labels).
+		WithOwnerReferences(controllerOwnerRef(dep)).
+		WithSpec(corev1ac.ServiceSpec().
+			WithType(corev1.ServiceTypeClusterIP).
+			WithSelector(labels).
+			WithPorts(corev1ac.ServicePort().
+				WithName("http").
+				WithPort(servicePort).
+				WithTargetPort(intstr.FromInt32(servingPort))))
+}
 
-	if err := controllerutil.SetControllerReference(dep, svc, scheme); err != nil {
-		return nil, err
-	}
-
-	return svc, nil
+// controllerOwnerRef is the controller owner reference both serving builders stamp on
+// their resources: controller=true is what metav1.IsControlledBy and the manager's
+// Owns() watches key on, and blockOwnerDeletion=true keeps the owner around until its
+// children are gone, so deleting the OSRMDeployment garbage-collects the serving
+// resources (ADR-0009).
+func controllerOwnerRef(dep *v1alpha1.OSRMDeployment) *metav1ac.OwnerReferenceApplyConfiguration {
+	return metav1ac.OwnerReference().
+		WithAPIVersion(v1alpha1.GroupVersion.String()).
+		WithKind("OSRMDeployment").
+		WithName(dep.Name).
+		WithUID(dep.UID).
+		WithController(true).
+		WithBlockOwnerDeletion(true)
 }
 
 // probe returns an HTTP probe against osrm-routed's health endpoint: a trivial
 // nearest query that only answers once the dataset is loaded.
-func probe(periodSeconds, failureThreshold int32) *corev1.Probe {
-	return &corev1.Probe{
-		ProbeHandler: corev1.ProbeHandler{
-			HTTPGet: &corev1.HTTPGetAction{
-				Path: healthzPath,
-				Port: intstr.FromInt32(servingPort),
-			},
-		},
-		PeriodSeconds:    periodSeconds,
-		FailureThreshold: failureThreshold,
-	}
+func probe(periodSeconds, failureThreshold int32) *corev1ac.ProbeApplyConfiguration {
+	return corev1ac.Probe().
+		WithHTTPGet(corev1ac.HTTPGetAction().
+			WithPath(healthzPath).
+			WithPort(intstr.FromInt32(servingPort))).
+		WithPeriodSeconds(periodSeconds).
+		WithFailureThreshold(failureThreshold)
 }
 
 // podSecurityContext runs the serving pods as a fixed non-root identity (the
 // osrm-backend image declares no USER, so runAsNonRoot alone would be rejected by the
 // kubelet) and sets fsGroup so the restored dataset volume is group-readable,
 // mirroring the compile Job (ADR-0005).
-func podSecurityContext() *corev1.PodSecurityContext {
-	return &corev1.PodSecurityContext{
-		RunAsNonRoot:   ptr.To(true),
-		RunAsUser:      ptr.To(servingRunAsUser),
-		RunAsGroup:     ptr.To(servingRunAsGroup),
-		FSGroup:        ptr.To(servingRunAsGroup),
-		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-	}
+func podSecurityContext() *corev1ac.PodSecurityContextApplyConfiguration {
+	return corev1ac.PodSecurityContext().
+		WithRunAsNonRoot(true).
+		WithRunAsUser(servingRunAsUser).
+		WithRunAsGroup(servingRunAsGroup).
+		WithFSGroup(servingRunAsGroup).
+		WithSeccompProfile(corev1ac.SeccompProfile().
+			WithType(corev1.SeccompProfileTypeRuntimeDefault))
 }
 
 // containerSecurityContext hardens the serving container: drop all Linux
@@ -288,10 +237,9 @@ func podSecurityContext() *corev1.PodSecurityContext {
 // runtime — verified by running it with no writable volume at all. If a future image
 // ever needs scratch space, its pod fails the startup probe and the rollout stalls
 // without dropping availability (maxUnavailable=0).
-func containerSecurityContext() *corev1.SecurityContext {
-	return &corev1.SecurityContext{
-		AllowPrivilegeEscalation: ptr.To(false),
-		ReadOnlyRootFilesystem:   ptr.To(true),
-		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-	}
+func containerSecurityContext() *corev1ac.SecurityContextApplyConfiguration {
+	return corev1ac.SecurityContext().
+		WithAllowPrivilegeEscalation(false).
+		WithReadOnlyRootFilesystem(true).
+		WithCapabilities(corev1ac.Capabilities().WithDrop("ALL"))
 }
