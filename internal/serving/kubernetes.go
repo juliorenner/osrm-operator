@@ -59,22 +59,22 @@ func (k *k8sHandler) applyDeployment(ctx context.Context,
 	// Apply decodes the API server's response — including status and the current
 	// generation — back into the passed object, so the caller derives phase from
 	// the server's view without a second read.
-	return deploymentFromApply(desired)
+	return fromApply[appsv1.Deployment](desired)
 }
 
-// deploymentFromApply converts an applied Deployment configuration to the typed
-// Deployment at a single chokepoint: apply-configuration types marshal to the same
-// JSON shape as the API types, so a JSON round-trip is a faithful conversion.
-func deploymentFromApply(ac *appsv1ac.DeploymentApplyConfiguration) (*appsv1.Deployment, error) {
+// fromApply converts an apply configuration to its typed counterpart at a single
+// chokepoint: apply-configuration types marshal to the same JSON shape as the API
+// types, so a JSON round-trip is a faithful conversion.
+func fromApply[T any](ac any) (*T, error) {
 	raw, err := json.Marshal(ac)
 	if err != nil {
 		return nil, err
 	}
-	deploy := &appsv1.Deployment{}
-	if err := json.Unmarshal(raw, deploy); err != nil {
+	obj := new(T)
+	if err := json.Unmarshal(raw, obj); err != nil {
 		return nil, err
 	}
-	return deploy, nil
+	return obj, nil
 }
 
 func (k *k8sHandler) getService(ctx context.Context, key client.ObjectKey) (*corev1.Service, bool, error) {

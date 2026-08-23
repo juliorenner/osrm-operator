@@ -77,7 +77,7 @@ func newBuiltDataset() *osrmv1alpha1.OSRMDataset {
 func buildDeployment(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) *appsv1.Deployment {
 	t.Helper()
-	obj, err := deploymentFromApply(BuildServingDeployment(dep, ds))
+	obj, err := fromApply[appsv1.Deployment](BuildServingDeployment(dep, ds))
 	if err != nil {
 		t.Fatalf("converting deployment apply configuration: %v", err)
 	}
@@ -88,12 +88,8 @@ func buildDeployment(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
 // buildDeployment.
 func buildService(t *testing.T, dep *osrmv1alpha1.OSRMDeployment) *corev1.Service {
 	t.Helper()
-	raw, err := json.Marshal(BuildServingService(dep))
+	svc, err := fromApply[corev1.Service](BuildServingService(dep))
 	if err != nil {
-		t.Fatalf("marshaling service apply configuration: %v", err)
-	}
-	svc := &corev1.Service{}
-	if err := json.Unmarshal(raw, svc); err != nil {
 		t.Fatalf("converting service apply configuration: %v", err)
 	}
 	return svc
