@@ -189,13 +189,29 @@ func TestReconcileCorrectsServiceDrift(t *testing.T) {
 }
 
 // A reconcile of unchanged desired state must be a no-op write: SSA asserts only the
-// operator-set fields, so the stored spec — and with it the generation — stays put
-// instead of churning the Owns() watch.
+// operator-set fields, so the stored spec stays put instead of churning the Owns()
+// watch. Stability is asserted two ways: the spec must deep-equal across reconciles
+// (catches value churn), and the operator's server-side-apply managedFields entry
+// must be identical across steady-state reconciles (catches field-ownership churn —
+// the apply asserting a different field set each pass — and, via the entry's Time,
+// any rewrite of the stored object, since the field manager only bumps Time when the
+// apply changes something). metadata.generation is deliberately NOT asserted: the
+// fake client never maintains it, so a generation comparison could never fail.
+//
+// The managedFields comparison starts at the second reconcile: the fake client
+// normalizes the create-path apply (raw patch) and the update-path apply (typed
+// round-trip, which materializes empty structs like container resources) differently,
+// so the entry written by the creating pass differs from steady state in the fake
+// only — a real API server extracts the same field set on every pass.
 func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 	ctx := context.Background()
 	dep, ds := newDeployment(), newBuiltDataset()
 
-	h := setup(t, dep, ds)
+	// Test-local client: the fake client strips managedFields from returned
+	// objects unless WithReturnManagedFields is set.
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(dep, ds).
+		WithReturnManagedFields().Build()
+	h := New(c)
 
 	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
 	get := func() *appsv1.Deployment {
@@ -216,11 +232,35 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 	}
 	second := get()
 
+	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	third := get()
+
 	if !reflect.DeepEqual(first.Spec, second.Spec) {
 		t.Errorf("spec changed across a no-op reconcile:\nfirst:  %+v\nsecond: %+v", first.Spec, second.Spec)
 	}
-	if first.Generation != second.Generation {
-		t.Errorf("generation churned across a no-op reconcile: %d -> %d", first.Generation, second.Generation)
+	if !reflect.DeepEqual(second.Spec, third.Spec) {
+		t.Errorf("spec changed across a no-op reconcile:\nsecond: %+v\nthird:  %+v", second.Spec, third.Spec)
+	}
+
+	managedEntry := func(d *appsv1.Deployment) *metav1.ManagedFieldsEntry {
+		for i := range d.ManagedFields {
+			e := d.ManagedFields[i]
+			if e.Manager == fieldManager && e.Operation == metav1.ManagedFieldsOperationApply {
+				return &d.ManagedFields[i]
+			}
+		}
+		return nil
+	}
+	secondEntry, thirdEntry := managedEntry(second), managedEntry(third)
+	if secondEntry == nil || thirdEntry == nil {
+		t.Fatalf("missing %q apply managedFields entry: second=%v third=%v",
+			fieldManager, secondEntry, thirdEntry)
+	}
+	if !reflect.DeepEqual(secondEntry, thirdEntry) {
+		t.Errorf("managedFields entry churned across a no-op reconcile:\nsecond: %+v\nthird:  %+v",
+			secondEntry, thirdEntry)
 	}
 }
 
