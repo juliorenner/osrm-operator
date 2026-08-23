@@ -101,6 +101,48 @@ make manifests generate fmt vet lint test    # the usual gate (#1 cause of CI fa
 make kube-linter trivy-scan                   # the security gate
 ```
 
+## Debugging line by line (Delve)
+
+The manager runs fine **on your host** against the Kind cluster, which makes breakpoint debugging
+trivial — no in-cluster debug images needed.
+
+1. **Pin a kubeconfig to the Kind cluster** so the debugger can never talk to another cluster:
+
+   ```sh
+   kind export kubeconfig --name <name> --kubeconfig ~/.kube/kind-<name>.yaml
+   ```
+
+2. **Stop the in-cluster manager** (otherwise two controllers reconcile the same objects):
+
+   ```sh
+   kubectl --context kind-<name> -n osrm-operator-system \
+     scale deploy/osrm-operator-controller-manager --replicas=0
+   ```
+
+3. **Debug.**
+   - **VS Code / Cursor:** add a Go launch configuration for `cmd/main.go` with
+     `"env": {"KUBECONFIG": "${userHome}/.kube/kind-<name>.yaml"}` (`.vscode/` is gitignored),
+     set breakpoints (reconcile entry points: `internal/controller/*_controller.go` `Reconcile`,
+     or any handler's `Reconcile`), and hit F5. Trigger the code path with `kubectl apply` on a
+     sample CR.
+   - **Plain Delve:**
+
+     ```sh
+     KUBECONFIG=~/.kube/kind-<name>.yaml dlv debug ./cmd/main.go
+     (dlv) break internal/controller/osrmdeployment_controller.go:123
+     (dlv) continue
+     ```
+
+   CRDs must already be installed (`make kind-deploy` or `make install`). There are no webhooks,
+   so the local manager needs no certificates. Leader election is off by default for local runs.
+
+4. **When done**, scale the in-cluster manager back up:
+
+   ```sh
+   kubectl --context kind-<name> -n osrm-operator-system \
+     scale deploy/osrm-operator-controller-manager --replicas=1
+   ```
+
 ## Cleanup / gotchas
 
 - **`config/manager/kustomization.yaml`** gets a `newTag: dev` image edit from `kind-deploy` — **revert it**,
