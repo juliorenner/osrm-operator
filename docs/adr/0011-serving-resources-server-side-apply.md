@@ -1,0 +1,86 @@
+# ADR-0011 — Serving resources reconcile via server-side apply
+
+|            |            |
+| ---------- | ---------- |
+| **Status** | Accepted   |
+| **Date**   | 2026-08-23 |
+
+## Context
+
+ADR-0008 made the `OSRMDataset` build artifacts write-once and explicitly reserved the opposite policy for
+the `OSRMDeployment` serving resources: long-lived Deployment/Service whose fields change over their
+lifetime "will be updated in place (likely via server-side apply), a separate decision to be made when that
+controller is built." This is that decision.
+
+The first serving implementation split the write path in a way that undermined server-side apply (SSA):
+
+- **Split field ownership.** `createDeployment`/`createService` issued a plain `Create` under the client's
+  *default* field manager, while `updateDeployment` applied under the operator's `osrm-operator-serving`
+  manager. Fields claimed at create time were never owned by the apply path, so **removing a field from the
+  builder did not remove it from the live object** — observed concretely as a stale `tmp` volume surviving
+  every reconcile on a dev cluster, because the default create-manager still owned it.
+- **The Service was create-only.** It was never reconciled after creation, so Service drift was never
+  corrected — a change to the builder (or a manual edit on the cluster) simply never converged.
+- **A hand-maintained apply payload.** The SSA payload was produced by converting the fully-populated typed
+  struct to unstructured and hand-stripping zero-valued fields (`status`, `creationTimestamp`) with
+  `RemoveNestedField`. An apply configuration must carry *only* the fields the operator asserts; with a
+  typed struct as the source, every future field addition silently re-raises the question "does its zero
+  value leak into the payload?" — an open-ended manual invariant.
+- **Why SSA at all (the generation hot loop).** SSA asserts only the fields the operator sets, so
+  API-server defaulting never produces a spurious diff: a no-op apply leaves the Deployment's generation
+  unchanged. A plain `Update` re-sent the whole spec, differed from the defaulted stored object every time,
+  bumped the generation on each reconcile, and re-triggered the `Owns` watch in a hot loop.
+- **Community direction.** The Kubernetes SSA documentation ("Using Server-Side Apply in a controller")
+  recommends that controllers always apply with a stable field manager and force conflicts;
+  controller-runtime added first-class apply support (issue #347); Flux and Argo CD standardized their
+  reconcilers on SSA.
+
+## Decision
+
+Scope: the **`OSRMDeployment` serving resources** — the serving Deployment and Service. Build artifacts
+(Job/PVC/VolumeSnapshot) remain get-then-create per ADR-0008's write-once rule; this ADR fills the scope
+boundary ADR-0008 reserved, it does not supersede it.
+
+- **Apply-only writes.** Each serving resource has exactly one guard-then-apply path per reconcile. SSA
+  creates the object when it is absent, so the separate `Create` code paths are removed — there is no write
+  under any manager other than the operator's.
+- **One frozen field manager: `osrm-operator-serving`.** All serving writes use this manager. The string is
+  **frozen API**: renaming it recreates the split-ownership bug, with the old manager's fields stranded on
+  live objects.
+- **`client.ForceOwnership` on every apply**, per the upstream guidance for controllers — the operator is
+  the authority on the fields it asserts and must not wedge on conflicts.
+- **Payloads are client-go apply configurations** (`k8s.io/client-go/applyconfigurations/...`). Every field
+  is optional by construction, so a field that is not explicitly asserted *cannot* appear in the payload.
+  This is chosen over the typed-struct → unstructured → `RemoveNestedField` approach, whose manual
+  stripping was an open-ended invariant every future change had to remember.
+- **The ownership guard stays.** "Apply-only" means apply-only *writes*: each reconcile still `Get`s the
+  object first and verifies `metav1.IsControlledBy` before applying, so a foreign same-named object yields
+  a terminal conflict error — never a silent forced adoption.
+
+## Consequences
+
+- **RBAC:** the Service gains the `patch` verb (ADR-0006 — verbs mirror actual calls). `create` stays: SSA
+  on a missing object is still a create to the API server.
+- **The field-manager string is frozen API** — treat `osrm-operator-serving` like a CRD field name.
+- **Legacy objects do not fully converge.** For an object created by the old create path, a forced apply
+  takes over *only the fields the new payload asserts*; fields owned solely by the legacy create-path
+  manager (e.g. the stale `tmp` volume) **persist** until the object is deleted once and recreated by
+  apply. Acceptable now — development phase, no customers — the remediation is one delete of the serving
+  Deployment on dev clusters.
+- **The Service gains drift correction it never had:** builder changes and manual edits to asserted fields
+  now converge every reconcile.
+- **Builders no longer need a `*runtime.Scheme`.** Owner references are built from compile-time
+  GroupVersion constants via a shared helper instead of `controllerutil.SetControllerReference`;
+  `controller: true` and `blockOwnerDeletion: true` remain load-bearing — GC per ADR-0009 and the `Owns()`
+  watches depend on the controller ref.
+
+## References
+
+- Related: [ADR-0008](./0008-build-artifacts-write-once.md) (reserved this scope boundary),
+  [ADR-0009](./0009-lifecycle-and-cleanup.md) (owner-ref GC).
+- Kubernetes SSA docs, "Using Server-Side Apply in a controller":
+  <https://kubernetes.io/docs/reference/using-api/server-side-apply/>
+- controller-runtime apply support: <https://github.com/kubernetes-sigs/controller-runtime/issues/347>
+- Flux, "Server-side reconciliation is coming":
+  <https://www.cncf.io/blog/2021/10/07/server-side-reconciliation-is-coming/>
+- The code that embodies it: `internal/serving/`.
