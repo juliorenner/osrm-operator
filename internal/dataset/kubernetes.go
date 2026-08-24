@@ -50,3 +50,12 @@ func (k *k8sHandler) getDataset(ctx context.Context,
 func (k *k8sHandler) createDataset(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
 	return k.client.Create(ctx, ds)
 }
+
+func (k *k8sHandler) listDatasets(ctx context.Context, namespace string,
+	labels map[string]string) (*osrmv1alpha1.OSRMDatasetList, error) {
+	list := &osrmv1alpha1.OSRMDatasetList{}
+	if err := k.client.List(ctx, list, client.InNamespace(namespace), client.MatchingLabels(labels)); err != nil {
+		return nil, err
+	}
+	return list, nil
+}

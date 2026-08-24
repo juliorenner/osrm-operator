@@ -21,15 +21,6 @@ var ErrDeploymentConflict = errors.New("deployment exists but is not owned by OS
 // owned by this OSRMDeployment.
 var ErrServiceConflict = errors.New("service exists but is not owned by OSRMDeployment")
 
-// ServePhase is the state of the serving resources, derived from the Deployment's
-// availability.
-type ServePhase string
-
-const (
-	ServingPending ServePhase = "Pending"
-	ServingReady   ServePhase = "Ready"
-)
-
 type ServingHandler struct {
 	k8s *k8sHandler
 }
@@ -39,6 +30,18 @@ type ServingHandler struct {
 // gates snapshot garbage collection (see GetServingDeploymentUncached).
 func New(c client.Client, uncached client.Reader) *ServingHandler {
 	return &ServingHandler{newK8sHandler(c, uncached)}
+}
+
+// GetServingDeployment fetches the OSRMDeployment's serving Deployment through the
+// cached client — the reconcile-path read that feeds served-dataset resolution
+// (matching the live pod template's snapshot reference against the owned datasets).
+// found is false when the Deployment does not exist. The snapshot-GC release
+// decision must use GetServingDeploymentUncached instead: the informer cache can
+// lag mid-swap.
+func (h *ServingHandler) GetServingDeployment(ctx context.Context,
+	osrmDeployment *v1alpha1.OSRMDeployment) (deploy *appsv1.Deployment, found bool, err error) {
+	key := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
+	return h.k8s.getDeployment(ctx, key)
 }
 
 // GetServingDeploymentUncached fetches the OSRMDeployment's serving Deployment
@@ -53,13 +56,16 @@ func (h *ServingHandler) GetServingDeploymentUncached(ctx context.Context,
 }
 
 // Reconcile ensures the serving Deployment and Service exist and match the desired
-// state derived from the OSRMDeployment and the built dataset, and reports the serving
-// phase. Both resources are server-side applied toward the built spec on every pass —
-// the explicit serving carve-out from ADR-0008's write-once rule (ADR-0011) — so drift
-// on operator-asserted fields is corrected. Same-named resources not owned by the
-// OSRMDeployment are never adopted (ErrDeploymentConflict / ErrServiceConflict).
+// state derived from the OSRMDeployment and the dataset to serve, and returns the
+// applied Deployment — the server's merged view, carrying the live status counters —
+// so the controller derives rollout and availability state (RolloutComplete, available
+// replicas) without a second, possibly stale, read. Both resources are server-side
+// applied toward the built spec on every pass — the explicit serving carve-out from
+// ADR-0008's write-once rule (ADR-0011) — so drift on operator-asserted fields is
+// corrected. Same-named resources not owned by the OSRMDeployment are never adopted
+// (ErrDeploymentConflict / ErrServiceConflict).
 func (h *ServingHandler) Reconcile(ctx context.Context, osrmDeployment *v1alpha1.OSRMDeployment,
-	ds *v1alpha1.OSRMDataset) (ServePhase, error) {
+	ds *v1alpha1.OSRMDataset) (*appsv1.Deployment, error) {
 	// Force ownership only over an object the guard verified as ours: on the
 	// not-found branch an unforced apply still creates the object, but a foreign
 	// same-named object raced in between the cached read and the apply fails with
@@ -67,39 +73,31 @@ func (h *ServingHandler) Reconcile(ctx context.Context, osrmDeployment *v1alpha1
 	deployKey := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
 	currentDeploy, deployFound, err := h.k8s.getDeployment(ctx, deployKey)
 	if err != nil {
-		return "", fmt.Errorf("retrieving deployment: %w", err)
+		return nil, fmt.Errorf("retrieving deployment: %w", err)
 	}
 	if deployFound && !metav1.IsControlledBy(currentDeploy, osrmDeployment) {
-		return "", ErrDeploymentConflict
+		return nil, ErrDeploymentConflict
 	}
 	forceDeploy := deployFound // verified ours above, so we may force-take ownership of its fields
 	deploy, err := h.k8s.applyDeployment(ctx, osrmDeployment, ds, forceDeploy)
 	if err != nil {
-		return "", fmt.Errorf("applying deployment: %w", err)
+		return nil, fmt.Errorf("applying deployment: %w", err)
 	}
 
 	svcKey := client.ObjectKey{Name: GetServiceName(osrmDeployment), Namespace: osrmDeployment.Namespace}
 	currentSvc, svcFound, err := h.k8s.getService(ctx, svcKey)
 	if err != nil {
-		return "", fmt.Errorf("retrieving service: %w", err)
+		return nil, fmt.Errorf("retrieving service: %w", err)
 	}
 	if svcFound && !metav1.IsControlledBy(currentSvc, osrmDeployment) {
-		return "", ErrServiceConflict
+		return nil, ErrServiceConflict
 	}
 	forceSvc := svcFound // verified ours above, so we may force-take ownership of its fields
 	if err := h.k8s.applyService(ctx, osrmDeployment, forceSvc); err != nil {
-		return "", fmt.Errorf("applying service: %w", err)
+		return nil, fmt.Errorf("applying service: %w", err)
 	}
 
-	return servePhase(deploy), nil
-}
-
-// servePhase derives the serving phase from the Deployment's rollout state.
-func servePhase(deploy *appsv1.Deployment) ServePhase {
-	if RolloutComplete(deploy) {
-		return ServingReady
-	}
-	return ServingPending
+	return deploy, nil
 }
 
 // RolloutComplete reports whether the Deployment's rollout has fully converged on its

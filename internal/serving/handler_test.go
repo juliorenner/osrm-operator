@@ -49,12 +49,12 @@ func TestReconcileCreatesDeploymentAndService(t *testing.T) {
 
 	h := setup(t, dep, ds)
 
-	phase, err := h.Reconcile(ctx, dep, ds)
+	applied, err := h.Reconcile(ctx, dep, ds)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if phase != ServingPending {
-		t.Errorf("phase = %q, want %q", phase, ServingPending)
+	if RolloutComplete(applied) {
+		t.Error("a freshly created Deployment must not report its rollout complete")
 	}
 
 	deploy := &appsv1.Deployment{}
@@ -278,13 +278,13 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 	}
 }
 
-func TestReconcilePhase(t *testing.T) {
+func TestReconcileReportsRolloutCompletion(t *testing.T) {
 	ctx := context.Background()
 
 	tests := []struct {
-		name   string
-		status func(gen int64) appsv1.DeploymentStatus
-		want   ServePhase
+		name         string
+		status       func(gen int64) appsv1.DeploymentStatus
+		wantComplete bool
 	}{
 		{
 			"ready when rollout complete and generation observed",
@@ -296,7 +296,7 @@ func TestReconcilePhase(t *testing.T) {
 					AvailableReplicas:  1,
 				}
 			},
-			ServingReady,
+			true,
 		},
 		{
 			"pending while unavailable",
@@ -308,7 +308,7 @@ func TestReconcilePhase(t *testing.T) {
 					AvailableReplicas:  0,
 				}
 			},
-			ServingPending,
+			false,
 		},
 		{
 			"pending while generation lags",
@@ -320,7 +320,7 @@ func TestReconcilePhase(t *testing.T) {
 					AvailableReplicas:  1,
 				}
 			},
-			ServingPending,
+			false,
 		},
 		{
 			// maxUnavailable 0 keeps old-RS pods available through the whole
@@ -334,7 +334,7 @@ func TestReconcilePhase(t *testing.T) {
 					AvailableReplicas:  1,
 				}
 			},
-			ServingPending,
+			false,
 		},
 		{
 			"pending while a surge pod lingers: total replicas exceed desired",
@@ -346,7 +346,7 @@ func TestReconcilePhase(t *testing.T) {
 					AvailableReplicas:  1,
 				}
 			},
-			ServingPending,
+			false,
 		},
 	}
 
@@ -373,12 +373,12 @@ func TestReconcilePhase(t *testing.T) {
 				t.Fatalf("stamping status: %v", err)
 			}
 
-			phase, err := h.Reconcile(ctx, dep, ds)
+			applied, err := h.Reconcile(ctx, dep, ds)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if phase != tt.want {
-				t.Errorf("phase = %q, want %q", phase, tt.want)
+			if got := RolloutComplete(applied); got != tt.wantComplete {
+				t.Errorf("RolloutComplete(applied) = %t, want %t", got, tt.wantComplete)
 			}
 		})
 	}
