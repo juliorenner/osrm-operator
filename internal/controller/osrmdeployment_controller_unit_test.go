@@ -641,7 +641,10 @@ func liveServingDeployment(dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OS
 								VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{
 									Spec: corev1.PersistentVolumeClaimSpec{
 										DataSource: &corev1.TypedLocalObjectReference{
-											APIGroup: ptr.To("snapshot.storage.kubernetes.io"),
+											// Must match the group the serving builder writes
+											// (serving's snapshotAPIGroup); a different string
+											// makes ServedSnapshotName miss the volume entirely.
+											APIGroup: ptr.To("snapshot.storage.k8s.io"),
 											Kind:     "VolumeSnapshot",
 											Name:     snapshot.GetSnapshotName(ds.Name),
 										},
@@ -1057,6 +1060,79 @@ func TestDeployStaleServedStatusFallsBackToInitialDeploy(t *testing.T) {
 	if err := c.Get(ctx, types.NamespacedName{
 		Name: dataset.GetTargetDatasetName(dep), Namespace: dep.Namespace}, target); err != nil {
 		t.Errorf("the target dataset should have been created: %v", err)
+	}
+}
+
+// Live-template resolution (the primary path): status.servedDataset was never
+// recorded, but the live serving Deployment's pod template restores from dataset A's
+// snapshot with the rollout complete — A resolves as served from the template alone,
+// so serving-mode semantics apply (Ready=True, the still-building target lands on
+// DatasetUpToDate) and served* is recorded from the resolved dataset. With the
+// status fallback empty, only the live path can explain this outcome.
+func TestDeployLiveTemplateResolvesServedWithoutStatus(t *testing.T) {
+	dep := unitOSRMDeployment()
+	servedDS := builtDataset(dep)
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+	// No markServed: the recorded served dataset stays empty on purpose.
+	retargetDatasetSpec(dep)
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDeployReadyTrue(t, c, dep)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
+	got := getDeploy(t, c, dep)
+	if got.Status.ServedDataset != servedDS.Name ||
+		got.Status.ServedSourceDate != servedDS.Spec.SourceDate ||
+		got.Status.ServedBackendVersion != servedDS.Spec.BackendVersion {
+		t.Errorf("served* = %q/%q/%q, want the template-resolved %q/%q/%q",
+			got.Status.ServedDataset, got.Status.ServedSourceDate, got.Status.ServedBackendVersion,
+			servedDS.Name, servedDS.Spec.SourceDate, servedDS.Spec.BackendVersion)
+	}
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the served dataset's %q",
+			ref, snapshot.GetSnapshotName(servedDS.Name))
+	}
+}
+
+// Completion gate on live-template resolution: the pod template already references
+// the CURRENT target's snapshot but no updated replica runs it yet — the target must
+// not resolve as served. With no recorded served dataset either, initial-deploy
+// semantics apply: Ready=False (Deploying) and served* stays empty; without the gate
+// the pass would claim the target is served while only old pods answer traffic.
+func TestDeployIncompleteRolloutDoesNotResolveTargetAsServed(t *testing.T) {
+	dep := unitOSRMDeployment()
+	targetDS := builtDataset(dep)
+	// An old-ReplicaSet pod is still available, but zero replicas run the target's
+	// template.
+	live := liveServingDeployment(dep, targetDS, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           1,
+		UpdatedReplicas:    0,
+		AvailableReplicas:  1,
+	})
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDeployReadyFalse(t, c, dep, DeployReasonDeploying)
+	if got := getDeploy(t, c, dep); got.Status.ServedDataset != "" {
+		t.Errorf("status.servedDataset = %q, want empty until the rollout onto the target completes",
+			got.Status.ServedDataset)
 	}
 }
 
