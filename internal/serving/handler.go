@@ -58,7 +58,7 @@ func (h *ServingHandler) Reconcile(ctx context.Context, osrmDeployment *v1alpha1
 	if deployFound && !metav1.IsControlledBy(currentDeploy, osrmDeployment) {
 		return "", ErrDeploymentConflict
 	}
-	forceDeploy := deployFound // any found Deployment was verified ours above
+	forceDeploy := deployFound // verified ours above, so we may force-take ownership of its fields
 	deploy, err := h.k8s.applyDeployment(ctx, osrmDeployment, ds, forceDeploy)
 	if err != nil {
 		return "", fmt.Errorf("applying deployment: %w", err)
@@ -72,7 +72,7 @@ func (h *ServingHandler) Reconcile(ctx context.Context, osrmDeployment *v1alpha1
 	if svcFound && !metav1.IsControlledBy(currentSvc, osrmDeployment) {
 		return "", ErrServiceConflict
 	}
-	forceSvc := svcFound // any found Service was verified ours above
+	forceSvc := svcFound // verified ours above, so we may force-take ownership of its fields
 	if err := h.k8s.applyService(ctx, osrmDeployment, forceSvc); err != nil {
 		return "", fmt.Errorf("applying service: %w", err)
 	}
