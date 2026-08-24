@@ -89,4 +89,10 @@ boundary ADR-0008 reserved, it does not supersede it.
 - controller-runtime apply support: <https://github.com/kubernetes-sigs/controller-runtime/issues/347>
 - Flux, "Server-side reconciliation is coming":
   <https://www.cncf.io/blog/2021/10/07/server-side-reconciliation-is-coming/>
+- Prior art in Flux's SSA engine (`fluxcd/pkg/ssa`): its apply path forces unconditionally because a
+  GitOps engine owns everything Git declares — there is no adoption question. The concerns this ADR's
+  conditional force answers are covered there by different mechanisms: `IfNotPresentSelector`
+  (create-if-absent, never patch an existing object) for adoption safety, and the managed-fields
+  migration helpers (`PatchReplaceFieldsManagers`) that rewrite entries stranded under legacy
+  managers — the heavyweight alternative to this ADR's one-time delete + recreate for legacy objects.
 - The code that embodies it: `internal/serving/`.
