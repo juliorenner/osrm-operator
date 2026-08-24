@@ -46,6 +46,10 @@ func New(c client.Client) *ServingHandler {
 // OSRMDeployment are never adopted (ErrDeploymentConflict / ErrServiceConflict).
 func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeployment,
 	ds *v1alpha1.OSRMDataset) (ServePhase, error) {
+	// Force ownership only over an object the guard verified as ours: on the
+	// not-found branch an unforced apply still creates the object, but a foreign
+	// same-named object raced in between the cached read and the apply fails with
+	// an apply conflict instead of being silently adopted (ADR-0011).
 	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
 	existing, exists, err := h.k8s.getDeployment(ctx, key)
 	if err != nil {
@@ -54,7 +58,7 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeploy
 	if exists && !metav1.IsControlledBy(existing, dep) {
 		return "", ErrDeploymentConflict
 	}
-	deploy, err := h.k8s.applyDeployment(ctx, dep, ds)
+	deploy, err := h.k8s.applyDeployment(ctx, dep, ds, exists)
 	if err != nil {
 		return "", fmt.Errorf("applying deployment: %w", err)
 	}
@@ -67,7 +71,7 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeploy
 	if svcExists && !metav1.IsControlledBy(svc, dep) {
 		return "", ErrServiceConflict
 	}
-	if err := h.k8s.applyService(ctx, dep); err != nil {
+	if err := h.k8s.applyService(ctx, dep, svcExists); err != nil {
 		return "", fmt.Errorf("applying service: %w", err)
 	}
 

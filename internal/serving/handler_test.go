@@ -406,3 +406,64 @@ func TestReconcileErrors(t *testing.T) {
 		}
 	})
 }
+
+// A foreign same-named Deployment created between the guard's cached not-found read
+// and the apply must fail the apply instead of being silently force-adopted: the
+// guard's verdict controls ForceOwnership, and the not-found branch applies unforced,
+// so the raced-in object's field ownership rejects the operator's assertions
+// (ADR-0011).
+func TestReconcileRacedForeignDeploymentNotAdopted(t *testing.T) {
+	ctx := context.Background()
+	dep, ds := newDeployment(), newBuiltDataset()
+
+	// The first Deployment read reports not-found — the stale cached view — while
+	// the tracker actually holds a foreign same-named object; later reads pass
+	// through so the test can inspect the outcome.
+	stale := true
+	staleGet := interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+			obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.Deployment); ok && stale {
+				stale = false
+				return apierrors.NewNotFound(appsv1.Resource("deployments"), key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(dep, ds).
+		WithInterceptorFuncs(staleGet).Build()
+
+	intruderLabels := map[string]string{"app": "intruder"}
+	foreign := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: GetServingName(dep), Namespace: dep.Namespace},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: intruderLabels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: intruderLabels},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{
+					{Name: "intruder", Image: "intruder:latest"},
+				}},
+			},
+		},
+	}
+	if err := c.Create(ctx, foreign, client.FieldOwner("intruder")); err != nil {
+		t.Fatalf("seeding foreign deployment: %v", err)
+	}
+
+	h := New(c)
+	if _, err := h.Reconcile(ctx, dep, ds); err == nil {
+		t.Fatal("reconcile must fail when a foreign object raced in; unforced apply should conflict, not adopt")
+	}
+
+	got := &appsv1.Deployment{}
+	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
+	if err := c.Get(ctx, key, got); err != nil {
+		t.Fatalf("reading raced object: %v", err)
+	}
+	if metav1.IsControlledBy(got, dep) {
+		t.Error("foreign deployment was adopted by the OSRMDeployment despite the race")
+	}
+	if got.Spec.Template.Spec.Containers[0].Image != "intruder:latest" {
+		t.Errorf("foreign deployment was mutated: image = %q", got.Spec.Template.Spec.Containers[0].Image)
+	}
+}

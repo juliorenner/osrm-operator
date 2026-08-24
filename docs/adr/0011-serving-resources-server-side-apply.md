@@ -47,15 +47,21 @@ boundary ADR-0008 reserved, it does not supersede it.
 - **One frozen field manager: `osrm-operator-serving`.** All serving writes use this manager. The string is
   **frozen API**: renaming it recreates the split-ownership bug, with the old manager's fields stranded on
   live objects.
-- **`client.ForceOwnership` on every apply**, per the upstream guidance for controllers — the operator is
-  the authority on the fields it asserts and must not wedge on conflicts.
+- **`client.ForceOwnership` only over verified-owned objects.** When the pre-apply guard confirmed the
+  object is controlled by this `OSRMDeployment`, the apply forces ownership per the upstream guidance for
+  controllers — the operator is the authority on the fields it asserts and must not wedge on conflicts
+  (forced takeover is also what converges fields stranded under another manager, e.g. a legacy create path
+  or a `kubectl` edit). When the guard saw no object, the apply runs *without* force: it still creates the
+  object when absent, but a foreign same-named object created between the cached read and the apply fails
+  with an apply conflict instead of being silently adopted.
 - **Payloads are client-go apply configurations** (`k8s.io/client-go/applyconfigurations/...`). Every field
   is optional by construction, so a field that is not explicitly asserted *cannot* appear in the payload.
   This is chosen over the typed-struct → unstructured → `RemoveNestedField` approach, whose manual
   stripping was an open-ended invariant every future change had to remember.
 - **The ownership guard stays.** "Apply-only" means apply-only *writes*: each reconcile still `Get`s the
   object first and verifies `metav1.IsControlledBy` before applying, so a foreign same-named object yields
-  a terminal conflict error — never a silent forced adoption.
+  a terminal conflict error — never a silent forced adoption. The guard reads the controller's cache, so
+  the not-found branch's unforced apply is what closes the remaining stale-read race window.
 
 ## Consequences
 

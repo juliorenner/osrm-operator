@@ -49,17 +49,33 @@ func (k *k8sHandler) getDeployment(ctx context.Context, key client.ObjectKey) (*
 // plain Update re-sent the whole spec, differed from the defaulted stored object
 // every time, bumped the generation on each reconcile, and re-triggered the Owns
 // watch in a hot loop.)
+//
+// force conveys the caller's ownership verdict: true only when the pre-apply guard
+// verified an object this OSRMDeployment controls (reclaim drifted or legacy-manager
+// fields), false when the guard saw no object — so a foreign object created between
+// the cached read and the apply surfaces as an apply conflict instead of being
+// silently adopted (ADR-0011).
 func (k *k8sHandler) applyDeployment(ctx context.Context,
-	dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset) (*appsv1.Deployment, error) {
+	dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset, force bool) (*appsv1.Deployment, error) {
 	desired := BuildServingDeployment(dep, ds)
-	if err := k.client.Apply(ctx, desired,
-		client.FieldOwner(fieldManager), client.ForceOwnership); err != nil {
+	if err := k.client.Apply(ctx, desired, applyOpts(force)...); err != nil {
 		return nil, err
 	}
 	// Apply decodes the API server's response — including status and the current
 	// generation — back into the passed object, so the caller derives phase from
 	// the server's view without a second read.
 	return fromApply[appsv1.Deployment](desired)
+}
+
+// applyOpts builds the server-side-apply options for the operator's field manager,
+// adding ForceOwnership only when the caller verified ownership of an existing
+// object first.
+func applyOpts(force bool) []client.ApplyOption {
+	opts := []client.ApplyOption{client.FieldOwner(fieldManager)}
+	if force {
+		opts = append(opts, client.ForceOwnership)
+	}
+	return opts
 }
 
 // fromApply converts an apply configuration to its typed counterpart at a single
@@ -93,10 +109,10 @@ func (k *k8sHandler) getService(ctx context.Context, key client.ObjectKey) (*cor
 
 // applyService reconciles the serving Service toward the desired spec via server-side
 // apply under the operator's field manager, creating it if absent — drift on the
-// fields the operator asserts is corrected on every reconcile (ADR-0011).
-func (k *k8sHandler) applyService(ctx context.Context, dep *v1alpha1.OSRMDeployment) error {
-	return k.client.Apply(ctx, BuildServingService(dep),
-		client.FieldOwner(fieldManager), client.ForceOwnership)
+// fields the operator asserts is corrected on every reconcile (ADR-0011). force has
+// the same ownership-verdict semantics as applyDeployment.
+func (k *k8sHandler) applyService(ctx context.Context, dep *v1alpha1.OSRMDeployment, force bool) error {
+	return k.client.Apply(ctx, BuildServingService(dep), applyOpts(force)...)
 }
 
 // BuildServingDeployment constructs the apply configuration for the OSRMDeployment's
