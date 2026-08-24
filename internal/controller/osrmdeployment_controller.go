@@ -76,14 +76,14 @@ const (
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments,verbs=get;list;watch
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments/status,verbs=get;update;patch
 // osrmdeployments/finalizers (update) is required even though we run no finalizer logic:
-// SetControllerReference stamps children with blockOwnerDeletion=true, and the
+// children are stamped with an owner reference carrying blockOwnerDeletion=true, and the
 // OwnerReferencesPermissionEnforcement admission plugin rejects creating such children unless
 // the controller can update the owner's finalizers subresource. See ADR-0006.
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments/finalizers,verbs=update
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/status,verbs=get
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch

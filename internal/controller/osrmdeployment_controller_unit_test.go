@@ -106,7 +106,7 @@ func newDeployReconciler(c client.Client, s *runtime.Scheme, rec events.EventRec
 		Scheme:         s,
 		StorageHandler: storage.New(c, s),
 		DatasetHandler: dataset.New(c, s),
-		ServingHandler: serving.New(c, s),
+		ServingHandler: serving.New(c),
 		Recorder:       rec,
 	}
 }
