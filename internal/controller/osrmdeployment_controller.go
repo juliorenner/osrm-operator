@@ -93,6 +93,10 @@ const (
 	EventServiceConflict           OSRMDeploymentEvent = "ServiceConflict"
 	EventStorageClassNotFound      OSRMDeploymentEvent = "StorageClassNotFound"
 	EventStorageClassMisconfigured OSRMDeploymentEvent = "StorageClassMisconfigured"
+
+	// EventDatasetDeleteFailed reports a failed garbage-collection delete of a
+	// superseded dataset; the reconcile backs off with an error and retries.
+	EventDatasetDeleteFailed OSRMDeploymentEvent = "DatasetDeleteFailed"
 )
 
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments,verbs=get;list;watch
@@ -102,7 +106,11 @@ const (
 // OwnerReferencesPermissionEnforcement admission plugin rejects creating such children unless
 // the controller can update the owner's finalizers subresource. See ADR-0006.
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments/finalizers,verbs=update
-// +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets,verbs=get;list;watch;create
+// osrmdatasets delete: garbage collection removes owned datasets outside the
+// served/target keep-set once the serving rollout is observed complete; each delete
+// cascades the dataset's compile Job and VolumeSnapshot via owner references
+// (ADR-0009). The controller deletes no other kind. See ADR-0006.
+// +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/status,verbs=get
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;patch
@@ -163,10 +171,15 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
+	// The previously recorded target must be captured before updateSwapState rewrites
+	// it below: a rollout toward it may still be in flight, so garbage collection has
+	// to retain it even when the spec already names a newer target.
+	priorTargetDataset := dep.Status.TargetDataset
+
 	if served == nil {
-		return r.reconcileInitialDeploy(ctx, dep, target, blocker)
+		return r.reconcileInitialDeploy(ctx, dep, target, blocker, priorTargetDataset)
 	}
-	return r.reconcileWhileServing(ctx, dep, served, target, blocker)
+	return r.reconcileWhileServing(ctx, dep, served, target, blocker, priorTargetDataset)
 }
 
 // resolveServedDataset resolves the OSRMDataset the deployment currently serves, or
@@ -370,16 +383,18 @@ func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *targetBlocker {
 // applied once the target dataset is built.
 func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment, target *osrmv1alpha1.OSRMDataset,
-	blocker *targetBlocker) (ctrl.Result, error) {
+	blocker *targetBlocker, priorTargetDataset string) (ctrl.Result, error) {
 	if blocker != nil {
 		r.updateSwapState(dep, blocker)
 		r.setReady(dep, metav1.ConditionFalse, blocker.readyReason, blocker.message)
 		r.emitBlockerEvent(dep, blocker)
-		return blockerResult(blocker), nil
+		return r.finishWithDatasetGC(ctx, dep, nil, priorTargetDataset, blockerResult(blocker))
 	}
 
 	deploy, err := r.ServingHandler.Reconcile(ctx, dep, target)
 	if err != nil {
+		// Serving-side conflicts skip garbage collection: ownership of the serving
+		// resources — and of the pods they protect — is unclear, so delete nothing.
 		return r.failServingConflict(dep, err)
 	}
 	if !serving.RolloutComplete(deploy) {
@@ -387,14 +402,14 @@ func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 		r.setReady(dep, metav1.ConditionFalse, DeployReasonDeploying,
 			"Waiting for the serving Deployment to become available")
 		// No requeue: the Owns(Deployment) watch wakes us on rollout progress.
-		return ctrl.Result{}, nil
+		return r.finishWithDatasetGC(ctx, dep, deploy, priorTargetDataset, ctrl.Result{})
 	}
 
 	r.recordServed(dep, target)
 	r.updateSwapState(dep, nil)
 	r.setReady(dep, metav1.ConditionTrue, DeployReasonReady,
 		fmt.Sprintf("Serving dataset %q", target.Name))
-	return ctrl.Result{}, nil
+	return r.finishWithDatasetGC(ctx, dep, deploy, priorTargetDataset, ctrl.Result{})
 }
 
 // reconcileWhileServing handles the something-is-served mode: the serving apply
@@ -403,7 +418,7 @@ func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 // land on DatasetUpToDate.
 func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.OSRMDataset,
-	blocker *targetBlocker) (ctrl.Result, error) {
+	blocker *targetBlocker, priorTargetDataset string) (ctrl.Result, error) {
 	applyDataset := served
 	if blocker == nil {
 		// The target is built: repoint the pod template, starting the rollout. The
@@ -413,6 +428,8 @@ func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
 
 	deploy, err := r.ServingHandler.Reconcile(ctx, dep, applyDataset)
 	if err != nil {
+		// Serving-side conflicts skip garbage collection: ownership of the serving
+		// resources — and of the pods they protect — is unclear, so delete nothing.
 		return r.failServingConflict(dep, err)
 	}
 	if serving.RolloutComplete(deploy) {
@@ -422,11 +439,13 @@ func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
 	r.updateSwapState(dep, blocker)
 	r.setReadyFromServing(dep, deploy, served)
 	r.emitBlockerEvent(dep, blocker)
+	// No requeue when nothing blocks: the Owns watches wake us on dataset and
+	// rollout progress.
+	result := ctrl.Result{}
 	if blocker != nil {
-		return blockerResult(blocker), nil
+		result = blockerResult(blocker)
 	}
-	// No requeue: the Owns watches wake us on dataset and rollout progress.
-	return ctrl.Result{}, nil
+	return r.finishWithDatasetGC(ctx, dep, deploy, priorTargetDataset, result)
 }
 
 // setReadyFromServing derives mid-life Ready from the serving Deployment's own
@@ -528,6 +547,156 @@ func blockerResult(blocker *targetBlocker) ctrl.Result {
 		return ctrl.Result{RequeueAfter: terminalRequeueAfter}
 	}
 	return ctrl.Result{}
+}
+
+// finishWithDatasetGC ends a serving pass: it garbage-collects superseded owned
+// datasets and folds GC's retry interval into the pass result. Every branch of both
+// serving modes ends here except serving-side conflicts, which skip GC entirely.
+// servingDeploy is the apply response when the serving step ran this pass, nil on
+// blocked passes. A GC failure backs off with an error without touching Ready — the
+// pass's conditions are already set and the deferred status patch still persists them.
+func (r *OSRMDeploymentReconciler) finishWithDatasetGC(ctx context.Context,
+	dep *osrmv1alpha1.OSRMDeployment, servingDeploy *appsv1.Deployment,
+	priorTargetDataset string, result ctrl.Result) (ctrl.Result, error) {
+	gcResult, err := r.collectDatasetGarbage(ctx, dep, servingDeploy, priorTargetDataset)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return earlierRequeue(result, gcResult), nil
+}
+
+// earlierRequeue merges two pass results into whichever re-checks sooner: a pending
+// GC retry must not be postponed behind a longer blocker poll, and vice versa.
+func earlierRequeue(a, b ctrl.Result) ctrl.Result {
+	switch {
+	case a.RequeueAfter == 0:
+		return b
+	case b.RequeueAfter == 0 || a.RequeueAfter < b.RequeueAfter:
+		return a
+	}
+	return b
+}
+
+// collectDatasetGarbage deletes every owned dataset outside the keep-set — at most
+// the served and target generations (plus the transient rollout inputs, see
+// datasetGCKeepSet) survive; superseded and abandoned mid-build datasets are removed,
+// cascading their compile Job and VolumeSnapshot through owner references (ADR-0009).
+// Deletion is gated on the serving rollout being observed complete on a fresh
+// uncached read (datasetGCReleased); while the gate is closed the orphans are
+// retained and re-checked after gcRequeueAfter. The keep-set inputs may be stale —
+// staleness only ever enlarges the set — but the release gate never trusts the
+// informer cache.
+func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
+	dep *osrmv1alpha1.OSRMDeployment, servingDeploy *appsv1.Deployment,
+	priorTargetDataset string) (ctrl.Result, error) {
+	owned, err := r.DatasetHandler.ListOwned(ctx, dep)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing owned datasets for garbage collection: %w", err)
+	}
+	templateSnapshot, err := r.servingTemplateSnapshot(ctx, dep, servingDeploy)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	orphans := datasetGCOrphans(owned, datasetGCKeepSet(dep, owned, templateSnapshot, priorTargetDataset))
+	if len(orphans) == 0 {
+		return ctrl.Result{}, nil
+	}
+
+	released, err := r.datasetGCReleased(ctx, dep)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !released {
+		return ctrl.Result{RequeueAfter: gcRequeueAfter}, nil
+	}
+
+	logger := logf.FromContext(ctx)
+	for i := range orphans {
+		if err := r.DatasetHandler.Delete(ctx, dep, &orphans[i]); err != nil {
+			wrapped := fmt.Errorf("garbage-collecting dataset %q: %w", orphans[i].Name, err)
+			r.triggerWarningEvent(dep, EventDatasetDeleteFailed, wrapped.Error())
+			return ctrl.Result{}, wrapped
+		}
+		logger.Info("Deleted superseded OSRMDataset", "dataset", orphans[i].Name)
+	}
+	return ctrl.Result{}, nil
+}
+
+// datasetGCKeepSet names the owned datasets a pass must retain: the computed target,
+// the recorded served dataset, the dataset whose snapshot the serving pod template
+// currently references (pods mid-rollout may still be restoring from it), and the
+// previous pass's recorded target — captured before this pass rewrote it, covering
+// the window where a rollout toward it is still in flight while the spec already
+// names a newer target. Members that no longer exist are harmless: retention never
+// requires the object.
+func datasetGCKeepSet(dep *osrmv1alpha1.OSRMDeployment, owned []osrmv1alpha1.OSRMDataset,
+	templateSnapshot, priorTargetDataset string) map[string]struct{} {
+	keep := make(map[string]struct{}, 4)
+	insert := func(name string) {
+		if name != "" {
+			keep[name] = struct{}{}
+		}
+	}
+	insert(dataset.GetTargetDatasetName(dep))
+	insert(dep.Status.ServedDataset)
+	insert(priorTargetDataset)
+	if ds := ownedDatasetForSnapshot(owned, templateSnapshot); ds != nil {
+		insert(ds.Name)
+	}
+	return keep
+}
+
+// datasetGCOrphans returns the owned datasets outside the keep-set — the deletion
+// candidates.
+func datasetGCOrphans(owned []osrmv1alpha1.OSRMDataset,
+	keep map[string]struct{}) []osrmv1alpha1.OSRMDataset {
+	var orphans []osrmv1alpha1.OSRMDataset
+	for _, ds := range owned {
+		if _, kept := keep[ds.Name]; !kept {
+			orphans = append(orphans, ds)
+		}
+	}
+	return orphans
+}
+
+// servingTemplateSnapshot returns the VolumeSnapshot name the serving Deployment's
+// pod template restores from — read off the apply response when the serving step ran
+// this pass, off a cached read otherwise (a blocked pass applies nothing). Empty when
+// the Deployment or its snapshot reference is absent, which is fine for the keep-set:
+// an absent input only leaves more datasets protected by the other members.
+func (r *OSRMDeploymentReconciler) servingTemplateSnapshot(ctx context.Context,
+	dep *osrmv1alpha1.OSRMDeployment, servingDeploy *appsv1.Deployment) (string, error) {
+	if servingDeploy == nil {
+		var err error
+		servingDeploy, _, err = r.ServingHandler.GetServingDeployment(ctx, dep)
+		if err != nil {
+			return "", fmt.Errorf("reading serving Deployment for the GC keep-set: %w", err)
+		}
+	}
+	if servingDeploy == nil {
+		return "", nil
+	}
+	name, _ := serving.ServedSnapshotName(servingDeploy)
+	return name, nil
+}
+
+// datasetGCReleased is the deletion release gate: a fresh uncached read of the
+// serving Deployment shows a complete rollout — Replicas == UpdatedReplicas ==
+// desired implies every old ReplicaSet is drained, and with revisionHistoryLimit 0 a
+// retained zero-replica ReplicaSet cannot mint pods against an old snapshot. An
+// uncached NotFound also releases: no Deployment, no pods to protect. The informer
+// cache never decides here — a stale cached Deployment can report a previous rollout
+// complete while the cluster is mid-swap.
+func (r *OSRMDeploymentReconciler) datasetGCReleased(ctx context.Context,
+	dep *osrmv1alpha1.OSRMDeployment) (bool, error) {
+	deploy, found, err := r.ServingHandler.GetServingDeploymentUncached(ctx, dep)
+	if err != nil {
+		return false, fmt.Errorf("reading serving Deployment for the GC release gate: %w", err)
+	}
+	if !found {
+		return true, nil
+	}
+	return serving.RolloutComplete(deploy), nil
 }
 
 // failTerminal records a terminal-until-corrected failure: Ready=False with the named

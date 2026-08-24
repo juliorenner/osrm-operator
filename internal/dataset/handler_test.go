@@ -160,6 +160,90 @@ func TestReconcileSwallowsAlreadyExistsRace(t *testing.T) {
 	}
 }
 
+func TestDeleteRemovesOwnedDataset(t *testing.T) {
+	ctx := context.Background()
+	dep := newDeployment()
+	ds, err := BuildTargetDataset(dep, GetTargetDatasetName(dep), buildScheme(t))
+	if err != nil {
+		t.Fatalf("BuildTargetDataset: %v", err)
+	}
+	h := setup(t, dep, ds)
+
+	if err := h.Delete(ctx, dep, ds); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	live := &osrmv1alpha1.OSRMDataset{}
+	key := client.ObjectKey{Name: ds.Name, Namespace: ds.Namespace}
+	if err := h.k8s.client.Get(ctx, key, live); !apierrors.IsNotFound(err) {
+		t.Errorf("dataset should be deleted, get err = %v", err)
+	}
+}
+
+func TestDeleteToleratesAlreadyDeletedDataset(t *testing.T) {
+	ctx := context.Background()
+	dep := newDeployment()
+	// Owned but never seeded: the delete hits NotFound, which must collapse into
+	// success so reconcile retries stay idempotent.
+	ds, err := BuildTargetDataset(dep, GetTargetDatasetName(dep), buildScheme(t))
+	if err != nil {
+		t.Fatalf("BuildTargetDataset: %v", err)
+	}
+	h := setup(t, dep)
+
+	if err := h.Delete(ctx, dep, ds); err != nil {
+		t.Errorf("an already-deleted dataset must be success, got: %v", err)
+	}
+}
+
+func TestDeleteRefusesUncontrolledDataset(t *testing.T) {
+	ctx := context.Background()
+	dep := newDeployment()
+	// Labeled for the deployment but with no controller reference: a label alone
+	// must never make a dataset deletable.
+	foreign := &osrmv1alpha1.OSRMDataset{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "foreign-dataset",
+			Namespace: dep.Namespace,
+			Labels:    osrmv1alpha1.DeploymentLabels(dep.Name),
+		},
+	}
+	h := setup(t, dep, foreign)
+
+	if err := h.Delete(ctx, dep, foreign); err == nil {
+		t.Fatal("expected an error refusing to delete an uncontrolled dataset")
+	}
+
+	live := &osrmv1alpha1.OSRMDataset{}
+	key := client.ObjectKey{Name: foreign.Name, Namespace: foreign.Namespace}
+	if err := h.k8s.client.Get(ctx, key, live); err != nil {
+		t.Errorf("uncontrolled dataset must survive, get err = %v", err)
+	}
+}
+
+func TestDeleteWrapsDeleteFailure(t *testing.T) {
+	ctx := context.Background()
+	dep := newDeployment()
+	s := buildScheme(t)
+	ds, err := BuildTargetDataset(dep, GetTargetDatasetName(dep), s)
+	if err != nil {
+		t.Fatalf("BuildTargetDataset: %v", err)
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(dep, ds).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+				opts ...client.DeleteOption) error {
+				return apierrors.NewInternalError(errors.New("boom"))
+			},
+		}).Build()
+	h := New(c, s)
+
+	err = h.Delete(ctx, dep, ds)
+	if err == nil || !apierrors.IsInternalError(err) {
+		t.Errorf("expected a wrapped InternalError, got %T: %v", err, err)
+	}
+}
+
 func TestReconcileWrapsCreateFailure(t *testing.T) {
 	ctx := context.Background()
 	dep := newDeployment()

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -40,6 +41,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -102,13 +104,20 @@ func defaultSnapshotClass() *snapshotv1.VolumeSnapshotClass {
 }
 
 func newDeployReconciler(c client.Client, s *runtime.Scheme, rec events.EventRecorder) *OSRMDeploymentReconciler {
+	// The fake client serves as both the cached client and the uncached reader.
+	return newDeployReconcilerWithUncached(c, c, s, rec)
+}
+
+// newDeployReconcilerWithUncached wires a distinct uncached reader, letting tests
+// diverge the GC release gate's view of the serving Deployment from the cache's.
+func newDeployReconcilerWithUncached(c client.Client, uncached client.Reader,
+	s *runtime.Scheme, rec events.EventRecorder) *OSRMDeploymentReconciler {
 	return &OSRMDeploymentReconciler{
 		Client:         c,
 		Scheme:         s,
 		StorageHandler: storage.New(c, s),
 		DatasetHandler: dataset.New(c, s),
-		// The fake client serves as both the cached client and the uncached reader.
-		ServingHandler: serving.New(c, c),
+		ServingHandler: serving.New(c, uncached),
 		Recorder:       rec,
 	}
 }
@@ -648,15 +657,15 @@ func liveServingDeployment(dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OS
 	}
 }
 
-// rolledOutStatus is the status of a Deployment whose rollout fully converged at n
-// replicas. The high observedGeneration keeps RolloutComplete true across the fake
+// rolledOutStatus is the status of a Deployment whose rollout fully converged at one
+// replica. The high observedGeneration keeps RolloutComplete true across the fake
 // client's generation bumps.
-func rolledOutStatus(n int32) appsv1.DeploymentStatus {
+func rolledOutStatus() appsv1.DeploymentStatus {
 	return appsv1.DeploymentStatus{
 		ObservedGeneration: 999,
-		Replicas:           n,
-		UpdatedReplicas:    n,
-		AvailableReplicas:  n,
+		Replicas:           1,
+		UpdatedReplicas:    1,
+		AvailableReplicas:  1,
 	}
 }
 
@@ -667,7 +676,7 @@ func swapFixture() (dep *osrmv1alpha1.OSRMDeployment, servedDS *osrmv1alpha1.OSR
 	live *appsv1.Deployment) {
 	dep = unitOSRMDeployment()
 	servedDS = builtDataset(dep)
-	live = liveServingDeployment(dep, servedDS, 1, rolledOutStatus(1))
+	live = liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
 	markServed(dep, servedDS)
 	retargetDatasetSpec(dep)
 	return dep, servedDS, live
@@ -815,7 +824,7 @@ func TestDeploySwapRepointsToBuiltTarget(t *testing.T) {
 func TestDeploySwapCompletionFlipsServed(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
 	targetDS := builtDataset(dep)
-	live := liveServingDeployment(dep, targetDS, 1, rolledOutStatus(1))
+	live := liveServingDeployment(dep, targetDS, 1, rolledOutStatus())
 	dep.Status.TargetDataset = targetDS.Name // as the previous pass recorded
 
 	s := deployUnitScheme(t)
@@ -1082,6 +1091,409 @@ func TestDeployMidLifeStorageClassGoneBlocksSwapOnly(t *testing.T) {
 	if !apierrors.IsNotFound(err) {
 		t.Errorf("target dataset must not be created while the storage prereq fails, get err = %v", err)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Dataset garbage collection: owned datasets outside the {served, target}
+// keep-set are deleted once the serving rollout is observed complete on a
+// fresh uncached read (AE2/AE4; ADR-0009 cascades their build artifacts).
+// ---------------------------------------------------------------------------
+
+// postSwapFixture is the completed-swap seed: dataset A (built under the original
+// spec) was superseded — the spec was retargeted, dataset B built, the rollout onto B
+// completed, and served* records B — while A is still owned and labeled.
+func postSwapFixture() (dep *osrmv1alpha1.OSRMDeployment, oldDS, targetDS *osrmv1alpha1.OSRMDataset,
+	live *appsv1.Deployment) {
+	dep = unitOSRMDeployment()
+	oldDS = builtDataset(dep)
+	retargetDatasetSpec(dep)
+	targetDS = builtDataset(dep)
+	live = liveServingDeployment(dep, targetDS, 1, rolledOutStatus())
+	markServed(dep, targetDS)
+	return dep, oldDS, targetDS, live
+}
+
+// assertDatasetExists asserts the named OSRMDataset still exists.
+func assertDatasetExists(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset) {
+	t.Helper()
+	got := &osrmv1alpha1.OSRMDataset{}
+	if err := c.Get(context.Background(),
+		types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
+		t.Errorf("dataset %q should still exist: %v", ds.Name, err)
+	}
+}
+
+// assertDatasetGone asserts the named OSRMDataset was deleted.
+func assertDatasetGone(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset) {
+	t.Helper()
+	got := &osrmv1alpha1.OSRMDataset{}
+	err := c.Get(context.Background(),
+		types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got)
+	if !apierrors.IsNotFound(err) {
+		t.Errorf("dataset %q should have been deleted, get err = %v", ds.Name, err)
+	}
+}
+
+// AE2 post-swap: the previously served dataset A is outside the keep-set and the
+// rollout onto B is observed complete — A is deleted; the pass after A is already
+// gone is a no-op (idempotent).
+func TestDeployGCDeletesPreviousDatasetAfterSwap(t *testing.T) {
+	dep, oldDS, targetDS, live := postSwapFixture()
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), oldDS, targetDS, live).
+		Build()
+	r := newDeployReconciler(c, s, rec)
+
+	result, err := reconcileDeploy(t, r, dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue once the orphan is collected", result)
+	}
+	assertDatasetGone(t, c, oldDS)
+	assertDatasetExists(t, c, targetDS)
+	assertDeployReadyTrue(t, c, dep)
+
+	// Second pass with A already gone: still green, nothing else deleted.
+	if _, err := reconcileDeploy(t, r, dep); err != nil {
+		t.Fatalf("re-reconcile after collection must be a no-op, got: %v", err)
+	}
+	assertDatasetExists(t, c, targetDS)
+}
+
+// A third dataset identity for double-edit fixtures (the second spec edit while a
+// swap is already pending).
+const secondEditSourceDate = "260901"
+
+// ownedDatasetWithSourceDate mints an owned, still-building dataset under the
+// deterministic name a different sourceDate produces — a superseded or abandoned
+// generation fixture.
+func ownedDatasetWithSourceDate(dep *osrmv1alpha1.OSRMDeployment,
+	sourceDate string) *osrmv1alpha1.OSRMDataset {
+	edited := dep.DeepCopy()
+	edited.Spec.Dataset.SourceDate = sourceDate
+	return ownedDataset(edited)
+}
+
+// Gate closed: the uncached Deployment is mid-rollout (a surge pod still draining:
+// Replicas > desired), so the orphan is retained and the pass polls with
+// gcRequeueAfter; once the rollout converges the next pass deletes it.
+func TestDeployGCWaitsForRolloutBeforeDeleting(t *testing.T) {
+	ctx := context.Background()
+	dep, oldDS, targetDS, live := postSwapFixture()
+	live.Status = appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           2,
+		UpdatedReplicas:    1,
+		AvailableReplicas:  1,
+	}
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), oldDS, targetDS, live).
+		Build()
+	r := newDeployReconciler(c, s, rec)
+
+	result, err := reconcileDeploy(t, r, dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != gcRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v while orphans wait on the rollout",
+			result.RequeueAfter, gcRequeueAfter)
+	}
+	assertDatasetExists(t, c, oldDS)
+
+	// The rollout converges: the retry pass releases the orphan.
+	deploy := &appsv1.Deployment{}
+	if err := c.Get(ctx, types.NamespacedName{Name: serving.GetServingName(dep), Namespace: dep.Namespace},
+		deploy); err != nil {
+		t.Fatalf("get serving Deployment: %v", err)
+	}
+	deploy.Status = rolledOutStatus()
+	if err := c.Status().Update(ctx, deploy); err != nil {
+		t.Fatalf("update serving Deployment status: %v", err)
+	}
+
+	result, err = reconcileDeploy(t, r, dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue once the orphan is collected", result)
+	}
+	assertDatasetGone(t, c, oldDS)
+	assertDatasetExists(t, c, targetDS)
+}
+
+// AE4 abandoned target: serving A stable and complete, the current target C is
+// building, and a mid-build B from an intermediate edit sits outside the keep-set —
+// B is deleted (its compile Job and VolumeSnapshot cascade), A and C are kept.
+func TestDeployGCDeletesAbandonedMidBuildTarget(t *testing.T) {
+	dep := unitOSRMDeployment()
+	servedDS := builtDataset(dep)
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+	markServed(dep, servedDS)
+	abandoned := ownedDatasetWithSourceDate(dep, "260720")
+	retargetDatasetSpec(dep)
+	target := ownedDataset(dep) // still building
+	dep.Status.TargetDataset = target.Name
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, abandoned, target, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetGone(t, c, abandoned)
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, target)
+	assertDeployReadyTrue(t, c, dep)
+}
+
+// Double-edit: the rollout toward B is still in flight when the spec moves on to C —
+// B stays in the keep-set (template + prior-target inputs) and the closed gate
+// deletes nothing.
+func TestDeployGCDoubleEditRetainsInFlightTarget(t *testing.T) {
+	ctx := context.Background()
+	dep := unitOSRMDeployment()
+	servedDS := builtDataset(dep)
+	markServed(dep, servedDS)
+	retargetDatasetSpec(dep)
+	inFlight := builtDataset(dep)
+	// Template already repointed to the in-flight dataset, no replica updated yet.
+	live := liveServingDeployment(dep, inFlight, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           1,
+		UpdatedReplicas:    0,
+		AvailableReplicas:  1,
+	})
+	dep.Status.TargetDataset = inFlight.Name
+	dep.Spec.Dataset.SourceDate = secondEditSourceDate // the second edit → a third identity
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, inFlight, live).
+		Build()
+
+	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue (no orphans; watches drive progress)", result)
+	}
+
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, inFlight)
+	target := &osrmv1alpha1.OSRMDataset{}
+	if err := c.Get(ctx, types.NamespacedName{
+		Name: dataset.GetTargetDatasetName(dep), Namespace: dep.Namespace}, target); err != nil {
+		t.Errorf("the new target dataset should have been created: %v", err)
+	}
+}
+
+// Template window: the pod template was just repointed to the built target
+// (UpdatedReplicas=0) — the gate is closed and both generations survive the pass.
+func TestDeployGCTemplateWindowRetainsBothGenerations(t *testing.T) {
+	dep := unitOSRMDeployment()
+	servedDS := builtDataset(dep)
+	markServed(dep, servedDS)
+	retargetDatasetSpec(dep)
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, targetDS, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           1,
+		UpdatedReplicas:    0,
+		AvailableReplicas:  1,
+	})
+	dep.Status.TargetDataset = targetDS.Name
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue (no orphans; the rollout watch wakes us)", result)
+	}
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, targetDS)
+}
+
+// Prior-target retention: the previous pass persisted status.targetDataset=B and the
+// spec now names C — B is still in this pass's keep-set (read before the status
+// rewrite), while a genuinely stray dataset is collected in the same pass.
+func TestDeployGCRetainsPriorTargetAcrossPass(t *testing.T) {
+	dep := unitOSRMDeployment()
+	servedDS := builtDataset(dep)
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+	markServed(dep, servedDS)
+	retargetDatasetSpec(dep)
+	priorTarget := ownedDataset(dep) // mid-build target of the first edit
+	dep.Status.TargetDataset = priorTarget.Name
+	stray := ownedDatasetWithSourceDate(dep, "250101")
+	dep.Spec.Dataset.SourceDate = secondEditSourceDate // the second edit → target C
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, priorTarget, stray, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetGone(t, c, stray)
+	assertDatasetExists(t, c, priorTarget)
+	assertDatasetExists(t, c, servedDS)
+}
+
+// Retention-biased fallback: the release gate's uncached read finds no serving
+// Deployment — NotFound releases (no pods to protect) — but keep-set members like
+// the recorded served dataset are still retained; only the stray is collected.
+func TestDeployGCUncachedNotFoundReleasesButKeepsSet(t *testing.T) {
+	dep := unitOSRMDeployment()
+	servedDS := builtDataset(dep)
+	markServed(dep, servedDS)
+	retargetDatasetSpec(dep)
+	target := ownedDataset(dep) // still building
+	stray := ownedDatasetWithSourceDate(dep, "250101")
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, target, stray).
+		Build()
+	// The uncached reader answers NotFound for Deployments even though the pass's
+	// apply recreates one through the cached client — the deleted-between-apply-and-
+	// gate window.
+	uncached := interceptor.NewClient(c, interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
+			obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.Deployment); ok {
+				return apierrors.NewNotFound(appsv1.Resource("deployments"), key.Name)
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	})
+
+	if _, err := reconcileDeploy(t, newDeployReconcilerWithUncached(c, uncached, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetGone(t, c, stray)
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, target)
+}
+
+// Ownership guard: a dataset carrying the deployment's labels but controlled by a
+// foreign owner is never collected, even when a genuine orphan is.
+func TestDeployGCNeverDeletesForeignLabeledDataset(t *testing.T) {
+	dep, oldDS, targetDS, live := postSwapFixture()
+	foreign := &osrmv1alpha1.OSRMDataset{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "foreign-labeled",
+			Namespace: dep.Namespace,
+			Labels:    osrmv1alpha1.DeploymentLabels(dep.Name),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: osrmv1alpha1.GroupVersion.String(),
+				Kind:       "OSRMDeployment",
+				Name:       "someone-else",
+				UID:        "someone-else-uid",
+				Controller: ptr.To(true),
+			}},
+		},
+	}
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), oldDS, targetDS, foreign, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetGone(t, c, oldDS)
+	assertDatasetExists(t, c, foreign)
+}
+
+// Delete failure: the failed delete surfaces as a warning event plus an error-return
+// backoff, and the Ready condition set earlier in the pass is left untouched.
+func TestDeployGCDeleteFailureEmitsWarningAndKeepsReady(t *testing.T) {
+	dep, oldDS, targetDS, live := postSwapFixture()
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), oldDS, targetDS, live).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+				opts ...client.DeleteOption) error {
+				if _, ok := obj.(*osrmv1alpha1.OSRMDataset); ok {
+					return apierrors.NewInternalError(errors.New("boom"))
+				}
+				return cl.Delete(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	_, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
+	if err == nil {
+		t.Fatal("expected the failed delete to surface as a reconcile error")
+	}
+	if e := drainEvent(rec); !strings.Contains(e, string(EventDatasetDeleteFailed)) {
+		t.Errorf("event %q should mention %q", e, EventDatasetDeleteFailed)
+	}
+	assertDeployReadyTrue(t, c, dep)
+	assertDatasetExists(t, c, oldDS)
+}
+
+// Serving-side conflict: ownership of the serving resources is unclear, so garbage
+// collection does not run — no dataset is deleted, however stray.
+func TestDeployGCSkippedOnServingConflict(t *testing.T) {
+	dep := unitOSRMDeployment()
+	servedDS := builtDataset(dep)
+	markServed(dep, servedDS)
+	stray := ownedDatasetWithSourceDate(dep, "250101")
+	foreign := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: serving.GetServingName(dep), Namespace: dep.Namespace},
+	}
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, stray, foreign).
+		Build()
+
+	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+	assertDeployReadyFalse(t, c, dep, DeployReasonDeploymentConflict)
+	assertDatasetExists(t, c, stray)
+	assertDatasetExists(t, c, servedDS)
 }
 
 // Mid-swap target-name conflict: a foreign same-named dataset blocks the swap but

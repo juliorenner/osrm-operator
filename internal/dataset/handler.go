@@ -65,6 +65,25 @@ func (h *Handler) ListOwned(ctx context.Context,
 	return owned, nil
 }
 
+// Delete removes an owned OSRMDataset — the garbage-collection primitive for
+// superseded dataset generations. Control is re-verified immediately before the
+// delete: a label alone is client-forgeable, and a dataset this OSRMDeployment does
+// not control must never be deleted no matter how it is labeled. Idempotent: an
+// already-deleted dataset is success, so reconcile retries are safe. The dataset's
+// compile Job and VolumeSnapshot cascade with it via owner references — no
+// finalizers (ADR-0009).
+func (h *Handler) Delete(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	ds *osrmv1alpha1.OSRMDataset) error {
+	if !metav1.IsControlledBy(ds, dep) {
+		return fmt.Errorf("refusing to delete dataset %q: not controlled by OSRMDeployment %q",
+			ds.Name, dep.Name)
+	}
+	if err := h.k8s.deleteDataset(ctx, ds); err != nil {
+		return fmt.Errorf("deleting dataset %q: %w", ds.Name, err)
+	}
+	return nil
+}
+
 // Reconcile gets or creates the OSRMDeployment's target OSRMDataset under its
 // deterministic name: get-or-create is idempotent by construction, and a same-named
 // dataset this deployment doesn't own is ErrDatasetConflict — never adoption.

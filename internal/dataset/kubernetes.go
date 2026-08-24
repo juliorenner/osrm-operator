@@ -51,6 +51,12 @@ func (k *k8sHandler) createDataset(ctx context.Context, ds *osrmv1alpha1.OSRMDat
 	return k.client.Create(ctx, ds)
 }
 
+// deleteDataset issues the delete, collapsing an already-gone dataset into success so
+// callers stay idempotent across retries (the build-PVC delete idiom).
+func (k *k8sHandler) deleteDataset(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
+	return client.IgnoreNotFound(k.client.Delete(ctx, ds))
+}
+
 func (k *k8sHandler) listDatasets(ctx context.Context, namespace string,
 	labels map[string]string) (*osrmv1alpha1.OSRMDatasetList, error) {
 	list := &osrmv1alpha1.OSRMDatasetList{}

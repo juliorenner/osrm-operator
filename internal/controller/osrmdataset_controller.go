@@ -106,6 +106,13 @@ const (
 // after this delay to recover once the operator's user fixes it, rather than backing off.
 const terminalRequeueAfter = 5 * time.Minute
 
+// gcRequeueAfter is the retry interval while dataset garbage collection holds orphans
+// pending a serving rollout still in flight. The GC release gate reads the API server
+// directly (never the informer cache), so a watch-triggered pass can observe the gate
+// still closed moments before the rollout converges; a short poll guarantees the
+// pending deletes run soon after it does.
+const gcRequeueAfter = 30 * time.Second
+
 // snapshotAPIMissingMsg is the condition message for a cluster without the
 // external-snapshotter CRDs.
 const snapshotAPIMissingMsg = "The snapshot.storage.k8s.io API is not installed; install the " +
