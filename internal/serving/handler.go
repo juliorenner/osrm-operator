@@ -59,22 +59,20 @@ func (h *ServingHandler) GetServingDeploymentUncached(ctx context.Context,
 // state derived from the OSRMDeployment and the dataset to serve, and returns the
 // applied Deployment — the server's merged view, carrying the live status counters —
 // so the controller derives rollout and availability state (RolloutComplete, available
-// replicas) without a second, possibly stale, read. Both resources are server-side
-// applied toward the built spec on every pass — the explicit serving carve-out from
-// ADR-0008's write-once rule (ADR-0011) — so drift on operator-asserted fields is
-// corrected. Same-named resources not owned by the OSRMDeployment are never adopted
-// (ErrDeploymentConflict / ErrServiceConflict).
+// replicas) without a second, possibly stale, read. currentDeploy/deployFound are the
+// caller's pre-fetched view of the serving Deployment (GetServingDeployment), so a
+// pass reads it once and the ownership guard judges the same object every other step
+// saw. Both resources are server-side applied toward the built spec on every pass —
+// the explicit serving carve-out from ADR-0008's write-once rule (ADR-0011) — so
+// drift on operator-asserted fields is corrected. Same-named resources not owned by
+// the OSRMDeployment are never adopted (ErrDeploymentConflict / ErrServiceConflict).
 func (h *ServingHandler) Reconcile(ctx context.Context, osrmDeployment *v1alpha1.OSRMDeployment,
-	ds *v1alpha1.OSRMDataset) (*appsv1.Deployment, error) {
+	ds *v1alpha1.OSRMDataset, currentDeploy *appsv1.Deployment,
+	deployFound bool) (*appsv1.Deployment, error) {
 	// Force ownership only over an object the guard verified as ours: on the
 	// not-found branch an unforced apply still creates the object, but a foreign
 	// same-named object raced in between the cached read and the apply fails with
 	// an apply conflict instead of being silently adopted (ADR-0011).
-	deployKey := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
-	currentDeploy, deployFound, err := h.k8s.getDeployment(ctx, deployKey)
-	if err != nil {
-		return nil, fmt.Errorf("retrieving deployment: %w", err)
-	}
 	if deployFound && !metav1.IsControlledBy(currentDeploy, osrmDeployment) {
 		return nil, ErrDeploymentConflict
 	}
@@ -110,9 +108,16 @@ func (h *ServingHandler) Reconcile(ctx context.Context, osrmDeployment *v1alpha1
 // the serving phase and the release decision that gates snapshot garbage collection —
 // one owner, so the two can never diverge on what "rolled out" means.
 func RolloutComplete(deploy *appsv1.Deployment) bool {
-	desired := ptr.Deref(deploy.Spec.Replicas, defaultReplicas)
+	desired := DesiredReplicas(deploy)
 	return deploy.Status.ObservedGeneration >= deploy.Generation &&
 		deploy.Status.UpdatedReplicas >= desired &&
 		deploy.Status.Replicas == desired &&
 		deploy.Status.AvailableReplicas >= desired
+}
+
+// DesiredReplicas returns the Deployment's desired replica count, defaulting a nil
+// spec.replicas exactly as the API server would. Single owner of that default so
+// rollout completion and availability messages can never disagree on "desired".
+func DesiredReplicas(deploy *appsv1.Deployment) int32 {
+	return ptr.Deref(deploy.Spec.Replicas, defaultReplicas)
 }

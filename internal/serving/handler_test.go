@@ -33,6 +33,18 @@ func setupWithInterceptor(t *testing.T, fns interceptor.Funcs, objs ...client.Ob
 	return New(c, c)
 }
 
+// reconcileServing mirrors the controller's calling convention: fetch the current
+// serving Deployment once, then hand it to Reconcile alongside the found flag.
+func reconcileServing(ctx context.Context, t *testing.T, h *ServingHandler,
+	dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset) (*appsv1.Deployment, error) {
+	t.Helper()
+	current, found, err := h.GetServingDeployment(ctx, dep)
+	if err != nil {
+		t.Fatalf("retrieving serving deployment: %v", err)
+	}
+	return h.Reconcile(ctx, dep, ds, current, found)
+}
+
 // ownedDeployment is a typed fixture for seeding the fake client: the desired
 // Deployment (as the builder renders it) with a caller-chosen status.
 func ownedDeployment(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
@@ -49,7 +61,7 @@ func TestReconcileCreatesDeploymentAndService(t *testing.T) {
 
 	h := setup(t, dep, ds)
 
-	applied, err := h.Reconcile(ctx, dep, ds)
+	applied, err := reconcileServing(ctx, t, h, dep, ds)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -99,7 +111,7 @@ func TestReconcileDeploymentConflict(t *testing.T) {
 
 	h := setup(t, dep, ds, foreign)
 
-	if _, err := h.Reconcile(ctx, dep, ds); !errors.Is(err, ErrDeploymentConflict) {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); !errors.Is(err, ErrDeploymentConflict) {
 		t.Fatalf("err = %v, want ErrDeploymentConflict", err)
 	}
 
@@ -124,7 +136,7 @@ func TestReconcileServiceConflict(t *testing.T) {
 
 	h := setup(t, dep, ds, foreign)
 
-	if _, err := h.Reconcile(ctx, dep, ds); !errors.Is(err, ErrServiceConflict) {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); !errors.Is(err, ErrServiceConflict) {
 		t.Fatalf("err = %v, want ErrServiceConflict", err)
 	}
 
@@ -150,7 +162,7 @@ func TestReconcileUpdatesOwnedDeploymentInPlace(t *testing.T) {
 
 	h := setup(t, dep, ds, existing)
 
-	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -175,7 +187,7 @@ func TestReconcileCorrectsServiceDrift(t *testing.T) {
 
 	h := setup(t, dep, ds, drifted)
 
-	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -223,7 +235,7 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 		return live
 	}
 
-	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	first := get()
@@ -241,12 +253,12 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 			first.Spec.ProgressDeadlineSeconds, servingProgressDeadlineSeconds)
 	}
 
-	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	second := get()
 
-	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	third := get()
@@ -360,7 +372,7 @@ func TestReconcileReportsRolloutCompletion(t *testing.T) {
 
 			// Reconcile once so the fake client assigns the post-apply generation,
 			// then stamp the status the Deployment controller would have written.
-			if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+			if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			live := &appsv1.Deployment{}
@@ -373,7 +385,7 @@ func TestReconcileReportsRolloutCompletion(t *testing.T) {
 				t.Fatalf("stamping status: %v", err)
 			}
 
-			applied, err := h.Reconcile(ctx, dep, ds)
+			applied, err := reconcileServing(ctx, t, h, dep, ds)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -476,14 +488,14 @@ func TestReconcileErrors(t *testing.T) {
 		h := setupWithInterceptor(t, interceptor.Funcs{
 			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
 				obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*appsv1.Deployment); ok {
+				if _, ok := obj.(*corev1.Service); ok {
 					return apierrors.NewInternalError(errors.New("boom"))
 				}
 				return cl.Get(ctx, key, obj, opts...)
 			},
 		}, dep, ds)
 
-		_, err := h.Reconcile(ctx, dep, ds)
+		_, err := reconcileServing(ctx, t, h, dep, ds)
 		if err == nil || !apierrors.IsInternalError(err) {
 			t.Errorf("expected a wrapped InternalError, got %T: %v", err, err)
 		}
@@ -498,7 +510,7 @@ func TestReconcileErrors(t *testing.T) {
 			},
 		}, dep, ds)
 
-		_, err := h.Reconcile(ctx, dep, ds)
+		_, err := reconcileServing(ctx, t, h, dep, ds)
 		if err == nil || !apierrors.IsInternalError(err) {
 			t.Errorf("expected a wrapped InternalError, got %T: %v", err, err)
 		}
@@ -549,7 +561,7 @@ func TestReconcileRacedForeignDeploymentNotAdopted(t *testing.T) {
 	}
 
 	h := New(c, c)
-	if _, err := h.Reconcile(ctx, dep, ds); err == nil {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err == nil {
 		t.Fatal("reconcile must fail when a foreign object raced in; unforced apply should conflict, not adopt")
 	}
 

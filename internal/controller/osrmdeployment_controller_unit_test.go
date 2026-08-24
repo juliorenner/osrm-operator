@@ -591,7 +591,7 @@ func assertNoServingDeployment(t *testing.T, c client.Client, dep *osrmv1alpha1.
 
 // ---------------------------------------------------------------------------
 // Swap-window fixtures and tests: the deployment already serves dataset A while
-// the spec targets a different dataset B (KD1/R24/R25).
+// the spec targets a different dataset B.
 // ---------------------------------------------------------------------------
 
 const (
@@ -698,7 +698,7 @@ func assertDatasetUpToDate(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRM
 	wantStatus metav1.ConditionStatus, wantReason OSRMDeploymentConditionReason) *metav1.Condition {
 	t.Helper()
 	got := getDeploy(t, c, dep)
-	cond := meta.FindStatusCondition(got.Status.Conditions, ConditionDatasetUpToDate)
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionDatasetUpToDate))
 	if cond == nil {
 		t.Fatal("expected a DatasetUpToDate condition")
 	}
@@ -727,9 +727,9 @@ func servingSnapshotRef(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDep
 	return name
 }
 
-// AE1 build window: serving A with the spec retargeted to B — the target is created
-// and builds while A keeps serving and Ready stays True (KD1/R24); swap state lands
-// on DatasetUpToDate and status.targetDataset (R25).
+// Build window: serving A with the spec retargeted to B — the target is created
+// and builds while A keeps serving and Ready stays True; swap state lands on
+// DatasetUpToDate and status.targetDataset.
 func TestDeploySwapBuildWindowKeepsServing(t *testing.T) {
 	ctx := context.Background()
 	dep, servedDS, live := swapFixture()
@@ -775,8 +775,8 @@ func TestDeploySwapBuildWindowKeepsServing(t *testing.T) {
 	}
 }
 
-// AE1 repoint: the target built — the apply payload flips to the target's snapshot
-// and image while the rollout runs; served* stays on A until completion (R25).
+// Repoint: the target built — the apply payload flips to the target's snapshot
+// and image while the rollout runs; served* stays on A until completion.
 func TestDeploySwapRepointsToBuiltTarget(t *testing.T) {
 	ctx := context.Background()
 	dep, servedDS, live := swapFixture()
@@ -819,8 +819,8 @@ func TestDeploySwapRepointsToBuiltTarget(t *testing.T) {
 	}
 }
 
-// AE1 completion: the rollout onto the target converged — served* flips atomically,
-// targetDataset clears, DatasetUpToDate turns True (R25).
+// Completion: the rollout onto the target converged — served* flips atomically,
+// targetDataset clears, DatasetUpToDate turns True.
 func TestDeploySwapCompletionFlipsServed(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
 	targetDS := builtDataset(dep)
@@ -852,8 +852,8 @@ func TestDeploySwapCompletionFlipsServed(t *testing.T) {
 	}
 }
 
-// AE3: the target build failed terminally — serving continues, Ready stays True, and
-// the failure lands on DatasetUpToDate with the dataset's own reason relayed (R24).
+// The target build failed terminally — serving continues, Ready stays True, and
+// the failure lands on DatasetUpToDate with the dataset's own reason relayed.
 func TestDeploySwapTargetFailedKeepsServing(t *testing.T) {
 	dep, servedDS, live := swapFixture()
 	targetDS := failedDataset(dep)
@@ -889,7 +889,7 @@ func TestDeploySwapTargetFailedKeepsServing(t *testing.T) {
 	}
 }
 
-// AE5: a serving-config edit during a pending swap reconciles in place against the
+// A serving-config edit during a pending swap reconciles in place against the
 // served dataset's identity — it never waits for the swap.
 func TestDeployServingEditAppliesDuringSwap(t *testing.T) {
 	ctx := context.Background()
@@ -921,7 +921,7 @@ func TestDeployServingEditAppliesDuringSwap(t *testing.T) {
 }
 
 // Mid-life unavailability: a previously-serving Deployment with zero available
-// replicas is the serving-side Ready=False (reason Unavailable, R24).
+// replicas is the serving-side Ready=False (reason Unavailable).
 func TestDeployMidLifeUnavailable(t *testing.T) {
 	dep := unitOSRMDeployment()
 	ds := builtDataset(dep)
@@ -948,7 +948,7 @@ func TestDeployMidLifeUnavailable(t *testing.T) {
 }
 
 // Partial capacity: an availability shortfall with at least one replica available
-// keeps Ready=True and relays the Deployment's own counters in the message (R24).
+// keeps Ready=True and relays the Deployment's own counters in the message.
 func TestDeployMidLifePartialCapacityStaysReady(t *testing.T) {
 	dep := unitOSRMDeployment()
 	dep.Spec.Serving.Replicas = ptr.To(int32(3))
@@ -980,8 +980,8 @@ func TestDeployMidLifePartialCapacityStaysReady(t *testing.T) {
 }
 
 // Serving-side conflict mid-swap: ownership of the serving Deployment is unclear, so
-// today's Ready=False semantics are preserved even while a swap is pending (KTD6's
-// single exception).
+// the Ready=False conflict semantics are preserved even while a swap is pending —
+// the single exception to keeping target-side state off Ready.
 func TestDeployMidSwapDeploymentConflictStaysReadyFalse(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
 	foreign := &appsv1.Deployment{
@@ -1009,7 +1009,7 @@ func TestDeployMidSwapDeploymentConflictStaysReadyFalse(t *testing.T) {
 
 // Resolution fallback: the live serving Deployment was deleted mid-swap — the served
 // dataset resolves from status.servedDataset and the apply recreates the Deployment
-// from it, never from the still-building target (KTD1).
+// from it, never from the still-building target.
 func TestDeployResolutionFallsBackToStatusServed(t *testing.T) {
 	dep, servedDS, _ := swapFixture() // live Deployment NOT seeded
 
@@ -1035,7 +1035,7 @@ func TestDeployResolutionFallsBackToStatusServed(t *testing.T) {
 
 // Resolution fallback: status.servedDataset names a dataset that no longer exists —
 // nothing is served, so initial-deploy semantics apply and no payload is ever built
-// from the missing object (KTD1).
+// from the missing object.
 func TestDeployStaleServedStatusFallsBackToInitialDeploy(t *testing.T) {
 	ctx := context.Background()
 	dep := unitOSRMDeployment()
@@ -1061,8 +1061,7 @@ func TestDeployStaleServedStatusFallsBackToInitialDeploy(t *testing.T) {
 }
 
 // Mid-life storage-prereq failure: a StorageClass deleted while serving blocks only
-// the target side — serving continues, Ready stays True, target creation is skipped
-// (KTD6).
+// the target side — serving continues, Ready stays True, target creation is skipped.
 func TestDeployMidLifeStorageClassGoneBlocksSwapOnly(t *testing.T) {
 	ctx := context.Background()
 	dep, servedDS, live := swapFixture()
@@ -1096,7 +1095,7 @@ func TestDeployMidLifeStorageClassGoneBlocksSwapOnly(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Dataset garbage collection: owned datasets outside the {served, target}
 // keep-set are deleted once the serving rollout is observed complete on a
-// fresh uncached read (AE2/AE4; ADR-0009 cascades their build artifacts).
+// fresh uncached read (ADR-0009 cascades their build artifacts).
 // ---------------------------------------------------------------------------
 
 // postSwapFixture is the completed-swap seed: dataset A (built under the original
@@ -1134,7 +1133,7 @@ func assertDatasetGone(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDatas
 	}
 }
 
-// AE2 post-swap: the previously served dataset A is outside the keep-set and the
+// Post-swap: the previously served dataset A is outside the keep-set and the
 // rollout onto B is observed complete — A is deleted; the pass after A is already
 // gone is a no-op (idempotent).
 func TestDeployGCDeletesPreviousDatasetAfterSwap(t *testing.T) {
@@ -1231,9 +1230,9 @@ func TestDeployGCWaitsForRolloutBeforeDeleting(t *testing.T) {
 	assertDatasetExists(t, c, targetDS)
 }
 
-// AE4 abandoned target: serving A stable and complete, the current target C is
+// Abandoned target: serving A stable and complete, the current target C is
 // building, and a mid-build B from an intermediate edit sits outside the keep-set —
-// B is deleted (its compile Job and VolumeSnapshot cascade), A and C are kept.
+// B is deleted (its compile Job and VolumeSnapshot cascade, ADR-0009), A and C are kept.
 func TestDeployGCDeletesAbandonedMidBuildTarget(t *testing.T) {
 	dep := unitOSRMDeployment()
 	servedDS := builtDataset(dep)
@@ -1497,7 +1496,7 @@ func TestDeployGCSkippedOnServingConflict(t *testing.T) {
 }
 
 // Mid-swap target-name conflict: a foreign same-named dataset blocks the swap but
-// never serving — the conflict lands on DatasetUpToDate while Ready stays True (R24).
+// never serving — the conflict lands on DatasetUpToDate while Ready stays True.
 func TestDeployMidSwapTargetConflictKeepsServing(t *testing.T) {
 	dep, servedDS, live := swapFixture()
 	foreignTarget := ownedDataset(dep)

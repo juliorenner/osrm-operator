@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"time"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
@@ -34,7 +36,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -54,7 +55,7 @@ type OSRMDeploymentReconciler struct {
 // currency: True when the served dataset matches the spec's computed target, False
 // while a swap is pending, in progress, or blocked. It exists so target-side state
 // never leaks into Ready while something is served — Ready means "serving traffic".
-const ConditionDatasetUpToDate = "DatasetUpToDate"
+const ConditionDatasetUpToDate OSRMDatasetConditionName = "DatasetUpToDate"
 
 type OSRMDeploymentConditionReason string
 
@@ -154,14 +155,20 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}()
 
+	// The pass-wide cluster reads, taken once: the owned datasets and the current
+	// serving Deployment feed served-dataset resolution, the serving apply's
+	// ownership guard, and the GC keep-set, so every step decides from the same
+	// view instead of re-reading mid-pass.
+	view, err := r.readPassState(ctx, dep)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Step 1 — resolve what is currently served: match the live serving Deployment's
 	// snapshot reference (falling back to the recorded status) against the owned
 	// datasets. This decides the mode of the whole pass: something-served keeps Ready
 	// on the serving side, nothing-served keeps the original initial-deploy semantics.
-	served, err := r.resolveServedDataset(ctx, dep)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
+	served := resolveServedDataset(dep, view)
 
 	// Step 2 — prepare the target side: storage prereqs, get-or-create of the target
 	// dataset under its deterministic hash name, and its build classification. A
@@ -170,6 +177,11 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// The target may have been created just now, after the owned list was read;
+	// grow the pass's view so the GC keep-set sees it like any other owned dataset.
+	if target != nil && ownedDatasetNamed(view.owned, target.Name) == nil {
+		view.owned = append(view.owned, *target)
+	}
 
 	// The previously recorded target must be captured before updateSwapState rewrites
 	// it below: a rollout toward it may still be in flight, so garbage collection has
@@ -177,9 +189,32 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	priorTargetDataset := dep.Status.TargetDataset
 
 	if served == nil {
-		return r.reconcileInitialDeploy(ctx, dep, target, blocker, priorTargetDataset)
+		return r.reconcileInitialDeploy(ctx, dep, view, target, blocker, priorTargetDataset)
 	}
-	return r.reconcileWhileServing(ctx, dep, served, target, blocker, priorTargetDataset)
+	return r.reconcileWhileServing(ctx, dep, view, served, target, blocker, priorTargetDataset)
+}
+
+// passState is the cluster state a pass reads once up front and every later step
+// shares: the owned datasets (grown with a target created mid-pass) and the current
+// serving Deployment. One read per pass keeps resolution, the serving apply's
+// ownership guard, and the GC keep-set judging the same objects.
+type passState struct {
+	owned      []osrmv1alpha1.OSRMDataset
+	liveDeploy *appsv1.Deployment
+	liveFound  bool
+}
+
+func (r *OSRMDeploymentReconciler) readPassState(ctx context.Context,
+	dep *osrmv1alpha1.OSRMDeployment) (passState, error) {
+	owned, err := r.DatasetHandler.ListOwned(ctx, dep)
+	if err != nil {
+		return passState{}, fmt.Errorf("listing owned datasets: %w", err)
+	}
+	liveDeploy, liveFound, err := r.ServingHandler.GetServingDeployment(ctx, dep)
+	if err != nil {
+		return passState{}, fmt.Errorf("retrieving serving deployment: %w", err)
+	}
+	return passState{owned: owned, liveDeploy: liveDeploy, liveFound: liveFound}, nil
 }
 
 // resolveServedDataset resolves the OSRMDataset the deployment currently serves, or
@@ -189,21 +224,12 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 // dataset (e.g. the Deployment was deleted). Both sources resolve against the listed
 // owned datasets, so a payload can never be built from a dataset object that no
 // longer exists.
-func (r *OSRMDeploymentReconciler) resolveServedDataset(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment) (*osrmv1alpha1.OSRMDataset, error) {
-	owned, err := r.DatasetHandler.ListOwned(ctx, dep)
-	if err != nil {
-		return nil, fmt.Errorf("listing owned datasets: %w", err)
+func resolveServedDataset(dep *osrmv1alpha1.OSRMDeployment,
+	view passState) *osrmv1alpha1.OSRMDataset {
+	if ds := datasetServedByDeployment(dep, view.owned, view.liveDeploy); ds != nil {
+		return ds
 	}
-	liveDeploy, _, err := r.ServingHandler.GetServingDeployment(ctx, dep)
-	if err != nil {
-		return nil, fmt.Errorf("retrieving serving deployment: %w", err)
-	}
-
-	if ds := datasetServedByDeployment(dep, owned, liveDeploy); ds != nil {
-		return ds, nil
-	}
-	return ownedDatasetNamed(owned, dep.Status.ServedDataset), nil
+	return ownedDatasetNamed(view.owned, dep.Status.ServedDataset)
 }
 
 // datasetServedByDeployment maps the live serving Deployment's pod-template snapshot
@@ -237,22 +263,24 @@ func ownedDatasetNamed(owned []osrmv1alpha1.OSRMDataset, name string) *osrmv1alp
 	if name == "" {
 		return nil
 	}
-	for i := range owned {
-		if owned[i].Name == name {
-			return &owned[i]
-		}
+	i := slices.IndexFunc(owned, func(ds osrmv1alpha1.OSRMDataset) bool {
+		return ds.Name == name
+	})
+	if i < 0 {
+		return nil
 	}
-	return nil
+	return &owned[i]
 }
 
 func ownedDatasetForSnapshot(owned []osrmv1alpha1.OSRMDataset,
 	snapshotName string) *osrmv1alpha1.OSRMDataset {
-	for i := range owned {
-		if snapshot.GetSnapshotName(owned[i].Name) == snapshotName {
-			return &owned[i]
-		}
+	i := slices.IndexFunc(owned, func(ds osrmv1alpha1.OSRMDataset) bool {
+		return snapshot.GetSnapshotName(ds.Name) == snapshotName
+	})
+	if i < 0 {
+		return nil
 	}
-	return nil
+	return &owned[i]
 }
 
 // targetBlocker captures why the target dataset is not (yet) servable, carrying the
@@ -382,16 +410,16 @@ func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *targetBlocker {
 // semantics: target-side blockers land on Ready, and the serving resources are only
 // applied once the target dataset is built.
 func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, target *osrmv1alpha1.OSRMDataset,
+	dep *osrmv1alpha1.OSRMDeployment, view passState, target *osrmv1alpha1.OSRMDataset,
 	blocker *targetBlocker, priorTargetDataset string) (ctrl.Result, error) {
 	if blocker != nil {
 		r.updateSwapState(dep, blocker)
 		r.setReady(dep, metav1.ConditionFalse, blocker.readyReason, blocker.message)
 		r.emitBlockerEvent(dep, blocker)
-		return r.finishWithDatasetGC(ctx, dep, nil, priorTargetDataset, blockerResult(blocker))
+		return r.finishWithDatasetGC(ctx, dep, view, nil, priorTargetDataset, blockerResult(blocker))
 	}
 
-	deploy, err := r.ServingHandler.Reconcile(ctx, dep, target)
+	deploy, err := r.ServingHandler.Reconcile(ctx, dep, target, view.liveDeploy, view.liveFound)
 	if err != nil {
 		// Serving-side conflicts skip garbage collection: ownership of the serving
 		// resources — and of the pods they protect — is unclear, so delete nothing.
@@ -402,14 +430,14 @@ func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 		r.setReady(dep, metav1.ConditionFalse, DeployReasonDeploying,
 			"Waiting for the serving Deployment to become available")
 		// No requeue: the Owns(Deployment) watch wakes us on rollout progress.
-		return r.finishWithDatasetGC(ctx, dep, deploy, priorTargetDataset, ctrl.Result{})
+		return r.finishWithDatasetGC(ctx, dep, view, deploy, priorTargetDataset, ctrl.Result{})
 	}
 
 	r.recordServed(dep, target)
 	r.updateSwapState(dep, nil)
 	r.setReady(dep, metav1.ConditionTrue, DeployReasonReady,
 		fmt.Sprintf("Serving dataset %q", target.Name))
-	return r.finishWithDatasetGC(ctx, dep, deploy, priorTargetDataset, ctrl.Result{})
+	return r.finishWithDatasetGC(ctx, dep, view, deploy, priorTargetDataset, ctrl.Result{})
 }
 
 // reconcileWhileServing handles the something-is-served mode: the serving apply
@@ -417,7 +445,7 @@ func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 // dataset otherwise — Ready reflects only the serving side, and target-side blockers
 // land on DatasetUpToDate.
 func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.OSRMDataset,
+	dep *osrmv1alpha1.OSRMDeployment, view passState, served, target *osrmv1alpha1.OSRMDataset,
 	blocker *targetBlocker, priorTargetDataset string) (ctrl.Result, error) {
 	applyDataset := served
 	if blocker == nil {
@@ -426,7 +454,7 @@ func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
 		applyDataset = target
 	}
 
-	deploy, err := r.ServingHandler.Reconcile(ctx, dep, applyDataset)
+	deploy, err := r.ServingHandler.Reconcile(ctx, dep, applyDataset, view.liveDeploy, view.liveFound)
 	if err != nil {
 		// Serving-side conflicts skip garbage collection: ownership of the serving
 		// resources — and of the pods they protect — is unclear, so delete nothing.
@@ -445,7 +473,7 @@ func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
 	if blocker != nil {
 		result = blockerResult(blocker)
 	}
-	return r.finishWithDatasetGC(ctx, dep, deploy, priorTargetDataset, result)
+	return r.finishWithDatasetGC(ctx, dep, view, deploy, priorTargetDataset, result)
 }
 
 // setReadyFromServing derives mid-life Ready from the serving Deployment's own
@@ -469,7 +497,7 @@ func (r *OSRMDeploymentReconciler) setReadyFromServing(dep *osrmv1alpha1.OSRMDep
 		servedName = served.Name
 	}
 
-	desired := ptr.Deref(deploy.Spec.Replicas, 1)
+	desired := serving.DesiredReplicas(deploy)
 	if available < desired {
 		r.setReady(dep, metav1.ConditionTrue, DeployReasonReady,
 			fmt.Sprintf("Serving dataset %q with %d/%d desired replicas available",
@@ -556,9 +584,9 @@ func blockerResult(blocker *targetBlocker) ctrl.Result {
 // blocked passes. A GC failure backs off with an error without touching Ready — the
 // pass's conditions are already set and the deferred status patch still persists them.
 func (r *OSRMDeploymentReconciler) finishWithDatasetGC(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, servingDeploy *appsv1.Deployment,
+	dep *osrmv1alpha1.OSRMDeployment, view passState, servingDeploy *appsv1.Deployment,
 	priorTargetDataset string, result ctrl.Result) (ctrl.Result, error) {
-	gcResult, err := r.collectDatasetGarbage(ctx, dep, servingDeploy, priorTargetDataset)
+	gcResult, err := r.collectDatasetGarbage(ctx, dep, view, servingDeploy, priorTargetDataset)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -577,6 +605,13 @@ func earlierRequeue(a, b ctrl.Result) ctrl.Result {
 	return b
 }
 
+// gcRequeueAfter is the retry interval while dataset garbage collection holds orphans
+// pending a serving rollout still in flight. The GC release gate reads the API server
+// directly (never the informer cache), so a watch-triggered pass can observe the gate
+// still closed moments before the rollout converges; a short poll guarantees the
+// pending deletes run soon after it does.
+const gcRequeueAfter = 30 * time.Second
+
 // collectDatasetGarbage deletes every owned dataset outside the keep-set — at most
 // the served and target generations (plus the transient rollout inputs, see
 // datasetGCKeepSet) survive; superseded and abandoned mid-build datasets are removed,
@@ -587,17 +622,11 @@ func earlierRequeue(a, b ctrl.Result) ctrl.Result {
 // staleness only ever enlarges the set — but the release gate never trusts the
 // informer cache.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, servingDeploy *appsv1.Deployment,
+	dep *osrmv1alpha1.OSRMDeployment, view passState, servingDeploy *appsv1.Deployment,
 	priorTargetDataset string) (ctrl.Result, error) {
-	owned, err := r.DatasetHandler.ListOwned(ctx, dep)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("listing owned datasets for garbage collection: %w", err)
-	}
-	templateSnapshot, err := r.servingTemplateSnapshot(ctx, dep, servingDeploy)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	orphans := datasetGCOrphans(owned, datasetGCKeepSet(dep, owned, templateSnapshot, priorTargetDataset))
+	templateSnapshot := servingTemplateSnapshot(servingDeploy, view.liveDeploy)
+	orphans := datasetGCOrphans(view.owned,
+		datasetGCKeepSet(dep, view.owned, templateSnapshot, priorTargetDataset))
 	if len(orphans) == 0 {
 		return ctrl.Result{}, nil
 	}
@@ -661,23 +690,20 @@ func datasetGCOrphans(owned []osrmv1alpha1.OSRMDataset,
 
 // servingTemplateSnapshot returns the VolumeSnapshot name the serving Deployment's
 // pod template restores from — read off the apply response when the serving step ran
-// this pass, off a cached read otherwise (a blocked pass applies nothing). Empty when
-// the Deployment or its snapshot reference is absent, which is fine for the keep-set:
-// an absent input only leaves more datasets protected by the other members.
-func (r *OSRMDeploymentReconciler) servingTemplateSnapshot(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, servingDeploy *appsv1.Deployment) (string, error) {
-	if servingDeploy == nil {
-		var err error
-		servingDeploy, _, err = r.ServingHandler.GetServingDeployment(ctx, dep)
-		if err != nil {
-			return "", fmt.Errorf("reading serving Deployment for the GC keep-set: %w", err)
-		}
+// this pass, off the pass's earlier cached read otherwise (a blocked pass applies
+// nothing). Empty when the Deployment or its snapshot reference is absent, which is
+// fine for the keep-set: an absent input only leaves more datasets protected by the
+// other members.
+func servingTemplateSnapshot(servingDeploy, liveDeploy *appsv1.Deployment) string {
+	deploy := servingDeploy
+	if deploy == nil {
+		deploy = liveDeploy
 	}
-	if servingDeploy == nil {
-		return "", nil
+	if deploy == nil {
+		return ""
 	}
-	name, _ := serving.ServedSnapshotName(servingDeploy)
-	return name, nil
+	name, _ := serving.ServedSnapshotName(deploy)
+	return name
 }
 
 // datasetGCReleased is the deletion release gate: a fresh uncached read of the
@@ -733,7 +759,7 @@ func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment,
 func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment,
 	status metav1.ConditionStatus, reason OSRMDeploymentConditionReason, msg string) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
-		Type:               ConditionDatasetUpToDate,
+		Type:               string(ConditionDatasetUpToDate),
 		Reason:             string(reason),
 		Message:            msg,
 		Status:             status,
