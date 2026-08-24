@@ -130,8 +130,6 @@ func BuildServingDeployment(osrmDeployment *v1alpha1.OSRMDeployment,
 
 	replicas := ptr.Deref(osrmDeployment.Spec.Serving.Replicas, defaultReplicas)
 
-	datasetPath := dataMountPath + "/" + DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + ".osrm"
-
 	return appsv1ac.Deployment(GetServingName(osrmDeployment), osrmDeployment.Namespace).
 		WithLabels(labels).
 		WithOwnerReferences(controllerOwnerRef(osrmDeployment)).
@@ -150,42 +148,59 @@ func BuildServingDeployment(osrmDeployment *v1alpha1.OSRMDeployment,
 				WithLabels(labels).
 				WithSpec(corev1ac.PodSpec().
 					WithSecurityContext(podSecurityContext()).
-					WithVolumes(corev1ac.Volume().
-						WithName(dataVolumeName).
-						WithEphemeral(corev1ac.EphemeralVolumeSource().
-							WithVolumeClaimTemplate(corev1ac.PersistentVolumeClaimTemplate().
-								WithLabels(labels).
-								WithSpec(corev1ac.PersistentVolumeClaimSpec().
-									WithAccessModes(corev1.ReadWriteOnce).
-									WithStorageClassName(osrmDeployment.Spec.Storage.StorageClassName).
-									// Must be >= the snapshot's restoreSize; the snapshot is
-									// cut from the build PVC sized by this same field.
-									WithResources(corev1ac.VolumeResourceRequirements().
-										WithRequests(corev1.ResourceList{
-											corev1.ResourceStorage: osrmDeployment.Spec.Storage.Size,
-										})).
-									WithDataSource(corev1ac.TypedLocalObjectReference().
-										WithAPIGroup("snapshot.storage.k8s.io").
-										WithKind("VolumeSnapshot").
-										WithName(snapshot.GetSnapshotName(ds.Name))))))).
-					WithContainers(corev1ac.Container().
-						WithName(servingContainerName).
-						WithImage(compiler.GetOSRMImage(ds.Spec.BackendVersion)).
-						WithCommand("osrm-routed", "--algorithm", "ch", datasetPath).
-						WithPorts(corev1ac.ContainerPort().
-							WithContainerPort(servingPort).
-							WithName("http")).
-						WithSecurityContext(containerSecurityContext()).
-						WithVolumeMounts(corev1ac.VolumeMount().
-							WithName(dataVolumeName).
-							WithMountPath(dataMountPath).
-							WithReadOnly(true)).
-						// The startup window covers dataset load plus lazy snapshot
-						// hydration (~30 min ceiling); liveness and readiness only
-						// start once startup has passed.
-						WithStartupProbe(probe(startupProbePeriodSeconds, startupProbeFailureThreshold)).
-						WithLivenessProbe(probe(probePeriodSeconds, probeFailureThreshold)).
-						WithReadinessProbe(probe(probePeriodSeconds, probeFailureThreshold))))))
+					WithVolumes(datasetVolume(osrmDeployment, ds, labels)).
+					WithContainers(servingContainer(ds)))))
+}
+
+// datasetVolume is the generic ephemeral volume every serving pod restores its own
+// dataset copy from (snapshot-per-pod): a per-pod PVC provisioned from the built
+// OSRMDataset's VolumeSnapshot, sized and classed by the OSRMDeployment's storage
+// spec.
+func datasetVolume(osrmDeployment *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
+	labels map[string]string) *corev1ac.VolumeApplyConfiguration {
+	return corev1ac.Volume().
+		WithName(dataVolumeName).
+		WithEphemeral(corev1ac.EphemeralVolumeSource().
+			WithVolumeClaimTemplate(corev1ac.PersistentVolumeClaimTemplate().
+				WithLabels(labels).
+				WithSpec(corev1ac.PersistentVolumeClaimSpec().
+					WithAccessModes(corev1.ReadWriteOnce).
+					WithStorageClassName(osrmDeployment.Spec.Storage.StorageClassName).
+					// Must be >= the snapshot's restoreSize; the snapshot is
+					// cut from the build PVC sized by this same field.
+					WithResources(corev1ac.VolumeResourceRequirements().
+						WithRequests(corev1.ResourceList{
+							corev1.ResourceStorage: osrmDeployment.Spec.Storage.Size,
+						})).
+					WithDataSource(corev1ac.TypedLocalObjectReference().
+						WithAPIGroup("snapshot.storage.k8s.io").
+						WithKind("VolumeSnapshot").
+						WithName(snapshot.GetSnapshotName(ds.Name))))))
+}
+
+// servingContainer runs osrm-routed against the restored dataset, with the engine
+// version the dataset was built with and the read-only data mount.
+func servingContainer(ds *v1alpha1.OSRMDataset) *corev1ac.ContainerApplyConfiguration {
+	datasetPath := dataMountPath + "/" + DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + ".osrm"
+
+	return corev1ac.Container().
+		WithName(servingContainerName).
+		WithImage(compiler.GetOSRMImage(ds.Spec.BackendVersion)).
+		WithCommand("osrm-routed", "--algorithm", "ch", datasetPath).
+		WithPorts(corev1ac.ContainerPort().
+			WithContainerPort(servingPort).
+			WithName("http")).
+		WithSecurityContext(containerSecurityContext()).
+		WithVolumeMounts(corev1ac.VolumeMount().
+			WithName(dataVolumeName).
+			WithMountPath(dataMountPath).
+			WithReadOnly(true)).
+		// The startup window covers dataset load plus lazy snapshot
+		// hydration (~30 min ceiling); liveness and readiness only
+		// start once startup has passed.
+		WithStartupProbe(probe(startupProbePeriodSeconds, startupProbeFailureThreshold)).
+		WithLivenessProbe(probe(probePeriodSeconds, probeFailureThreshold)).
+		WithReadinessProbe(probe(probePeriodSeconds, probeFailureThreshold))
 }
 
 // BuildServingService constructs the apply configuration for the ClusterIP Service in
