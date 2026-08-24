@@ -15,6 +15,7 @@ one rule, one example, one table.
 - [`var` vs `:=`](#var-vs-shortdec)
 - [Type aliases vs named types](#type-aliases-vs-named-types)
 - [`t.Errorf` vs `t.Fatalf`](#terrorf-vs-tfatalf)
+- [Generics (type parameters)](#generics-type-parameters)
 
 ---
 
@@ -278,3 +279,41 @@ if tt.errMatch != "" && !strings.Contains(err.Error(), tt.errMatch) {
     t.Errorf(...)   // message check is independent
 }
 ```
+
+---
+
+## Generics (type parameters)
+
+**Rule: square brackets after a function name carry *type parameters* — types
+passed as arguments. Nothing to do with lists or indexing.** Since Go 1.18.
+
+```go
+// Declaration: T is a type parameter; `any` is its constraint.
+func fromApply[T any](ac any) (*T, error) {
+	raw, err := json.Marshal(ac)
+	if err != nil {
+		return nil, err
+	}
+	obj := new(T) // allocate a zeroed T, get *T
+	if err := json.Unmarshal(raw, obj); err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
+// Instantiation: the caller picks T per call site.
+deploy, err := fromApply[appsv1.Deployment](desired) // *appsv1.Deployment
+svc, err := fromApply[corev1.Service](svcApply)      // *corev1.Service
+```
+
+| Piece | Meaning |
+| --- | --- |
+| `[T any]` at the declaration | declares type parameter `T`; `any` = no restriction |
+| stricter constraints | `[T comparable]`, `[T fmt.Stringer]`, interface unions |
+| `fromApply[appsv1.Deployment](x)` | instantiates the function with `T = appsv1.Deployment` |
+| `new(T)` | zero-value allocation of whatever `T` is; yields `*T` |
+| brackets omitted at the call | allowed only when `T` is inferable from the arguments — not here, since `T` appears only in the return type |
+
+Why here: one JSON round-trip converts *any* apply configuration to its typed
+counterpart (`internal/serving/kubernetes.go`), instead of one hand-written
+conversion function per resource type.
