@@ -95,7 +95,7 @@ func buildService(t *testing.T, dep *osrmv1alpha1.OSRMDeployment) *corev1.Servic
 	return svc
 }
 
-func servingContainer(t *testing.T, obj *appsv1.Deployment) *corev1.Container {
+func servingContainerOf(t *testing.T, obj *appsv1.Deployment) *corev1.Container {
 	t.Helper()
 	containers := obj.Spec.Template.Spec.Containers
 	if len(containers) != 1 {
@@ -134,7 +134,7 @@ func TestBuildServingDeploymentImageFollowsDataset(t *testing.T) {
 		t.Fatal("test fixtures must disagree on backendVersion to prove R23")
 	}
 
-	c := servingContainer(t, buildDeployment(t, dep, ds))
+	c := servingContainerOf(t, buildDeployment(t, dep, ds))
 
 	want := "ghcr.io/project-osrm/osrm-backend:v6.0.0"
 	if c.Image != want {
@@ -144,7 +144,7 @@ func TestBuildServingDeploymentImageFollowsDataset(t *testing.T) {
 }
 
 func TestBuildServingDeploymentCommand(t *testing.T) {
-	c := servingContainer(t, buildDeployment(t, newDeployment(), newBuiltDataset()))
+	c := servingContainerOf(t, buildDeployment(t, newDeployment(), newBuiltDataset()))
 
 	want := []string{"osrm-routed", "--algorithm", "ch", "/data/croatia-260711.osrm"}
 	if len(c.Command) != len(want) {
@@ -197,7 +197,7 @@ func TestBuildServingDeploymentEphemeralVolume(t *testing.T) {
 		t.Errorf("accessModes = %v, want [ReadWriteOnce]", claim.AccessModes)
 	}
 
-	c := servingContainer(t, obj)
+	c := servingContainerOf(t, obj)
 	var mount *corev1.VolumeMount
 	for i := range c.VolumeMounts {
 		if c.VolumeMounts[i].Name == "osrm-data" {
@@ -237,7 +237,7 @@ func TestBuildServingDeploymentPodSecurity(t *testing.T) {
 		t.Errorf("seccompProfile = %v, want RuntimeDefault", pod.SeccompProfile)
 	}
 
-	c := servingContainer(t, obj)
+	c := servingContainerOf(t, obj)
 	sc := c.SecurityContext
 	if sc == nil {
 		t.Fatal("container securityContext must be set")
@@ -254,7 +254,7 @@ func TestBuildServingDeploymentPodSecurity(t *testing.T) {
 }
 
 func TestBuildServingDeploymentProbes(t *testing.T) {
-	c := servingContainer(t, buildDeployment(t, newDeployment(), newBuiltDataset()))
+	c := servingContainerOf(t, buildDeployment(t, newDeployment(), newBuiltDataset()))
 
 	checkHTTPGet := func(t *testing.T, name string, p *corev1.Probe) {
 		t.Helper()
