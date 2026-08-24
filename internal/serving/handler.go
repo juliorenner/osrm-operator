@@ -44,34 +44,34 @@ func New(c client.Client) *ServingHandler {
 // the explicit serving carve-out from ADR-0008's write-once rule (ADR-0011) — so drift
 // on operator-asserted fields is corrected. Same-named resources not owned by the
 // OSRMDeployment are never adopted (ErrDeploymentConflict / ErrServiceConflict).
-func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeployment,
+func (h *ServingHandler) Reconcile(ctx context.Context, osrmDeployment *v1alpha1.OSRMDeployment,
 	ds *v1alpha1.OSRMDataset) (ServePhase, error) {
 	// Force ownership only over an object the guard verified as ours: on the
 	// not-found branch an unforced apply still creates the object, but a foreign
 	// same-named object raced in between the cached read and the apply fails with
 	// an apply conflict instead of being silently adopted (ADR-0011).
-	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
-	existing, exists, err := h.k8s.getDeployment(ctx, key)
+	deployKey := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
+	currentDeploy, deployFound, err := h.k8s.getDeployment(ctx, deployKey)
 	if err != nil {
 		return "", fmt.Errorf("retrieving deployment: %w", err)
 	}
-	if exists && !metav1.IsControlledBy(existing, dep) {
+	if deployFound && !metav1.IsControlledBy(currentDeploy, osrmDeployment) {
 		return "", ErrDeploymentConflict
 	}
-	deploy, err := h.k8s.applyDeployment(ctx, dep, ds, exists)
+	deploy, err := h.k8s.applyDeployment(ctx, osrmDeployment, ds, deployFound)
 	if err != nil {
 		return "", fmt.Errorf("applying deployment: %w", err)
 	}
 
-	svcKey := client.ObjectKey{Name: GetServiceName(dep), Namespace: dep.Namespace}
-	svc, svcExists, err := h.k8s.getService(ctx, svcKey)
+	svcKey := client.ObjectKey{Name: GetServiceName(osrmDeployment), Namespace: osrmDeployment.Namespace}
+	currentSvc, svcFound, err := h.k8s.getService(ctx, svcKey)
 	if err != nil {
 		return "", fmt.Errorf("retrieving service: %w", err)
 	}
-	if svcExists && !metav1.IsControlledBy(svc, dep) {
+	if svcFound && !metav1.IsControlledBy(currentSvc, osrmDeployment) {
 		return "", ErrServiceConflict
 	}
-	if err := h.k8s.applyService(ctx, dep, svcExists); err != nil {
+	if err := h.k8s.applyService(ctx, osrmDeployment, svcFound); err != nil {
 		return "", fmt.Errorf("applying service: %w", err)
 	}
 
