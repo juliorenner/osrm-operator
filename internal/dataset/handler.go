@@ -68,10 +68,11 @@ func (h *Handler) ListOwned(ctx context.Context,
 // Delete removes an owned OSRMDataset — the garbage-collection primitive for
 // superseded dataset generations. Control is re-verified immediately before the
 // delete: a label alone is client-forgeable, and a dataset this OSRMDeployment does
-// not control must never be deleted no matter how it is labeled. Idempotent: an
-// already-deleted dataset is success, so reconcile retries are safe. The dataset's
-// compile Job and VolumeSnapshot cascade with it via owner references — no
-// finalizers (ADR-0009).
+// not control must never be deleted no matter how it is labeled. The delete itself
+// is UID-preconditioned, so a same-named dataset recreated after that verification
+// can never be deleted in its place. Idempotent: an already-deleted (or recreated)
+// dataset is success, so reconcile retries are safe. The dataset's compile Job and
+// VolumeSnapshot cascade with it via owner references — no finalizers (ADR-0009).
 func (h *Handler) Delete(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) error {
 	if !metav1.IsControlledBy(ds, dep) {

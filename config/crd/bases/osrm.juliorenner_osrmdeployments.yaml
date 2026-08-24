@@ -180,10 +180,10 @@ spec:
                     dataset while a newer one is being prepared still counts as Ready;
                     dataset-currency lives on "DatasetUpToDate".
                   - "DatasetUpToDate": True when the served dataset matches the spec's target
-                    dataset; False during a dataset swap or when the swap cannot complete,
-                    with a reason naming the swap phase (e.g. "BuildingDataset",
-                    "RollingOut") or the failure (e.g. "TargetDatasetFailed",
-                    "DatasetConflict").
+                    dataset; False while the target is not yet served — during the initial
+                    build before anything is served as well as during a later dataset swap —
+                    with a reason naming the phase (e.g. "BuildingDataset", "RollingOut") or
+                    the blocking failure (e.g. "TargetDatasetFailed", "DatasetConflict").
 
                   There is no "Finished" condition: the OSRMDeployment is a long-lived resource
                   that keeps reconciling for as long as it exists, unlike the one-shot

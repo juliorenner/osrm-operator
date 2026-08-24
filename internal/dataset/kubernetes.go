@@ -51,10 +51,18 @@ func (k *k8sHandler) createDataset(ctx context.Context, ds *osrmv1alpha1.OSRMDat
 	return k.client.Create(ctx, ds)
 }
 
-// deleteDataset issues the delete, collapsing an already-gone dataset into success so
-// callers stay idempotent across retries (the build-PVC delete idiom).
+// deleteDataset issues the delete preconditioned on ds's UID, which closes the
+// verify-then-delete race: control was verified on the object the caller read, and
+// a same-named dataset recreated after that read carries a different UID, so the
+// API server refuses to delete it (Conflict). Both that Conflict and NotFound mean
+// the object we verified no longer exists — nothing to do — so both collapse into
+// success, keeping callers idempotent across retries (the build-PVC delete idiom).
 func (k *k8sHandler) deleteDataset(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
-	return client.IgnoreNotFound(k.client.Delete(ctx, ds))
+	err := k.client.Delete(ctx, ds, client.Preconditions{UID: &ds.UID})
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil
+	}
+	return err
 }
 
 func (k *k8sHandler) listDatasets(ctx context.Context, namespace string,

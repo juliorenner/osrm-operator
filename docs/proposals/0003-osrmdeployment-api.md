@@ -26,8 +26,8 @@ serving-config (in-place). The deployment's `backendVersion` is **desired build 
 serving image tag** — the serving pod always runs the engine the served dataset was compiled with,
 and `latest` is rejected on the deployment. Owned `OSRMDataset`s get **deterministic hash-based
 names** (superseding 0001's `generateName` lock) so the get-or-create is race-free. Status carries
-**observed fields** (`servedDataset`, `servedSourceDate`, `servedBackendVersion`, `serviceName`,
-`observedGeneration`) alongside the authoritative conditions. Storage is snapshot-per-pod as
+**observed fields** (`servedDataset`, `servedSourceDate`, `servedBackendVersion`, `targetDataset`,
+`serviceName`, `observedGeneration`) alongside the authoritative conditions. Storage is snapshot-per-pod as
 adopted in proposal 0002; this proposal only fixes where the fields live and flags two follow-ups.
 
 ---
@@ -257,20 +257,22 @@ Two consequences follow, and both resolve cleanly:
   old name never collides with the controller's next target.
 - **Verify before adopt.** On get, the controller checks `metav1.IsControlledBy` before trusting
   an object at the target name. An existing dataset at that name *not* owned by this deployment is
-  a conflict condition (`Ready=False, Reason=DatasetConflict`), never silently adopted — the same
-  rule the dataset controller applies to its own children (ADR-0008).
+  a conflict condition (reason `DatasetConflict` — on `Ready=False` before anything is served, on
+  `DatasetUpToDate=False` once serving), never silently adopted — the same rule the dataset
+  controller applies to its own children (ADR-0008).
 
 ## Observed status fields
 
 Alongside the authoritative `Ready` condition, `OSRMDeployment.status` carries observed fields:
 
-| Field                  | Meaning                                                        |
-| ---------------------- | -------------------------------------------------------------- |
-| `servedDataset`        | Name of the `OSRMDataset` currently targeted/served            |
-| `servedSourceDate`     | The served dataset's `sourceDate`                              |
-| `servedBackendVersion` | The engine version the served dataset was compiled with        |
-| `serviceName`          | The `ClusterIP` Service exposing the deployment                |
-| `observedGeneration`   | Spec generation this status reflects (ADR-0001)                |
+| Field                  | Meaning                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------- |
+| `servedDataset`        | Name of the `OSRMDataset` currently served                                                  |
+| `servedSourceDate`     | The served dataset's `sourceDate`                                                           |
+| `servedBackendVersion` | The engine version the served dataset was compiled with                                     |
+| `targetDataset`        | The `OSRMDataset` being built/rolled toward while a swap is pending; cleared once served == target |
+| `serviceName`          | The `ClusterIP` Service exposing the deployment                                             |
+| `observedGeneration`   | Spec generation this status reflects (ADR-0001)                                             |
 
 This is consistent with ADR-0001, not a departure from it: **conditions remain the source of truth
 for state** (there is still no phase enum), and these fields are the Kubernetes API conventions'
@@ -288,7 +290,8 @@ and two of them do not transfer to a long-lived one.
 - **`Finished` and the terminal short-circuit are one-shot conventions.** An `OSRMDataset` has a
   final state; a serving deployment does not — it must keep reconciling for as long as it exists
   (serving-config edits, schedule ticks, drift in owned resources). `OSRMDeployment` therefore
-  carries **`Ready` only**, no `Finished` condition, and no top-of-reconcile short-circuit.
+  carries **`Ready`** ("serving traffic") plus the dataset-currency condition
+  **`DatasetUpToDate`** — no `Finished` condition, and no top-of-reconcile short-circuit.
 - **"Terminal" means persists-until-corrected, not reconcile-stop.** For the deployment,
   human-fixable failure states (`StorageClassNotFound`, `DatasetConflict`, `DatasetFailed`, …) are
   terminal in the sense that no amount of retrying fixes them — the condition persists until a spec
@@ -308,8 +311,11 @@ way worth stating explicitly:
   restores never touch the upstream source.
 - **Any rebuild path terminally fails.** An engine bump on the expired pin, or a delete + recreate
   of the dataset, needs the source bytes again — and the dated URL now 404s. The build fails
-  terminally with `SourceNotFound` (the existing dataset semantics; ADR-0003/0004), which the
-  deployment surfaces as `Ready=False, Reason=DatasetFailed` carrying the dataset's reason.
+  terminally with `SourceNotFound` (the existing dataset semantics; ADR-0003/0004). Before
+  anything is served the deployment surfaces this as `Ready=False, Reason=DatasetFailed` carrying
+  the dataset's reason; once serving, it surfaces as `DatasetUpToDate=False,
+  Reason=TargetDatasetFailed` while `Ready` stays `True` — the pinned data keeps serving, and
+  Ready means "serving traffic".
 - **Recovery is advancing `sourceDate`.** There is no way to rebuild bytes the upstream no longer
   publishes; the fix is a spec edit to a date within the window (or unsetting the pin, once
   schedule-tracking exists). The operator never silently substitutes different bytes — the same
@@ -360,8 +366,9 @@ type validates its own consumption prerequisites.**
   dataset (a standalone dataset on an `Immediate` class is valid). A future serving mode brings
   its own consumption checks; the dataset never encodes one serving mode's assumptions.
 - **The deployment relays a blocked dataset.** While the dataset is gate-blocked, the
-  deployment's `DatasetNotReady` message embeds the dataset's own reason and message, so
-  `kubectl get osrmdeployments` stays diagnosable without inspecting the dataset.
+  deployment's condition message (`DatasetNotReady` on `Ready` before anything is served,
+  `BuildingDataset` on `DatasetUpToDate` once serving) embeds the dataset's own reason and
+  message, so `kubectl get osrmdeployments` stays diagnosable without inspecting the dataset.
 
 **Recovery caveat — storage fields are frozen into the dataset.** The dataset's identity hash
 covers only `region|profile|sourceDate|backendVersion`; `spec.storage` is copied into the

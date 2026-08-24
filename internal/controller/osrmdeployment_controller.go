@@ -419,11 +419,9 @@ func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 		return r.finishWithDatasetGC(ctx, dep, view, nil, priorTargetDataset, blockerResult(blocker))
 	}
 
-	deploy, err := r.ServingHandler.Reconcile(ctx, dep, target, view.liveDeploy, view.liveFound)
-	if err != nil {
-		// Serving-side conflicts skip garbage collection: ownership of the serving
-		// resources — and of the pods they protect — is unclear, so delete nothing.
-		return r.failServingConflict(dep, err)
+	deploy, ok, res, err := r.applyServing(ctx, dep, view, target)
+	if !ok {
+		return res, err
 	}
 	if !serving.RolloutComplete(deploy) {
 		r.updateSwapState(dep, nil)
@@ -454,11 +452,9 @@ func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
 		applyDataset = target
 	}
 
-	deploy, err := r.ServingHandler.Reconcile(ctx, dep, applyDataset, view.liveDeploy, view.liveFound)
-	if err != nil {
-		// Serving-side conflicts skip garbage collection: ownership of the serving
-		// resources — and of the pods they protect — is unclear, so delete nothing.
-		return r.failServingConflict(dep, err)
+	deploy, ok, res, err := r.applyServing(ctx, dep, view, applyDataset)
+	if !ok {
+		return res, err
 	}
 	if serving.RolloutComplete(deploy) {
 		r.recordServed(dep, applyDataset)
@@ -474,6 +470,23 @@ func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
 		result = blockerResult(blocker)
 	}
 	return r.finishWithDatasetGC(ctx, dep, view, deploy, priorTargetDataset, result)
+}
+
+// applyServing runs the serving apply both modes share: reconcile the serving
+// Deployment/Service fed by ds. ok=false means a serving-side conflict ended the
+// pass — the returned result and error come from failServingConflict and must be
+// returned unchanged. Serving-side conflicts skip garbage collection: ownership of
+// the serving resources — and of the pods they protect — is unclear, so delete
+// nothing.
+func (r *OSRMDeploymentReconciler) applyServing(ctx context.Context,
+	dep *osrmv1alpha1.OSRMDeployment, view passState,
+	ds *osrmv1alpha1.OSRMDataset) (deploy *appsv1.Deployment, ok bool, res ctrl.Result, err error) {
+	deploy, serveErr := r.ServingHandler.Reconcile(ctx, dep, ds, view.liveDeploy, view.liveFound)
+	if serveErr != nil {
+		res, err = r.failServingConflict(dep, serveErr)
+		return nil, false, res, err
+	}
+	return deploy, true, ctrl.Result{}, nil
 }
 
 // setReadyFromServing derives mid-life Ready from the serving Deployment's own
