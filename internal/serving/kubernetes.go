@@ -58,12 +58,14 @@ func (k *k8sHandler) getDeployment(ctx context.Context, key client.ObjectKey) (*
 func (k *k8sHandler) applyDeployment(ctx context.Context,
 	osrmDeployment *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset, force bool) (*appsv1.Deployment, error) {
 	desired := BuildServingDeployment(osrmDeployment, ds)
+	// Apply mutates desired in place: the API server's response — the merged
+	// spec with server-side defaults, current metadata (generation,
+	// resourceVersion, managedFields), and live status — is decoded back into
+	// it, so the caller derives phase from the server's view without a second
+	// read.
 	if err := k.client.Apply(ctx, desired, applyOpts(force)...); err != nil {
 		return nil, err
 	}
-	// Apply decodes the API server's response — including status and the current
-	// generation — back into the passed object, so the caller derives phase from
-	// the server's view without a second read.
 	return fromApply[appsv1.Deployment](desired)
 }
 
