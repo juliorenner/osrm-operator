@@ -14,9 +14,10 @@ controller is built." This is that decision.
 
 The first serving implementation split the write path in a way that undermined server-side apply (SSA):
 
-- **Split field ownership.** `createDeployment`/`createService` issued a plain `Create` under the client's
-  *default* field manager, while `updateDeployment` applied under the operator's `osrm-operator-serving`
-  manager. Fields claimed at create time were never owned by the apply path, so **removing a field from the
+- **Split field ownership.** `createDeployment`/`createService` issued a plain `Create` that never set a
+  field manager, so the client's *default* (user-agent-derived) manager claimed the fields — the split was
+  an unset default, not a deliberately chosen second name — while `updateDeployment` applied under the
+  operator's `osrm-operator-serving` manager. Fields claimed at create time were never owned by the apply path, so **removing a field from the
   builder did not remove it from the live object** — observed concretely as a stale `tmp` volume surviving
   every reconcile on a dev cluster, because the default create-manager still owned it.
 - **The Service was create-only.** It was never reconciled after creation, so Service drift was never
