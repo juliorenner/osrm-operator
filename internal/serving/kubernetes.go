@@ -20,15 +20,30 @@ import (
 
 type k8sHandler struct {
 	client client.Client
+	// uncached reads straight from the API server (the manager's APIReader). Release
+	// decisions that gate snapshot garbage collection must never trust the informer
+	// cache: a stale cached Deployment can still report a previous rollout complete
+	// while the cluster is mid-swap.
+	uncached client.Reader
 }
 
-func newK8sHandler(c client.Client) *k8sHandler {
-	return &k8sHandler{c}
+func newK8sHandler(c client.Client, uncached client.Reader) *k8sHandler {
+	return &k8sHandler{client: c, uncached: uncached}
 }
 
 func (k *k8sHandler) getDeployment(ctx context.Context, key client.ObjectKey) (*appsv1.Deployment, bool, error) {
+	return getDeploymentFrom(ctx, k.client, key)
+}
+
+func (k *k8sHandler) getDeploymentUncached(ctx context.Context,
+	key client.ObjectKey) (*appsv1.Deployment, bool, error) {
+	return getDeploymentFrom(ctx, k.uncached, key)
+}
+
+func getDeploymentFrom(ctx context.Context, r client.Reader,
+	key client.ObjectKey) (*appsv1.Deployment, bool, error) {
 	deploy := &appsv1.Deployment{}
-	err := k.client.Get(ctx, key, deploy)
+	err := r.Get(ctx, key, deploy)
 
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -137,6 +152,13 @@ func BuildServingDeployment(osrmDeployment *v1alpha1.OSRMDeployment,
 		WithOwnerReferences(controllerOwnerRef(osrmDeployment)).
 		WithSpec(appsv1ac.DeploymentSpec().
 			WithReplicas(replicas).
+			// No retained ReplicaSets: `kubectl rollout undo` could resurrect a pod
+			// template that references an already-garbage-collected snapshot; operator
+			// rollback is a spec edit, which rebuilds desired state instead.
+			WithRevisionHistoryLimit(0).
+			// Explicit deadline sized to the startup-probe ceiling: the 600s API
+			// default would stamp every healthy dataset swap ProgressDeadlineExceeded.
+			WithProgressDeadlineSeconds(servingProgressDeadlineSeconds).
 			WithSelector(metav1ac.LabelSelector().WithMatchLabels(labels)).
 			WithStrategy(appsv1ac.DeploymentStrategy().
 				WithType(appsv1.RollingUpdateDeploymentStrategyType).
@@ -175,9 +197,47 @@ func datasetVolume(osrmDeployment *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDat
 							corev1.ResourceStorage: osrmDeployment.Spec.Storage.Size,
 						})).
 					WithDataSource(corev1ac.TypedLocalObjectReference().
-						WithAPIGroup("snapshot.storage.k8s.io").
-						WithKind("VolumeSnapshot").
+						WithAPIGroup(snapshotAPIGroup).
+						WithKind(volumeSnapshotKind).
 						WithName(snapshot.GetSnapshotName(ds.Name))))))
+}
+
+// ServedSnapshotName returns the name of the VolumeSnapshot a serving Deployment's pod
+// template currently restores from — the dataset generation the Deployment is rolling
+// toward, which snapshot garbage collection must keep. It reads the ephemeral volume's
+// dataSource/dataSourceRef kind+name, never the volume's own name: the volume name is a
+// fixed mount label, while the data-source reference is what actually binds pods to a
+// snapshot (and the API server may mirror dataSource into dataSourceRef). Works on any
+// typed Deployment — an SSA apply response or a fetched object alike. ok is false when
+// no snapshot-backed volume exists (e.g. a foreign or hand-built Deployment).
+func ServedSnapshotName(deploy *appsv1.Deployment) (name string, ok bool) {
+	for _, vol := range deploy.Spec.Template.Spec.Volumes {
+		if name, ok := snapshotSourceOfVolume(vol); ok {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// snapshotSourceOfVolume extracts the VolumeSnapshot name a generic ephemeral volume
+// restores from, preferring dataSourceRef (the newer field the API server keeps in
+// sync) over dataSource (the field the builder writes).
+func snapshotSourceOfVolume(vol corev1.Volume) (string, bool) {
+	if vol.Ephemeral == nil || vol.Ephemeral.VolumeClaimTemplate == nil {
+		return "", false
+	}
+	claim := vol.Ephemeral.VolumeClaimTemplate.Spec
+	if ref := claim.DataSourceRef; ref != nil && isVolumeSnapshotRef(ref.APIGroup, ref.Kind) {
+		return ref.Name, true
+	}
+	if src := claim.DataSource; src != nil && isVolumeSnapshotRef(src.APIGroup, src.Kind) {
+		return src.Name, true
+	}
+	return "", false
+}
+
+func isVolumeSnapshotRef(apiGroup *string, kind string) bool {
+	return apiGroup != nil && *apiGroup == snapshotAPIGroup && kind == volumeSnapshotKind
 }
 
 // servingContainer runs osrm-routed against the restored dataset, with the engine

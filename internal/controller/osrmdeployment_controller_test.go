@@ -91,7 +91,9 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				Scheme:         k8sClient.Scheme(),
 				StorageHandler: storage.New(k8sClient, k8sClient.Scheme()),
 				DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
-				ServingHandler: serving.New(k8sClient),
+				// envtest has no informer cache in play: the direct client
+				// doubles as the uncached reader.
+				ServingHandler: serving.New(k8sClient, k8sClient),
 				Recorder:       events.NewFakeRecorder(10),
 			}
 

@@ -34,8 +34,22 @@ type ServingHandler struct {
 	k8s *k8sHandler
 }
 
-func New(c client.Client) *ServingHandler {
-	return &ServingHandler{newK8sHandler(c)}
+// New builds a ServingHandler. c is the manager's cached client for reconcile
+// reads/writes; uncached is the manager's APIReader for the release decision that
+// gates snapshot garbage collection (see GetServingDeploymentUncached).
+func New(c client.Client, uncached client.Reader) *ServingHandler {
+	return &ServingHandler{newK8sHandler(c, uncached)}
+}
+
+// GetServingDeploymentUncached fetches the OSRMDeployment's serving Deployment
+// straight from the API server, bypassing the informer cache: a stale cached
+// Deployment can report a previous rollout complete (and reference the previous
+// snapshot) while the cluster is mid-swap, so snapshot garbage collection must never
+// decide from the cache. found is false when the Deployment does not exist.
+func (h *ServingHandler) GetServingDeploymentUncached(ctx context.Context,
+	osrmDeployment *v1alpha1.OSRMDeployment) (deploy *appsv1.Deployment, found bool, err error) {
+	key := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
+	return h.k8s.getDeploymentUncached(ctx, key)
 }
 
 // Reconcile ensures the serving Deployment and Service exist and match the desired
@@ -80,19 +94,27 @@ func (h *ServingHandler) Reconcile(ctx context.Context, osrmDeployment *v1alpha1
 	return servePhase(deploy), nil
 }
 
-// servePhase derives the serving phase from the Deployment, mirroring the conditions
-// `kubectl rollout status` uses for completion. Availability alone is not enough: with
-// maxUnavailable 0, old-ReplicaSet pods keep AvailableReplicas >= desired through the
-// whole rollout, so a dataset swap would look Ready while pods still serve the old
-// dataset. Ready therefore also requires every replica to be updated to the current
-// spec (UpdatedReplicas) and old/surge pods to be gone (Replicas == desired).
+// servePhase derives the serving phase from the Deployment's rollout state.
 func servePhase(deploy *appsv1.Deployment) ServePhase {
-	desired := ptr.Deref(deploy.Spec.Replicas, defaultReplicas)
-	if deploy.Status.ObservedGeneration >= deploy.Generation &&
-		deploy.Status.UpdatedReplicas >= desired &&
-		deploy.Status.Replicas == desired &&
-		deploy.Status.AvailableReplicas >= desired {
+	if RolloutComplete(deploy) {
 		return ServingReady
 	}
 	return ServingPending
+}
+
+// RolloutComplete reports whether the Deployment's rollout has fully converged on its
+// current pod template, mirroring the conditions `kubectl rollout status` uses for
+// completion. Availability alone is not enough: with maxUnavailable 0, old-ReplicaSet
+// pods keep AvailableReplicas >= desired through the whole rollout, so a dataset swap
+// would look complete while pods still serve the old dataset. Completion therefore
+// also requires every replica to be updated to the current spec (UpdatedReplicas) and
+// old/surge pods to be gone (Replicas == desired). This single predicate feeds both
+// the serving phase and the release decision that gates snapshot garbage collection —
+// one owner, so the two can never diverge on what "rolled out" means.
+func RolloutComplete(deploy *appsv1.Deployment) bool {
+	desired := ptr.Deref(deploy.Spec.Replicas, defaultReplicas)
+	return deploy.Status.ObservedGeneration >= deploy.Generation &&
+		deploy.Status.UpdatedReplicas >= desired &&
+		deploy.Status.Replicas == desired &&
+		deploy.Status.AvailableReplicas >= desired
 }

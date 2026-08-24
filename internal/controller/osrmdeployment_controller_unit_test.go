@@ -106,7 +106,8 @@ func newDeployReconciler(c client.Client, s *runtime.Scheme, rec events.EventRec
 		Scheme:         s,
 		StorageHandler: storage.New(c, s),
 		DatasetHandler: dataset.New(c, s),
-		ServingHandler: serving.New(c),
+		// The fake client serves as both the cached client and the uncached reader.
+		ServingHandler: serving.New(c, c),
 		Recorder:       rec,
 	}
 }

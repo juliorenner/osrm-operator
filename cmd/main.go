@@ -205,7 +205,7 @@ func main() {
 		Scheme:         mgr.GetScheme(),
 		StorageHandler: storageHandler,
 		DatasetHandler: dataset.New(mgr.GetClient(), mgr.GetScheme()),
-		ServingHandler: serving.New(mgr.GetClient()),
+		ServingHandler: serving.New(mgr.GetClient(), mgr.GetAPIReader()),
 		Recorder:       mgr.GetEventRecorder("osrmdeployment-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "osrmdeployment")

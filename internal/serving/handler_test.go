@@ -22,14 +22,15 @@ import (
 func setup(t *testing.T, objs ...client.Object) *ServingHandler {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).Build()
-	return New(c)
+	// The fake client serves as both the cached client and the uncached reader.
+	return New(c, c)
 }
 
 func setupWithInterceptor(t *testing.T, fns interceptor.Funcs, objs ...client.Object) *ServingHandler {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).
 		WithInterceptorFuncs(fns).Build()
-	return New(c)
+	return New(c, c)
 }
 
 // ownedDeployment is a typed fixture for seeding the fake client: the desired
@@ -211,7 +212,7 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 	// objects unless WithReturnManagedFields is set.
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(dep, ds).
 		WithReturnManagedFields().Build()
-	h := New(c)
+	h := New(c, c)
 
 	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
 	get := func() *appsv1.Deployment {
@@ -226,6 +227,19 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	first := get()
+
+	// Pin the rollout-mechanics fields on the STORED object so the no-op
+	// comparisons below demonstrably cover them: a later reconcile dropping or
+	// changing either would fail the deep-equal, not slip by as an empty-vs-empty
+	// match.
+	if first.Spec.RevisionHistoryLimit == nil || *first.Spec.RevisionHistoryLimit != 0 {
+		t.Errorf("stored revisionHistoryLimit = %v, want 0", first.Spec.RevisionHistoryLimit)
+	}
+	if first.Spec.ProgressDeadlineSeconds == nil ||
+		*first.Spec.ProgressDeadlineSeconds != servingProgressDeadlineSeconds {
+		t.Errorf("stored progressDeadlineSeconds = %v, want %d",
+			first.Spec.ProgressDeadlineSeconds, servingProgressDeadlineSeconds)
+	}
 
 	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -370,6 +384,90 @@ func TestReconcilePhase(t *testing.T) {
 	}
 }
 
+// RolloutComplete is the single predicate both the serving phase and the snapshot-GC
+// release decision key on: all four conditions at desired means the swap finished;
+// anything less — including a freshly applied template with no new-RS pods yet — must
+// read as incomplete, or GC could release the snapshot the pods still serve.
+func TestRolloutComplete(t *testing.T) {
+	deploymentWithStatus := func(status appsv1.DeploymentStatus) *appsv1.Deployment {
+		return &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Generation: 2},
+			Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(int32(2))},
+			Status:     status,
+		}
+	}
+
+	tests := []struct {
+		name   string
+		status appsv1.DeploymentStatus
+		want   bool
+	}{
+		{
+			"complete: all four conditions at desired",
+			appsv1.DeploymentStatus{
+				ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 2, AvailableReplicas: 2,
+			},
+			true,
+		},
+		{
+			"incomplete mid-rollout: updated replicas below desired",
+			appsv1.DeploymentStatus{
+				ObservedGeneration: 2, Replicas: 3, UpdatedReplicas: 1, AvailableReplicas: 2,
+			},
+			false,
+		},
+		{
+			"incomplete: template applied but no new-RS pods yet",
+			appsv1.DeploymentStatus{
+				ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 0, AvailableReplicas: 2,
+			},
+			false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RolloutComplete(deploymentWithStatus(tt.status)); got != tt.want {
+				t.Errorf("RolloutComplete = %t, want %t (status %+v)", got, tt.want, tt.status)
+			}
+		})
+	}
+}
+
+// GetServingDeploymentUncached must hit the injected uncached reader, never the cached
+// client: the reconcile cache can report a previous rollout complete while the cluster
+// is mid-swap. Proven by giving the handler a reader that holds the Deployment while
+// the cached client holds nothing — only the uncached path can find it.
+func TestGetServingDeploymentUncachedReadsFromReader(t *testing.T) {
+	ctx := context.Background()
+	dep, ds := newDeployment(), newBuiltDataset()
+
+	cached := fake.NewClientBuilder().WithScheme(buildScheme(t)).Build()
+	reader := fake.NewClientBuilder().WithScheme(buildScheme(t)).
+		WithObjects(ownedDeployment(t, dep, ds, appsv1.DeploymentStatus{})).Build()
+	h := New(cached, reader)
+
+	deploy, found, err := h.GetServingDeploymentUncached(ctx, dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !found {
+		t.Fatal("deployment present in the uncached reader must be found")
+	}
+	if deploy.Name != GetServingName(dep) || deploy.Namespace != dep.Namespace {
+		t.Errorf("got %s/%s, want %s/%s", deploy.Namespace, deploy.Name, dep.Namespace, GetServingName(dep))
+	}
+
+	t.Run("not found is reported without error", func(t *testing.T) {
+		empty := fake.NewClientBuilder().WithScheme(buildScheme(t)).Build()
+		h := New(empty, empty)
+		deploy, found, err := h.GetServingDeploymentUncached(ctx, dep)
+		if err != nil || found || deploy != nil {
+			t.Errorf("got (%v, %t, %v), want (nil, false, nil)", deploy, found, err)
+		}
+	})
+}
+
 func TestReconcileErrors(t *testing.T) {
 	ctx := context.Background()
 
@@ -450,7 +548,7 @@ func TestReconcileRacedForeignDeploymentNotAdopted(t *testing.T) {
 		t.Fatalf("seeding foreign deployment: %v", err)
 	}
 
-	h := New(c)
+	h := New(c, c)
 	if _, err := h.Reconcile(ctx, dep, ds); err == nil {
 		t.Fatal("reconcile must fail when a foreign object raced in; unforced apply should conflict, not adopt")
 	}

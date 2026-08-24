@@ -215,6 +215,71 @@ func TestBuildServingDeploymentEphemeralVolume(t *testing.T) {
 	}
 }
 
+// The snapshot a Deployment's pod template restores from is read off the ephemeral
+// volume's dataSource/dataSourceRef kind+name — never the volume's own name, which is a
+// fixed mount label. Snapshot garbage collection keys its keep-set on this value.
+func TestServedSnapshotName(t *testing.T) {
+	dep, ds := newDeployment(), newBuiltDataset()
+	wantSnapshot := snapshot.GetSnapshotName(ds.Name)
+
+	claimOf := func(t *testing.T, obj *appsv1.Deployment) *corev1.PersistentVolumeClaimSpec {
+		t.Helper()
+		vols := obj.Spec.Template.Spec.Volumes
+		if len(vols) != 1 || vols[0].Ephemeral == nil || vols[0].Ephemeral.VolumeClaimTemplate == nil {
+			t.Fatalf("expected exactly one ephemeral volume, got %v", vols)
+		}
+		return &vols[0].Ephemeral.VolumeClaimTemplate.Spec
+	}
+
+	t.Run("reads dataSource from the built payload", func(t *testing.T) {
+		name, ok := ServedSnapshotName(buildDeployment(t, dep, ds))
+		if !ok || name != wantSnapshot {
+			t.Errorf("ServedSnapshotName = (%q, %t), want (%q, true)", name, ok, wantSnapshot)
+		}
+	})
+
+	t.Run("reads dataSourceRef when the API server mirrored the source", func(t *testing.T) {
+		obj := buildDeployment(t, dep, ds)
+		claim := claimOf(t, obj)
+		claim.DataSourceRef = &corev1.TypedObjectReference{
+			APIGroup: claim.DataSource.APIGroup,
+			Kind:     claim.DataSource.Kind,
+			Name:     claim.DataSource.Name,
+		}
+		claim.DataSource = nil
+
+		name, ok := ServedSnapshotName(obj)
+		if !ok || name != wantSnapshot {
+			t.Errorf("ServedSnapshotName = (%q, %t), want (%q, true)", name, ok, wantSnapshot)
+		}
+	})
+
+	t.Run("ignores a non-snapshot data source", func(t *testing.T) {
+		obj := buildDeployment(t, dep, ds)
+		claim := claimOf(t, obj)
+		claim.DataSource.APIGroup = nil
+		claim.DataSource.Kind = "PersistentVolumeClaim"
+
+		if name, ok := ServedSnapshotName(obj); ok || name != "" {
+			t.Errorf("ServedSnapshotName = (%q, %t), want (\"\", false)", name, ok)
+		}
+	})
+
+	t.Run("no ephemeral volume at all", func(t *testing.T) {
+		bare := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{
+			Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
+				// A volume whose NAME looks like a snapshot must not match: only
+				// the data-source reference binds pods to a snapshot.
+				Name:         wantSnapshot,
+				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			}}},
+		}}}
+		if name, ok := ServedSnapshotName(bare); ok || name != "" {
+			t.Errorf("ServedSnapshotName = (%q, %t), want (\"\", false)", name, ok)
+		}
+	})
+}
+
 func TestBuildServingDeploymentPodSecurity(t *testing.T) {
 	obj := buildDeployment(t, newDeployment(), newBuiltDataset())
 
@@ -319,6 +384,36 @@ func TestBuildServingDeploymentReplicasAndStrategy(t *testing.T) {
 				t.Errorf("maxUnavailable = %v, want 0", ru.MaxUnavailable)
 			}
 		})
+	}
+}
+
+// Rollout mechanics for dataset swaps: revisionHistoryLimit 0 removes the
+// kubectl-rollout-undo path, which could resurrect a pod template pointing at an
+// already-garbage-collected snapshot (operator rollback is a spec edit that rebuilds
+// desired state, so retained ReplicaSets serve no purpose). The progress deadline must
+// be explicit and clear the startup-probe ceiling — the 600s API default is far below
+// the ~30-minute startup window, so every healthy swap would be stamped
+// ProgressDeadlineExceeded.
+func TestBuildServingDeploymentRolloutMechanics(t *testing.T) {
+	obj := buildDeployment(t, newDeployment(), newBuiltDataset())
+
+	if obj.Spec.RevisionHistoryLimit == nil || *obj.Spec.RevisionHistoryLimit != 0 {
+		t.Errorf("revisionHistoryLimit = %v, want 0", obj.Spec.RevisionHistoryLimit)
+	}
+
+	// Ceiling spelled with the same literals the probe test pins (10s * 180), so a
+	// probe change that silently outgrows the deadline fails here.
+	const startupCeilingSeconds = int32(10 * 180)
+	if servingProgressDeadlineSeconds < startupCeilingSeconds {
+		t.Errorf("servingProgressDeadlineSeconds = %d, want >= startup-probe ceiling %d",
+			servingProgressDeadlineSeconds, startupCeilingSeconds)
+	}
+	if obj.Spec.ProgressDeadlineSeconds == nil {
+		t.Fatal("progressDeadlineSeconds must be set explicitly (the 600s default is below the startup window)")
+	}
+	if *obj.Spec.ProgressDeadlineSeconds != servingProgressDeadlineSeconds {
+		t.Errorf("progressDeadlineSeconds = %d, want %d",
+			*obj.Spec.ProgressDeadlineSeconds, servingProgressDeadlineSeconds)
 	}
 }
 
