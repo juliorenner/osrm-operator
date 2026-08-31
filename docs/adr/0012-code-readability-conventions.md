@@ -1,0 +1,66 @@
+# ADR-0012 — Code readability conventions for agent-authored code
+
+|            |            |
+| ---------- | ---------- |
+| **Status** | Accepted   |
+| **Date**   | 2026-08-31 |
+
+## Context
+
+Most code in this repository is written and reviewed with AI agents in the loop. Agents navigate by
+search and read files in bounded chunks, so readability properties that are nice-to-have for humans are
+*functional* for agents: a poorly named symbol costs a human a few seconds, but costs an agent a round of
+irrelevant search results; an oversized file doesn't fit one read call; a missing "why" comment makes an
+agent re-derive (or worse, undo) a deliberate decision. Clean Code (Robert C. Martin) and the SOLID
+principles carry most of what we want, but need adaptation — dogmatic OO patterns are not idiomatic Go,
+and some 2000s-era advice ("comments are a smell") inverts for agents. Agent-specific guidance follows
+[Clean Code for AI Agents](https://akitaonrails.com/en/2026/04/20/clean-code-for-ai-agents/).
+
+Several existing ADRs already encode instances of these principles: ADR-0002's per-domain handler
+packages are the Single Responsibility Principle applied to package layout; ADR-0006's generated RBAC
+keeps a single source of truth. This ADR names the general conventions so reviews can cite one place.
+
+## Decision
+
+New and modified code follows these conventions, in priority order:
+
+1. **Small, single-purpose units.** Functions do one thing and stay short enough to read in one pass
+   (guideline, not gate: prefer < ~40 lines; extract when a function needs section comments). Files stay
+   under ~500 lines; split by responsibility before they grow past it. Packages keep the ADR-0002 rule:
+   one domain concern per package, `Handler` + thin `k8sHandler` + pure `Build*` functions.
+2. **Greppable, unique names.** Names are specific enough that a project-wide search returns mostly
+   relevant hits (`resolveServedDataset`, not `data` / `info` / `Manager`). One consistent term per
+   concept across the codebase — no synonyms for the same thing.
+3. **Comments carry *why*, never *what*.** State the constraint, invariant, or rejected alternative the
+   code can't express — with provenance (ADR number, issue number, upstream bug link) when one exists.
+   Delete comments that restate the code. Doc comments on exported symbols state intent, not mechanics.
+4. **Errors carry context.** Error messages include the offending value and the expectation
+   (`fmt.Errorf("dataset %q: snapshot class %q not found", name, class)`), so a log line alone localizes
+   the fault. Wrap with `%w` to preserve the chain.
+5. **Flat control flow.** Guard clauses and early returns over nesting; aim for at most two indentation
+   levels in a function body. A long `if/else` chain over states is a signal to extract a
+   classification function with a named return type.
+6. **SOLID, the Go way.** Single responsibility per unit (above); small consumer-defined interfaces at
+   the point of use rather than large provider-side ones (interface segregation + dependency inversion —
+   the existing `k8sHandler` seams are the template); extend behavior by adding functions/types rather
+   than editing stable ones when practical (open/closed). Skip inheritance-flavored patterns that fight
+   Go idiom; composition only.
+7. **Dependencies are injected at construction** (`New(client, apiReader, …)`), never global — tests
+   swap fakes without patching, matching the existing fake-client test conventions.
+8. **Tests run headlessly.** `make test` needs no manual setup, seeding, or credentials. Every behavior
+   change lands with a test the suite can run; table-driven tests preferred for breadth.
+9. **Machine defaults for style.** `gofmt`/`make lint-fix` settle formatting; no hand-tuned style. Keep
+   structured, key-value logging per the existing logging conventions (AGENTS.md).
+
+Reviews (human or agent) may cite this ADR for readability findings instead of re-litigating the
+principles each time.
+
+## Consequences
+
+- Reviews get shorter: "violates ADR-0012 §2" replaces a paragraph of justification, and agent code
+  reviewers can check the numbered conventions mechanically.
+- Some refactors become mandatory follow-ups: when a change pushes a file or function past the size
+  guideline, the split lands with the change or as an immediate follow-up, not "eventually".
+- The conventions apply to code the repo *writes*, not code it generates (`zz_generated.*`,
+  `config/crd/bases/*` stay machine-owned per AGENTS.md).
+- Existing code is not bulk-rewritten to comply; each touch brings the touched unit closer.

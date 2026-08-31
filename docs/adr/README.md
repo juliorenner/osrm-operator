@@ -22,6 +22,7 @@ ADR, that's a signal to either follow the ADR or supersede it with a new one —
 | [0009](./0009-lifecycle-and-cleanup.md)             | Lifecycle & cleanup: owner-ref GC, no finalizers | Accepted |
 | [0010](./0010-exposure-stops-at-the-service.md)     | Exposure stops at the Service                    | Accepted |
 | [0011](./0011-serving-resources-server-side-apply.md) | Serving resources reconcile via server-side apply | Accepted |
+| [0012](./0012-code-readability-conventions.md)      | Code readability conventions for agent-authored code | Accepted |
 
 ## Adding an ADR
 
