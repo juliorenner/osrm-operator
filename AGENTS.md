@@ -74,6 +74,7 @@ quietly. Index: [`docs/adr/README.md`](./docs/adr/README.md).
 - **[0009](./docs/adr/0009-lifecycle-and-cleanup.md) — Lifecycle & cleanup:** owner-ref GC, no finalizers; the build PVC is explicitly deleted *before* `Finished`.
 - **[0010](./docs/adr/0010-exposure-stops-at-the-service.md) — Exposure stops at the Service:** the operator owns Deployment + ClusterIP Service only; Ingress/Gateway/DNS/TLS are permanently the user's platform — never operator API surface.
 - **[0011](./docs/adr/0011-serving-resources-server-side-apply.md) — Serving resources reconcile via server-side apply:** apply-only writes (Deployment + Service) under the frozen field manager `osrm-operator-serving` with `ForceOwnership`; payloads are client-go apply configurations; pre-apply `IsControlledBy` guard stays. Fills ADR-0008's reserved scope boundary.
+- **[0012](./docs/adr/0012-code-readability-conventions.md) — Code readability conventions:** Clean Code + Go-adapted SOLID for agent-authored code — small single-purpose functions/files, greppable unique names, why-comments with provenance, contextual `%w`-wrapped errors, flat control flow, injected dependencies, headless tests. Cite "ADR-0012 §N" in reviews instead of re-litigating.
 
 ## After Making Changes
 
