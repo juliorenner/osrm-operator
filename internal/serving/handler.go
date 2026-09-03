@@ -21,78 +21,103 @@ var ErrDeploymentConflict = errors.New("deployment exists but is not owned by OS
 // owned by this OSRMDeployment.
 var ErrServiceConflict = errors.New("service exists but is not owned by OSRMDeployment")
 
-// ServePhase is the state of the serving resources, derived from the Deployment's
-// availability.
-type ServePhase string
-
-const (
-	ServingPending ServePhase = "Pending"
-	ServingReady   ServePhase = "Ready"
-)
-
 type ServingHandler struct {
 	k8s *k8sHandler
 }
 
-func New(c client.Client) *ServingHandler {
-	return &ServingHandler{newK8sHandler(c)}
+// New builds a ServingHandler. c is the manager's cached client for reconcile
+// reads/writes; uncached is the manager's APIReader for the release decision that
+// gates snapshot garbage collection (see GetServingDeploymentUncached).
+func New(c client.Client, uncached client.Reader) *ServingHandler {
+	return &ServingHandler{newK8sHandler(c, uncached)}
+}
+
+// GetServingDeployment fetches the OSRMDeployment's serving Deployment through the
+// cached client — the reconcile-path read that feeds served-dataset resolution
+// (matching the live pod template's snapshot reference against the owned datasets).
+// found is false when the Deployment does not exist. The snapshot-GC release
+// decision must use GetServingDeploymentUncached instead: the informer cache can
+// lag mid-swap.
+func (h *ServingHandler) GetServingDeployment(ctx context.Context,
+	osrmDeployment *v1alpha1.OSRMDeployment) (deploy *appsv1.Deployment, found bool, err error) {
+	key := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
+	return h.k8s.getDeployment(ctx, key)
+}
+
+// GetServingDeploymentUncached fetches the OSRMDeployment's serving Deployment
+// straight from the API server, bypassing the informer cache: a stale cached
+// Deployment can report a previous rollout complete (and reference the previous
+// snapshot) while the cluster is mid-swap, so snapshot garbage collection must never
+// decide from the cache. found is false when the Deployment does not exist.
+func (h *ServingHandler) GetServingDeploymentUncached(ctx context.Context,
+	osrmDeployment *v1alpha1.OSRMDeployment) (deploy *appsv1.Deployment, found bool, err error) {
+	key := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
+	return h.k8s.getDeploymentUncached(ctx, key)
 }
 
 // Reconcile ensures the serving Deployment and Service exist and match the desired
-// state derived from the OSRMDeployment and the built dataset, and reports the serving
-// phase. Both resources are server-side applied toward the built spec on every pass —
-// the explicit serving carve-out from ADR-0008's write-once rule (ADR-0011) — so drift
-// on operator-asserted fields is corrected. Same-named resources not owned by the
-// OSRMDeployment are never adopted (ErrDeploymentConflict / ErrServiceConflict).
+// state derived from the OSRMDeployment and the dataset to serve, and returns the
+// applied Deployment — the server's merged view, carrying the live status counters —
+// so the controller derives rollout and availability state (RolloutComplete, available
+// replicas) without a second, possibly stale, read. currentDeploy/deployFound are the
+// caller's pre-fetched view of the serving Deployment (GetServingDeployment), so a
+// pass reads it once and the ownership guard judges the same object every other step
+// saw. Both resources are server-side applied toward the built spec on every pass —
+// the explicit serving carve-out from ADR-0008's write-once rule (ADR-0011) — so
+// drift on operator-asserted fields is corrected. Same-named resources not owned by
+// the OSRMDeployment are never adopted (ErrDeploymentConflict / ErrServiceConflict).
 func (h *ServingHandler) Reconcile(ctx context.Context, osrmDeployment *v1alpha1.OSRMDeployment,
-	ds *v1alpha1.OSRMDataset) (ServePhase, error) {
+	ds *v1alpha1.OSRMDataset, currentDeploy *appsv1.Deployment,
+	deployFound bool) (*appsv1.Deployment, error) {
 	// Force ownership only over an object the guard verified as ours: on the
 	// not-found branch an unforced apply still creates the object, but a foreign
 	// same-named object raced in between the cached read and the apply fails with
 	// an apply conflict instead of being silently adopted (ADR-0011).
-	deployKey := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
-	currentDeploy, deployFound, err := h.k8s.getDeployment(ctx, deployKey)
-	if err != nil {
-		return "", fmt.Errorf("retrieving deployment: %w", err)
-	}
 	if deployFound && !metav1.IsControlledBy(currentDeploy, osrmDeployment) {
-		return "", ErrDeploymentConflict
+		return nil, ErrDeploymentConflict
 	}
 	forceDeploy := deployFound // verified ours above, so we may force-take ownership of its fields
 	deploy, err := h.k8s.applyDeployment(ctx, osrmDeployment, ds, forceDeploy)
 	if err != nil {
-		return "", fmt.Errorf("applying deployment: %w", err)
+		return nil, fmt.Errorf("applying deployment: %w", err)
 	}
 
 	svcKey := client.ObjectKey{Name: GetServiceName(osrmDeployment), Namespace: osrmDeployment.Namespace}
 	currentSvc, svcFound, err := h.k8s.getService(ctx, svcKey)
 	if err != nil {
-		return "", fmt.Errorf("retrieving service: %w", err)
+		return nil, fmt.Errorf("retrieving service: %w", err)
 	}
 	if svcFound && !metav1.IsControlledBy(currentSvc, osrmDeployment) {
-		return "", ErrServiceConflict
+		return nil, ErrServiceConflict
 	}
 	forceSvc := svcFound // verified ours above, so we may force-take ownership of its fields
 	if err := h.k8s.applyService(ctx, osrmDeployment, forceSvc); err != nil {
-		return "", fmt.Errorf("applying service: %w", err)
+		return nil, fmt.Errorf("applying service: %w", err)
 	}
 
-	return servePhase(deploy), nil
+	return deploy, nil
 }
 
-// servePhase derives the serving phase from the Deployment, mirroring the conditions
-// `kubectl rollout status` uses for completion. Availability alone is not enough: with
-// maxUnavailable 0, old-ReplicaSet pods keep AvailableReplicas >= desired through the
-// whole rollout, so a dataset swap would look Ready while pods still serve the old
-// dataset. Ready therefore also requires every replica to be updated to the current
-// spec (UpdatedReplicas) and old/surge pods to be gone (Replicas == desired).
-func servePhase(deploy *appsv1.Deployment) ServePhase {
-	desired := ptr.Deref(deploy.Spec.Replicas, defaultReplicas)
-	if deploy.Status.ObservedGeneration >= deploy.Generation &&
+// RolloutComplete reports whether the Deployment's rollout has fully converged on its
+// current pod template, mirroring the conditions `kubectl rollout status` uses for
+// completion. Availability alone is not enough: with maxUnavailable 0, old-ReplicaSet
+// pods keep AvailableReplicas >= desired through the whole rollout, so a dataset swap
+// would look complete while pods still serve the old dataset. Completion therefore
+// also requires every replica to be updated to the current spec (UpdatedReplicas) and
+// old/surge pods to be gone (Replicas == desired). This single predicate feeds both
+// the serving phase and the release decision that gates snapshot garbage collection —
+// one owner, so the two can never diverge on what "rolled out" means.
+func RolloutComplete(deploy *appsv1.Deployment) bool {
+	desired := DesiredReplicas(deploy)
+	return deploy.Status.ObservedGeneration >= deploy.Generation &&
 		deploy.Status.UpdatedReplicas >= desired &&
 		deploy.Status.Replicas == desired &&
-		deploy.Status.AvailableReplicas >= desired {
-		return ServingReady
-	}
-	return ServingPending
+		deploy.Status.AvailableReplicas >= desired
+}
+
+// DesiredReplicas returns the Deployment's desired replica count, defaulting a nil
+// spec.replicas exactly as the API server would. Single owner of that default so
+// rollout completion and availability messages can never disagree on "desired".
+func DesiredReplicas(deploy *appsv1.Deployment) int32 {
+	return ptr.Deref(deploy.Spec.Replicas, defaultReplicas)
 }

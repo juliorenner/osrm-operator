@@ -91,7 +91,9 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				Scheme:         k8sClient.Scheme(),
 				StorageHandler: storage.New(k8sClient, k8sClient.Scheme()),
 				DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
-				ServingHandler: serving.New(k8sClient),
+				// envtest has no informer cache in play: the direct client
+				// doubles as the uncached reader.
+				ServingHandler: serving.New(k8sClient, k8sClient),
 				Recorder:       events.NewFakeRecorder(10),
 			}
 
@@ -164,6 +166,72 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			err := k8sClient.Create(ctx, deployment)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("backendVersion"))
+		})
+
+		It("should reject updating spec.dataset.region", func() {
+			deployment := newDeployment("immutable-region")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Spec.Dataset.Region = "europe/andorra"
+			err := k8sClient.Update(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.dataset.region is immutable"))
+		})
+
+		It("should reject updating spec.dataset.profile", func() {
+			deployment := newDeployment("immutable-profile")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Spec.Dataset.Profile = "bicycle"
+			err := k8sClient.Update(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.dataset.profile is immutable"))
+		})
+
+		It("should accept updating spec.dataset.sourceDate", func() {
+			deployment := newDeployment("mutable-source-date")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Spec.Dataset.SourceDate = "260801"
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
+		It("should accept updating spec.dataset.backendVersion", func() {
+			deployment := newDeployment("mutable-backend-version")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Spec.Dataset.BackendVersion = "v6.1.0"
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
+		It("should round-trip status.targetDataset through the status subresource", func() {
+			deployment := newDeployment("target-dataset-roundtrip")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Status.TargetDataset = "target-dataset-roundtrip-260801"
+			Expect(k8sClient.Status().Update(ctx, deployment)).To(Succeed())
+
+			fetched := &osrmv1alpha1.OSRMDeployment{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name:      deployment.Name,
+				Namespace: deployment.Namespace,
+			}, fetched)).To(Succeed())
+			Expect(fetched.Status.TargetDataset).To(Equal("target-dataset-roundtrip-260801"))
 		})
 	})
 })

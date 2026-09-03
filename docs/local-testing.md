@@ -80,6 +80,58 @@ kubectl --context kind-<name> get osrmdataset baddate       # FINISHED=True, REA
 
 Expect the download initContainer to exit `44` and the main container to never start (single pod, no retries).
 
+## 4b. Exercise it — dataset swap (OSRMDeployment)
+
+The serving deployment swaps datasets by create-and-swap: editing `spec.dataset.sourceDate` (or
+`backendVersion`) builds a new dataset while the old one keeps serving, repoints the Deployment in
+place, then garbage-collects the superseded dataset once the rollout is observed complete.
+
+```bash
+kubectl --context kind-<name> apply -f config/samples/osrm_v1alpha1_osrmdeployment.yaml
+# edit the sample's sourceDate first: a date a few days in the past (YYMMDD)
+
+kubectl --context kind-<name> get osrmdeployments -w
+# wait for READY=True and DATASETUPTODATE=True (first build takes a few minutes)
+```
+
+Trigger the swap with a newer (still-published) date and watch the progression:
+
+```bash
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"dataset":{"sourceDate":"<newer YYMMDD>"}}}'
+
+kubectl --context kind-<name> get osrmdeployments -w
+kubectl --context kind-<name> get osrmdatasets -w
+```
+
+Expect, in order:
+
+1. A second `OSRMDataset` appears at a hash-suffixed name; `DATASETUPTODATE=False` (reason
+   `BuildingDataset`, visible in `kubectl describe`), `READY` stays `True`, `status.servedDataset`
+   still names the old dataset, and the serving pods are untouched while the build runs.
+2. When the new dataset is Ready: the Deployment repoints (rolling update, `maxUnavailable: 0`) —
+   `DATASETUPTODATE=False` (`RollingOut`). Killing a serving pod here must still work: the
+   replacement provisions from the *served* snapshot while GC waits.
+3. On rollout completion: `status.servedDataset` flips, `status.targetDataset` clears,
+   `DATASETUPTODATE=True` — and the old `OSRMDataset` is deleted, cascading its `VolumeSnapshot`.
+   Verify the `VolumeSnapshotContent` is gone too (a `deletionPolicy: Retain` snapshot class would
+   leak the backing storage on every swap; `csi-hostpath-snapclass` deletes):
+
+```bash
+kubectl --context kind-<name> get volumesnapshots,volumesnapshotcontents
+# only the new dataset's snapshot/content remain
+```
+
+Failure path — a **future** date terminally fails the target build (`SourceNotFound`) while serving
+continues: `READY` stays `True`, `DATASETUPTODATE=False` (`TargetDatasetFailed`, message relays the
+dataset's reason). Recover by patching `sourceDate` to a published date; the failed dataset is
+garbage-collected once a new target supersedes it. An abandoned mid-build target (patch the date
+again before the build finishes) is deleted the same way, cancelling its compile Job.
+
+> **Rollback is a rebuild.** After a completed swap the old dataset and snapshot are gone: patching
+> back to the previous `sourceDate` starts a full rebuild, and terminally fails once that date has
+> left Geofabrik's ~90-day window — verify the date is still published before relying on it.
+
 ## 5. Check for RBAC gaps
 
 ```bash

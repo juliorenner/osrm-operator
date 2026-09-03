@@ -28,13 +28,19 @@ import (
 // change (a new dataset gets built), never a serving-config change.
 type DatasetSpec struct {
 	// Region defines the data region to be made available by the OSRMDeployment.
+	// Together with profile it is the endpoint's identity: one OSRMDeployment
+	// serves one region+profile, so changing it means a new CR, not an edit.
 	// +kubebuilder:validation:Pattern=^[a-z-]+(/[a-z-]+)*$
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.dataset.region is immutable: an OSRMDeployment serves one region+profile endpoint; recreate the OSRMDeployment to change it"
 	// +required
 	Region string `json:"region"`
 
 	// Profile defines the routing profile to use for the dataset. Defaults to "car".
+	// Together with region it is the endpoint's identity: one OSRMDeployment
+	// serves one region+profile, so changing it means a new CR, not an edit.
 	// +kubebuilder:validation:Enum=car;bicycle;foot
 	// +kubebuilder:default=car
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.dataset.profile is immutable: an OSRMDeployment serves one region+profile endpoint; recreate the OSRMDeployment to change it"
 	// +optional
 	Profile string `json:"profile,omitempty"`
 
@@ -96,7 +102,14 @@ type OSRMDeploymentStatus struct {
 	// resource; the status of each is one of True, False, or Unknown.
 	//
 	// Condition types:
-	// - "Ready": True while the deployment is serving the desired dataset.
+	// - "Ready": True while the deployment is serving traffic. Serving an older
+	//   dataset while a newer one is being prepared still counts as Ready;
+	//   dataset-currency lives on "DatasetUpToDate".
+	// - "DatasetUpToDate": True when the served dataset matches the spec's target
+	//   dataset; False while the target is not yet served — during the initial
+	//   build before anything is served as well as during a later dataset swap —
+	//   with a reason naming the phase (e.g. "BuildingDataset", "RollingOut") or
+	//   the blocking failure (e.g. "TargetDatasetFailed", "DatasetConflict").
 	//
 	// There is no "Finished" condition: the OSRMDeployment is a long-lived resource
 	// that keeps reconciling for as long as it exists, unlike the one-shot
@@ -125,6 +138,13 @@ type OSRMDeploymentStatus struct {
 	// +optional
 	ServedBackendVersion string `json:"servedBackendVersion,omitempty"`
 
+	// TargetDataset is the name of the OSRMDataset the spec currently computes
+	// as the target. It is set while the target differs from the served dataset
+	// (a dataset swap is pending or in progress) and cleared once the served
+	// dataset matches the target.
+	// +optional
+	TargetDataset string `json:"targetDataset,omitempty"`
+
 	// ServiceName is the name of the Service exposing the deployment.
 	// +optional
 	ServiceName string `json:"serviceName,omitempty"`
@@ -133,6 +153,7 @@ type OSRMDeploymentStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="DatasetUpToDate",type=string,JSONPath=`.status.conditions[?(@.type=="DatasetUpToDate")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
 // +kubebuilder:printcolumn:name="Region",type=string,JSONPath=`.spec.dataset.region`
 // +kubebuilder:printcolumn:name="Profile",type=string,JSONPath=`.spec.dataset.profile`

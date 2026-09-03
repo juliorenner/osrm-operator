@@ -57,6 +57,7 @@ rules:
   - osrmdatasets
   verbs:
   - create
+  - delete
   - get
   - list
   - watch

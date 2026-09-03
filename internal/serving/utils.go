@@ -46,6 +46,23 @@ const (
 	probePeriodSeconds           int32 = 10
 	probeFailureThreshold        int32 = 3
 
+	// The Deployment's progress deadline must be explicit: the API default (600s) is
+	// far below the startup-probe ceiling above (10s * 180 ≈ 30 min), so every healthy
+	// dataset swap would be stamped ProgressDeadlineExceeded mid-rollout. Derived from
+	// the startup probe constants so the arithmetic has one owner; the margin absorbs
+	// pod scheduling, snapshot-restore provisioning, and image pull — the time before
+	// the startup probe even begins counting.
+	servingProgressDeadlineMarginSeconds int32 = 300
+	servingProgressDeadlineSeconds             = startupProbePeriodSeconds*startupProbeFailureThreshold +
+		servingProgressDeadlineMarginSeconds
+
+	// snapshotAPIGroup / volumeSnapshotKind identify the VolumeSnapshot dataSource of
+	// the serving pods' ephemeral volume. Shared by the builder and by
+	// ServedSnapshotName so the writer and the reader can never disagree on what a
+	// snapshot reference looks like.
+	snapshotAPIGroup   = "snapshot.storage.k8s.io"
+	volumeSnapshotKind = "VolumeSnapshot"
+
 	// servingRunAsUser / servingRunAsGroup run the serving pods as a fixed non-root
 	// identity. The osrm-backend image declares no USER, so runAsNonRoot alone would
 	// be rejected by the kubelet (ADR-0005); the values mirror the compile Job's.

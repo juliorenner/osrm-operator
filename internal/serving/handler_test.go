@@ -22,14 +22,27 @@ import (
 func setup(t *testing.T, objs ...client.Object) *ServingHandler {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).Build()
-	return New(c)
+	// The fake client serves as both the cached client and the uncached reader.
+	return New(c, c)
 }
 
 func setupWithInterceptor(t *testing.T, fns interceptor.Funcs, objs ...client.Object) *ServingHandler {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).
 		WithInterceptorFuncs(fns).Build()
-	return New(c)
+	return New(c, c)
+}
+
+// reconcileServing mirrors the controller's calling convention: fetch the current
+// serving Deployment once, then hand it to Reconcile alongside the found flag.
+func reconcileServing(ctx context.Context, t *testing.T, h *ServingHandler,
+	dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset) (*appsv1.Deployment, error) {
+	t.Helper()
+	current, found, err := h.GetServingDeployment(ctx, dep)
+	if err != nil {
+		t.Fatalf("retrieving serving deployment: %v", err)
+	}
+	return h.Reconcile(ctx, dep, ds, current, found)
 }
 
 // ownedDeployment is a typed fixture for seeding the fake client: the desired
@@ -48,12 +61,12 @@ func TestReconcileCreatesDeploymentAndService(t *testing.T) {
 
 	h := setup(t, dep, ds)
 
-	phase, err := h.Reconcile(ctx, dep, ds)
+	applied, err := reconcileServing(ctx, t, h, dep, ds)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if phase != ServingPending {
-		t.Errorf("phase = %q, want %q", phase, ServingPending)
+	if RolloutComplete(applied) {
+		t.Error("a freshly created Deployment must not report its rollout complete")
 	}
 
 	deploy := &appsv1.Deployment{}
@@ -98,7 +111,7 @@ func TestReconcileDeploymentConflict(t *testing.T) {
 
 	h := setup(t, dep, ds, foreign)
 
-	if _, err := h.Reconcile(ctx, dep, ds); !errors.Is(err, ErrDeploymentConflict) {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); !errors.Is(err, ErrDeploymentConflict) {
 		t.Fatalf("err = %v, want ErrDeploymentConflict", err)
 	}
 
@@ -123,7 +136,7 @@ func TestReconcileServiceConflict(t *testing.T) {
 
 	h := setup(t, dep, ds, foreign)
 
-	if _, err := h.Reconcile(ctx, dep, ds); !errors.Is(err, ErrServiceConflict) {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); !errors.Is(err, ErrServiceConflict) {
 		t.Fatalf("err = %v, want ErrServiceConflict", err)
 	}
 
@@ -149,7 +162,7 @@ func TestReconcileUpdatesOwnedDeploymentInPlace(t *testing.T) {
 
 	h := setup(t, dep, ds, existing)
 
-	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -174,7 +187,7 @@ func TestReconcileCorrectsServiceDrift(t *testing.T) {
 
 	h := setup(t, dep, ds, drifted)
 
-	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -211,7 +224,7 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 	// objects unless WithReturnManagedFields is set.
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(dep, ds).
 		WithReturnManagedFields().Build()
-	h := New(c)
+	h := New(c, c)
 
 	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
 	get := func() *appsv1.Deployment {
@@ -222,17 +235,30 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 		return live
 	}
 
-	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	first := get()
 
-	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+	// Pin the rollout-mechanics fields on the STORED object so the no-op
+	// comparisons below demonstrably cover them: a later reconcile dropping or
+	// changing either would fail the deep-equal, not slip by as an empty-vs-empty
+	// match.
+	if first.Spec.RevisionHistoryLimit == nil || *first.Spec.RevisionHistoryLimit != 0 {
+		t.Errorf("stored revisionHistoryLimit = %v, want 0", first.Spec.RevisionHistoryLimit)
+	}
+	if first.Spec.ProgressDeadlineSeconds == nil ||
+		*first.Spec.ProgressDeadlineSeconds != servingProgressDeadlineSeconds {
+		t.Errorf("stored progressDeadlineSeconds = %v, want %d",
+			first.Spec.ProgressDeadlineSeconds, servingProgressDeadlineSeconds)
+	}
+
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	second := get()
 
-	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	third := get()
@@ -264,13 +290,13 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 	}
 }
 
-func TestReconcilePhase(t *testing.T) {
+func TestReconcileReportsRolloutCompletion(t *testing.T) {
 	ctx := context.Background()
 
 	tests := []struct {
-		name   string
-		status func(gen int64) appsv1.DeploymentStatus
-		want   ServePhase
+		name         string
+		status       func(gen int64) appsv1.DeploymentStatus
+		wantComplete bool
 	}{
 		{
 			"ready when rollout complete and generation observed",
@@ -282,7 +308,7 @@ func TestReconcilePhase(t *testing.T) {
 					AvailableReplicas:  1,
 				}
 			},
-			ServingReady,
+			true,
 		},
 		{
 			"pending while unavailable",
@@ -294,7 +320,7 @@ func TestReconcilePhase(t *testing.T) {
 					AvailableReplicas:  0,
 				}
 			},
-			ServingPending,
+			false,
 		},
 		{
 			"pending while generation lags",
@@ -306,7 +332,7 @@ func TestReconcilePhase(t *testing.T) {
 					AvailableReplicas:  1,
 				}
 			},
-			ServingPending,
+			false,
 		},
 		{
 			// maxUnavailable 0 keeps old-RS pods available through the whole
@@ -320,7 +346,7 @@ func TestReconcilePhase(t *testing.T) {
 					AvailableReplicas:  1,
 				}
 			},
-			ServingPending,
+			false,
 		},
 		{
 			"pending while a surge pod lingers: total replicas exceed desired",
@@ -332,7 +358,7 @@ func TestReconcilePhase(t *testing.T) {
 					AvailableReplicas:  1,
 				}
 			},
-			ServingPending,
+			false,
 		},
 	}
 
@@ -346,7 +372,7 @@ func TestReconcilePhase(t *testing.T) {
 
 			// Reconcile once so the fake client assigns the post-apply generation,
 			// then stamp the status the Deployment controller would have written.
-			if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+			if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			live := &appsv1.Deployment{}
@@ -359,15 +385,99 @@ func TestReconcilePhase(t *testing.T) {
 				t.Fatalf("stamping status: %v", err)
 			}
 
-			phase, err := h.Reconcile(ctx, dep, ds)
+			applied, err := reconcileServing(ctx, t, h, dep, ds)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if phase != tt.want {
-				t.Errorf("phase = %q, want %q", phase, tt.want)
+			if got := RolloutComplete(applied); got != tt.wantComplete {
+				t.Errorf("RolloutComplete(applied) = %t, want %t", got, tt.wantComplete)
 			}
 		})
 	}
+}
+
+// RolloutComplete is the single predicate both the serving phase and the snapshot-GC
+// release decision key on: all four conditions at desired means the swap finished;
+// anything less — including a freshly applied template with no new-RS pods yet — must
+// read as incomplete, or GC could release the snapshot the pods still serve.
+func TestRolloutComplete(t *testing.T) {
+	deploymentWithStatus := func(status appsv1.DeploymentStatus) *appsv1.Deployment {
+		return &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Generation: 2},
+			Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(int32(2))},
+			Status:     status,
+		}
+	}
+
+	tests := []struct {
+		name   string
+		status appsv1.DeploymentStatus
+		want   bool
+	}{
+		{
+			"complete: all four conditions at desired",
+			appsv1.DeploymentStatus{
+				ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 2, AvailableReplicas: 2,
+			},
+			true,
+		},
+		{
+			"incomplete mid-rollout: updated replicas below desired",
+			appsv1.DeploymentStatus{
+				ObservedGeneration: 2, Replicas: 3, UpdatedReplicas: 1, AvailableReplicas: 2,
+			},
+			false,
+		},
+		{
+			"incomplete: template applied but no new-RS pods yet",
+			appsv1.DeploymentStatus{
+				ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 0, AvailableReplicas: 2,
+			},
+			false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RolloutComplete(deploymentWithStatus(tt.status)); got != tt.want {
+				t.Errorf("RolloutComplete = %t, want %t (status %+v)", got, tt.want, tt.status)
+			}
+		})
+	}
+}
+
+// GetServingDeploymentUncached must hit the injected uncached reader, never the cached
+// client: the reconcile cache can report a previous rollout complete while the cluster
+// is mid-swap. Proven by giving the handler a reader that holds the Deployment while
+// the cached client holds nothing — only the uncached path can find it.
+func TestGetServingDeploymentUncachedReadsFromReader(t *testing.T) {
+	ctx := context.Background()
+	dep, ds := newDeployment(), newBuiltDataset()
+
+	cached := fake.NewClientBuilder().WithScheme(buildScheme(t)).Build()
+	reader := fake.NewClientBuilder().WithScheme(buildScheme(t)).
+		WithObjects(ownedDeployment(t, dep, ds, appsv1.DeploymentStatus{})).Build()
+	h := New(cached, reader)
+
+	deploy, found, err := h.GetServingDeploymentUncached(ctx, dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !found {
+		t.Fatal("deployment present in the uncached reader must be found")
+	}
+	if deploy.Name != GetServingName(dep) || deploy.Namespace != dep.Namespace {
+		t.Errorf("got %s/%s, want %s/%s", deploy.Namespace, deploy.Name, dep.Namespace, GetServingName(dep))
+	}
+
+	t.Run("not found is reported without error", func(t *testing.T) {
+		empty := fake.NewClientBuilder().WithScheme(buildScheme(t)).Build()
+		h := New(empty, empty)
+		deploy, found, err := h.GetServingDeploymentUncached(ctx, dep)
+		if err != nil || found || deploy != nil {
+			t.Errorf("got (%v, %t, %v), want (nil, false, nil)", deploy, found, err)
+		}
+	})
 }
 
 func TestReconcileErrors(t *testing.T) {
@@ -378,14 +488,14 @@ func TestReconcileErrors(t *testing.T) {
 		h := setupWithInterceptor(t, interceptor.Funcs{
 			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
 				obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*appsv1.Deployment); ok {
+				if _, ok := obj.(*corev1.Service); ok {
 					return apierrors.NewInternalError(errors.New("boom"))
 				}
 				return cl.Get(ctx, key, obj, opts...)
 			},
 		}, dep, ds)
 
-		_, err := h.Reconcile(ctx, dep, ds)
+		_, err := reconcileServing(ctx, t, h, dep, ds)
 		if err == nil || !apierrors.IsInternalError(err) {
 			t.Errorf("expected a wrapped InternalError, got %T: %v", err, err)
 		}
@@ -400,7 +510,7 @@ func TestReconcileErrors(t *testing.T) {
 			},
 		}, dep, ds)
 
-		_, err := h.Reconcile(ctx, dep, ds)
+		_, err := reconcileServing(ctx, t, h, dep, ds)
 		if err == nil || !apierrors.IsInternalError(err) {
 			t.Errorf("expected a wrapped InternalError, got %T: %v", err, err)
 		}
@@ -450,8 +560,8 @@ func TestReconcileRacedForeignDeploymentNotAdopted(t *testing.T) {
 		t.Fatalf("seeding foreign deployment: %v", err)
 	}
 
-	h := New(c)
-	if _, err := h.Reconcile(ctx, dep, ds); err == nil {
+	h := New(c, c)
+	if _, err := reconcileServing(ctx, t, h, dep, ds); err == nil {
 		t.Fatal("reconcile must fail when a foreign object raced in; unforced apply should conflict, not adopt")
 	}
 

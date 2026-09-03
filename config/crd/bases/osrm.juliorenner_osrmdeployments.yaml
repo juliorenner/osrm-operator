@@ -18,6 +18,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
+    - jsonPath: .status.conditions[?(@.type=="DatasetUpToDate")].status
+      name: DatasetUpToDate
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].reason
       name: Reason
       type: string
@@ -78,18 +81,32 @@ spec:
                       rule: self != 'latest'
                   profile:
                     default: car
-                    description: Profile defines the routing profile to use for the
-                      dataset. Defaults to "car".
+                    description: |-
+                      Profile defines the routing profile to use for the dataset. Defaults to "car".
+                      Together with region it is the endpoint's identity: one OSRMDeployment
+                      serves one region+profile, so changing it means a new CR, not an edit.
                     enum:
                     - car
                     - bicycle
                     - foot
                     type: string
+                    x-kubernetes-validations:
+                    - message: 'spec.dataset.profile is immutable: an OSRMDeployment
+                        serves one region+profile endpoint; recreate the OSRMDeployment
+                        to change it'
+                      rule: self == oldSelf
                   region:
-                    description: Region defines the data region to be made available
-                      by the OSRMDeployment.
+                    description: |-
+                      Region defines the data region to be made available by the OSRMDeployment.
+                      Together with profile it is the endpoint's identity: one OSRMDeployment
+                      serves one region+profile, so changing it means a new CR, not an edit.
                     pattern: ^[a-z-]+(/[a-z-]+)*$
                     type: string
+                    x-kubernetes-validations:
+                    - message: 'spec.dataset.region is immutable: an OSRMDeployment
+                        serves one region+profile endpoint; recreate the OSRMDeployment
+                        to change it'
+                      rule: self == oldSelf
                   sourceDate:
                     description: |-
                       SourceDate is the Geofabrik dated snapshot the dataset is built from, in
@@ -159,7 +176,14 @@ spec:
                   resource; the status of each is one of True, False, or Unknown.
 
                   Condition types:
-                  - "Ready": True while the deployment is serving the desired dataset.
+                  - "Ready": True while the deployment is serving traffic. Serving an older
+                    dataset while a newer one is being prepared still counts as Ready;
+                    dataset-currency lives on "DatasetUpToDate".
+                  - "DatasetUpToDate": True when the served dataset matches the spec's target
+                    dataset; False while the target is not yet served — during the initial
+                    build before anything is served as well as during a later dataset swap —
+                    with a reason naming the phase (e.g. "BuildingDataset", "RollingOut") or
+                    the blocking failure (e.g. "TargetDatasetFailed", "DatasetConflict").
 
                   There is no "Finished" condition: the OSRMDeployment is a long-lived resource
                   that keeps reconciling for as long as it exists, unlike the one-shot
@@ -243,6 +267,13 @@ spec:
                 type: string
               serviceName:
                 description: ServiceName is the name of the Service exposing the deployment.
+                type: string
+              targetDataset:
+                description: |-
+                  TargetDataset is the name of the OSRMDataset the spec currently computes
+                  as the target. It is set while the target differs from the served dataset
+                  (a dataset swap is pending or in progress) and cleared once the served
+                  dataset matches the target.
                 type: string
             type: object
         required:
