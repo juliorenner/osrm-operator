@@ -34,6 +34,9 @@ New and modified code follows these conventions, in priority order:
 3. **Comments carry *why*, never *what*.** State the constraint, invariant, or rejected alternative the
    code can't express — with provenance (ADR number, issue number, upstream bug link) when one exists.
    Delete comments that restate the code. Doc comments on exported symbols state intent, not mechanics.
+   Exception: doc comments on `api/*_types.go` fields become the generated CRD's OpenAPI descriptions
+   (`kubectl explain`), so they are user-facing API documentation — no repo-internal pointers there
+   (no ADR numbers, issue links, or file paths); state the behavior and its reason in plain terms.
 4. **Errors carry context.** Error messages include the offending value and the expectation
    (`fmt.Errorf("dataset %q: snapshot class %q not found", name, class)`), so a log line alone localizes
    the fault. Wrap with `%w` to preserve the chain.
