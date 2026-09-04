@@ -24,6 +24,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].reason
       name: Reason
       type: string
+    - jsonPath: .status.conditions[?(@.type=="DatasetUpToDate")].reason
+      name: SwapReason
+      type: string
     - jsonPath: .spec.dataset.region
       name: Region
       type: string
@@ -184,6 +187,9 @@ spec:
                     build before anything is served as well as during a later dataset swap —
                     with a reason naming the phase (e.g. "BuildingDataset", "RollingOut") or
                     the blocking failure (e.g. "TargetDatasetFailed", "DatasetConflict").
+                    "SwapFailed" means a swap rollout was given up on and the serving pods were
+                    pointed back at the dataset they were already serving; it persists until the
+                    target dataset is rebuilt or spec.dataset names a different one.
 
                   There is no "Finished" condition: the OSRMDeployment is a long-lived resource
                   that keeps reconciling for as long as it exists, unlike the one-shot

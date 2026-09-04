@@ -110,6 +110,9 @@ type OSRMDeploymentStatus struct {
 	//   build before anything is served as well as during a later dataset swap —
 	//   with a reason naming the phase (e.g. "BuildingDataset", "RollingOut") or
 	//   the blocking failure (e.g. "TargetDatasetFailed", "DatasetConflict").
+	//   "SwapFailed" means a swap rollout was given up on and the serving pods were
+	//   pointed back at the dataset they were already serving; it persists until the
+	//   target dataset is rebuilt or spec.dataset names a different one.
 	//
 	// There is no "Finished" condition: the OSRMDeployment is a long-lived resource
 	// that keeps reconciling for as long as it exists, unlike the one-shot
@@ -155,6 +158,10 @@ type OSRMDeploymentStatus struct {
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="DatasetUpToDate",type=string,JSONPath=`.status.conditions[?(@.type=="DatasetUpToDate")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// SwapReason is named rather than a second "Reason" column: the column above is bound
+// to Ready, and two identically headed columns would defeat the point of surfacing the
+// swap state in plain `kubectl get`.
+// +kubebuilder:printcolumn:name="SwapReason",type=string,JSONPath=`.status.conditions[?(@.type=="DatasetUpToDate")].reason`
 // +kubebuilder:printcolumn:name="Region",type=string,JSONPath=`.spec.dataset.region`
 // +kubebuilder:printcolumn:name="Profile",type=string,JSONPath=`.spec.dataset.profile`
 // +kubebuilder:printcolumn:name="SourceDate",type=string,JSONPath=`.spec.dataset.sourceDate`
