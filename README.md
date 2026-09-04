@@ -5,39 +5,43 @@
 
 A Kubernetes operator that manages the full lifecycle of [OSRM](https://github.com/Project-OSRM/osrm-backend)
 (Open Source Routing Machine) servers: map-data download and compilation, storage provisioning,
-rolling upgrades on a user-defined cadence, rollback, and garbage collection.
+serving, zero-downtime dataset upgrades, and garbage collection.
 
-> **Status: early implementation.** The `OSRMDataset` controller runs the full build pipeline
-> end-to-end today — it provisions a build volume, runs the OSRM compile Job (`osrm-extract` +
-> `osrm-contract`), snapshots the result as the dataset's durable artifact, then reclaims the build
-> volume and marks the dataset `Finished`. Serving and the `OSRMDeployment` controller are still in
-> progress. The design is written up as [reviewable proposals](#design--proposals).
+> **Status: both controllers are live.** The `OSRMDataset` controller runs the full build pipeline
+> end-to-end (build volume → compile Job → VolumeSnapshot → cleanup), and the `OSRMDeployment`
+> controller serves compiled datasets (Deployment + Service) with **create-and-swap upgrades**: edit
+> the spec and a new dataset builds in the background while the old one keeps serving, then traffic
+> swaps over and superseded datasets are garbage-collected. Not there yet: automatic upgrade cadence
+> (today an upgrade is a `sourceDate`/`backendVersion` edit) and one-step rollback (rolling back
+> rebuilds the previous dataset). See the [status checklist](#status).
 
 ## What it does
 
-From a user's perspective, you create a single `OSRMDeployment` custom resource — region, profile,
-replicas, backend version, and an upgrade cadence — and the operator handles everything else:
-downloading and compiling the OSM extract, provisioning storage, rolling out the `osrm-routed`
-servers, upgrading on schedule, rolling back on failure, and cleaning up old data. Internally an
+You create a single `OSRMDeployment` custom resource — region, profile, `sourceDate`,
+`backendVersion`, replicas — and the operator handles everything else: downloading and compiling the
+OSM extract, provisioning storage, rolling out the `osrm-routed` servers behind a stable ClusterIP
+Service, swapping to a new dataset when you edit the spec, and cleaning up old data. Internally an
 `OSRMDataset` custom resource represents each immutable build of the map data, identified by its
-Geofabrik **`sourceDate`** (a dated `YYMMDD` snapshot).
+Geofabrik **`sourceDate`** (a dated `YYMMDD` snapshot); editing any dataset-identity field mints a
+new one and swaps to it once built. Exposure beyond the ClusterIP Service (Ingress/Gateway, DNS,
+TLS) is deliberately left to your platform (ADR-0010).
 
 ```mermaid
 flowchart TD
     User([user])
 
-    Deploy["<b>OSRMDeployment (CR)</b> — user-facing<br/><br/>region, profile, replicas, backendVersion,<br/>updateInterval / window, resources"]
+    Deploy["<b>OSRMDeployment (CR)</b> — user-facing<br/><br/>dataset: region, profile, sourceDate, backendVersion<br/>serving: replicas, scheduling · storage"]
 
     Dataset["<b>OSRMDataset (CR)</b> — internal, immutable<br/><br/>region, profile, sourceDate, backendVersion"]
 
     Snapshot["<b>VolumeSnapshot</b><br/>durable artifact — snapshot-per-pod restore"]
     Build["<b>Compile Job</b> + build PVC<br/>transient — reclaimed after snapshot"]
 
-    Serving["<b>Serving resources</b><br/>Deployment + Service + HPA + PDB"]
+    Serving["<b>Serving resources</b><br/>Deployment + ClusterIP Service (port 80 → 5000)"]
 
     User -->|edits| Deploy
-    Deploy -->|creates when due| Dataset
-    Deploy -->|points active dataset| Serving
+    Deploy -->|creates on spec change,<br/>swaps when built| Dataset
+    Deploy -->|points served dataset| Serving
     Dataset -->|owns, transient| Build
     Dataset -->|produces| Snapshot
     Serving -->|restores per-pod from| Snapshot
@@ -62,41 +66,57 @@ make kind-install-snapshot DEV_KIND_CLUSTER=osrm-dev
 #    DEV_KIND_CLUSTER defaults to "kind" — override it with your cluster's name.
 make kind-deploy DEV_KIND_CLUSTER=osrm-dev
 
-# 4. Apply a dataset. `sourceDate` is a Geofabrik dated snapshot (YYMMDD, ~90-day retention);
-#    use a recent one — see https://download.geofabrik.de/europe/monaco.html
+# 4. Apply an OSRMDeployment. `sourceDate` is a Geofabrik dated snapshot (YYMMDD, ~90-day
+#    retention); use a recent one — see https://download.geofabrik.de/europe/monaco.html
 cat <<'EOF' | kubectl apply -f -
 apiVersion: osrm.juliorenner/v1alpha1
-kind: OSRMDataset
+kind: OSRMDeployment
 metadata:
-  name: demo
+  name: monaco
   namespace: default
 spec:
-  region: "europe/monaco"                 # tiny region — compiles in seconds
-  profile: "car"
-  sourceDate: "260724"                    # ← update to a recent snapshot date
+  dataset:
+    region: "europe/monaco"                 # tiny region — compiles in seconds
+    profile: "car"
+    backendVersion: "v6.0.0"                # pinned image tag ("latest" is rejected)
+    sourceDate: "260830"                    # ← update to a recent snapshot date
+  serving:
+    replicas: 1
   storage:
-    storageClassName: csi-hostpath-sc     # snapshot-capable CSI driver (from step 2)
+    storageClassName: csi-hostpath-sc       # snapshot-capable CSI driver (from step 2)
     snapshotClassName: csi-hostpath-snapclass
     size: 2Gi
 EOF
 
-# 5. Watch it go: build PVC binds → compile Job runs osrm-extract + osrm-contract →
-#    VolumeSnapshot taken → build PVC reclaimed → Finished=True (Reason=Succeeded).
-kubectl get osrmdataset demo -w
-kubectl logs -n default -l job-name=demo-compile -f
-kubectl get volumesnapshot demo
+# 5. Watch it go: the operator mints an OSRMDataset (build PVC → compile Job → VolumeSnapshot →
+#    cleanup), then rolls out osrm-routed pods restoring from the snapshot. Ready=True means
+#    serving traffic; status shows which dataset is served.
+kubectl get osrmdeployment monaco -w
+kubectl get osrmdataset                       # the generated <name>-<hash> build
+kubectl get osrmdeployment monaco -o jsonpath='{.status.servedDataset}{"\n"}'
+
+# 6. Route something through it (the Service carries the CR's name; see status.serviceName).
+kubectl port-forward svc/monaco 8080:80 &
+curl 'http://localhost:8080/route/v1/driving/7.4197,43.7307;7.4283,43.7420'
+
+# Upgrade = edit the dataset identity (e.g. bump sourceDate): a new dataset builds while the old
+# one keeps serving, traffic swaps when it's ready, and the old dataset is garbage-collected.
 
 # Teardown
-kubectl delete osrmdataset demo
+kubectl delete osrmdeployment monaco
 make kind-undeploy DEV_KIND_CLUSTER=osrm-dev
 ```
 
-`backendVersion` is optional (defaults to `latest`). For a large region (e.g. a full continent),
-the compile needs far more memory than a Kind node has — start with a tiny region like `europe/monaco`.
+For a large region (e.g. a full continent), the compile needs far more memory than a Kind node has —
+start with a tiny region like `europe/monaco`.
 The **snapshot stack is a hard prerequisite.** The controller sets up a watch on `VolumeSnapshot`
 (`Owns(&VolumeSnapshot{})`), so if the external-snapshotter CRDs (`snapshot.storage.k8s.io`) aren't
 installed the watch informer can't sync and the manager exits — the operator will crash-loop until the
 snapshot stack is present. Install it with `make kind-install-snapshot` (step 2 above) before deploying.
+
+Both pod flavors also take optional `nodeSelector`/`tolerations` (build pods under `spec.dataset`,
+serving pods under `spec.serving`) for tainted or dedicated node pools — see
+[the sample](./config/samples/osrm_v1alpha1_osrmdeployment.yaml).
 
 ### Development
 
@@ -108,26 +128,25 @@ make kind-redeploy DEV_KIND_CLUSTER=<name>   # fast loop: rebuild + reload image
 ```
 
 Use `kind-deploy` (not `kind-redeploy`) whenever CRDs or RBAC change, since it re-runs `make install`/`deploy`.
+The full local-verification runbook (including line-by-line debugging with Delve) is
+[docs/local-testing.md](./docs/local-testing.md).
 
-## Design & proposals
+## Design docs
 
-The full design — architecture, CRD schemas, controllers and reconciliation, update cadence,
-storage strategy, serving/load modes, rollback, and garbage collection — lives as reviewable
-proposals:
-
-- [Proposal 0001 — OSRM Operator](./docs/proposals/0001-osrm-operator.md) — overall architecture and lifecycle.
-- [Proposal 0002 — Storage strategy](./docs/proposals/0002-storage-strategy.md) — snapshot-per-pod via
-  generic ephemeral volumes (supersedes 0001's storage section).
-
-See [docs/proposals](./docs/proposals/) for the index. Follow-up enhancements (MLD support, selectable
-load modes, ingress examples) will be tracked as their own numbered proposals.
+- **[Proposals](./docs/proposals/)** — forward-looking designs, reviewed before implementation:
+  [0001](./docs/proposals/0001-osrm-operator.md) overall architecture and lifecycle,
+  [0002](./docs/proposals/0002-storage-strategy.md) snapshot-per-pod storage strategy,
+  [0003](./docs/proposals/0003-osrmdeployment-api.md) the `OSRMDeployment` API.
+- **[ADRs](./docs/adr/)** — the binding decisions already shipped (status conventions, immutability,
+  pod security, RBAC, server-side apply, exposure boundary, …). Read these before extending the
+  operator.
 
 ## Status
 
-- [x] Design proposals (0001, 0002)
-- [x] Project scaffolding (kubebuilder)
-- [x] `OSRMDataset` controller — build volume + compile Job (Steps 1–2)
-- [x] `OSRMDataset` controller — VolumeSnapshot (Step 3)
-- [x] `OSRMDataset` controller — build-PVC cleanup + terminal state (Step 4)
-- [ ] `OSRMDeployment` controller (rollout, cadence, rollback)
-- [ ] Serving resources (Deployment / Service / HPA / PDB)
+- [x] Design proposals (0001–0003) and ADRs (0001–0012)
+- [x] `OSRMDataset` controller — full build pipeline (build PVC → compile Job → VolumeSnapshot → cleanup)
+- [x] `OSRMDeployment` controller — serving baseline (Deployment + ClusterIP Service, snapshot-per-pod restore)
+- [x] Dataset swap — create-and-swap upgrades on spec edits, with retention-safe garbage collection
+- [x] Node scheduling — `nodeSelector`/`tolerations` for build and serving pods
+- [ ] Automatic upgrade cadence (`updateInterval` / window)
+- [ ] One-step rollback (today: rolling back rebuilds the previous dataset)
