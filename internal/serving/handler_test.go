@@ -219,6 +219,10 @@ func TestReconcileCorrectsServiceDrift(t *testing.T) {
 func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 	ctx := context.Background()
 	dep, ds := newDeployment(), newBuiltDataset()
+	// Include the scheduling pair so its emit path is proven no-op-stable too:
+	// a re-apply that re-encoded either field differently would fail the
+	// deep-equal below.
+	dep.Spec.Serving.NodeSelector, dep.Spec.Serving.Tolerations = servingSchedulingPair()
 
 	// Test-local client: the fake client strips managedFields from returned
 	// objects unless WithReturnManagedFields is set.

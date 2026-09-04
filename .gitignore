@@ -31,3 +31,6 @@ go.work
 
 # Rendered manifests / installer bundle (make kube-linter, build-installer)
 /dist/
+
+# ce-plan artifacts stay local (decision records live in docs/adr and docs/proposals)
+docs/plans/

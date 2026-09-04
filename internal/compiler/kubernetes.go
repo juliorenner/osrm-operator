@@ -108,6 +108,11 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
 					SecurityContext: podSecurityContext(),
+					// Optional scheduling copied verbatim from the dataset spec:
+					// nil stays nil, so an unset pair never appears in the
+					// created Job's pod template.
+					NodeSelector: ds.Spec.NodeSelector,
+					Tolerations:  ds.Spec.Tolerations,
 					Volumes: []corev1.Volume{
 						{
 							Name: buildVolumeName,

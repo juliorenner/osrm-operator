@@ -50,6 +50,13 @@ const (
 	testStorageClassName = "standard"
 	resourceNamespace    = "default"
 	testCSIDriver        = "test.csi.example.com"
+	testRegionMonaco     = "europe/monaco"
+	// Scheduling fixture values: one selector label and taint key, with two
+	// distinct pools so specs can tell the build pair from the serving pair.
+	testPoolLabelKey       = "pool"
+	testSchedulingTaintKey = "dedicated"
+	testBuildPool          = "osrm-build"
+	testServePool          = "osrm-serve"
 )
 
 func unitScheme(t *testing.T) *runtime.Scheme {
