@@ -1670,7 +1670,8 @@ func TestDeploySwapStallRevertsToServedDataset(t *testing.T) {
 	}
 	assertDeployReadyTrue(t, c, dep)
 	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonSwapFailed)
-	for _, want := range []string{targetDS.Name, servedDS.Name, "ProgressDeadlineExceeded"} {
+	for _, want := range []string{targetDS.Name, servedDS.Name, "ProgressDeadlineExceeded",
+		"any edit retries this dataset with no rebuild"} {
 		if !strings.Contains(cond.Message, want) {
 			t.Errorf("SwapFailed message %q does not mention %q", cond.Message, want)
 		}

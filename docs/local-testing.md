@@ -153,64 +153,76 @@ server-side apply restores it. Revert the constant before committing.
 make kind-deploy DEV_KIND_CLUSTER=<slice-3-cluster>
 ```
 
-**Order matters.** Reach a serving deployment per §4b, then advance `sourceDate` and let the new
-dataset finish building *before* removing capacity. Cordoning first blocks the compile Job too — with
-default (unset) scheduling configuration neither it nor the serving pod tolerates a taint — so the
-target never builds, the swap never starts, and nothing can stall. If the deployment pins its pods
-to a tainted pool, use a taint its tolerations do not cover.
+**The operator has to be frozen for this.** A small region compiles in seconds, so the operator
+repoints the pod template the instant the dataset goes Ready — there is no window in which to remove
+capacity by hand. Tainting *first* does not work either: with default scheduling configuration the
+compile Job cannot schedule on a tainted node, so the dataset never builds and no rollout ever
+starts. Scale the manager to zero as soon as it has created the dataset, let the Job finish without
+it, taint, and only then bring it back.
 
 ```bash
-# 1. serving and up to date (per section 4b)
-kubectl --context kind-<name> get osrmdeployments
-
-# 2. start the swap and WAIT for the target dataset to reach Ready
+# 1. serving and up to date (per section 4b), then start the swap
 kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
   -p '{"spec":{"dataset":{"sourceDate":"<newer YYMMDD>"}}}'
-kubectl --context kind-<name> get osrmdatasets -w
 
-# 3. only now make the surge serving pod unschedulable
+# 2. freeze the operator the moment it has created the target dataset
+until TGT=$(kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample \
+    -o jsonpath='{.status.targetDataset}'); [ -n "$TGT" ]; do sleep 0.2; done
+kubectl --context kind-<name> -n osrm-operator-system \
+  scale deployment/osrm-operator-controller-manager --replicas=0
+
+# 3. the compile Job keeps running without the operator; wait it out
+kubectl --context kind-<name> wait --for=condition=complete job/${TGT}-compile --timeout=300s
+
+# 4. remove serving capacity while nothing can repoint
 kubectl --context kind-<name> taint nodes --all osrm-stall=yes:NoSchedule
 
-# 4. watch the swap stall, then revert
+# 5. let the manager itself tolerate the taint, then bring it back
+kubectl --context kind-<name> -n osrm-operator-system patch deployment \
+  osrm-operator-controller-manager -p '{"spec":{"template":{"spec":{"tolerations":[{"key":"osrm-stall","operator":"Equal","value":"yes","effect":"NoSchedule"}]}}}}'
+kubectl --context kind-<name> -n osrm-operator-system \
+  scale deployment/osrm-operator-controller-manager --replicas=1
+
 kubectl --context kind-<name> get osrmdeployments -w
 ```
 
 Expect, in order:
 
-1. The Deployment repoints to the new snapshot; the surge pod stays `Pending` (unschedulable).
-   `DATASETUPTODATE=False` (`RollingOut`), `READY=True` — the old pod is still serving.
-2. After the (shortened) deadline, Kubernetes stamps `ProgressDeadlineExceeded`. Confirm it is
-   there before expecting the revert: `kubectl describe deployment osrmdeployment-sample`.
-3. The operator reverts: the pod template goes back to the **old** snapshot, `SWAPREASON` shows
-   `SwapFailed`, and a `SwapReverted` warning event is emitted once. `READY` stays `True` for the
-   whole exercise — check the serving pod was never restarted or replaced:
+1. The template repoints to the new snapshot and the surge pod stays `Pending` (unschedulable).
+   `SWAPREASON=RollingOut`, `READY=True` — the old pod is still serving.
+2. After the (shortened) deadline Kubernetes stamps `ProgressDeadlineExceeded`. Confirm it before
+   expecting the revert: `kubectl describe deployment osrmdeployment-sample`.
+3. The operator reverts: the template returns to the **old** snapshot, `SWAPREASON` becomes
+   `SwapFailed`, and one `SwapReverted` warning event is emitted. **The serving pod must be the same
+   pod throughout** — same name, same `RESTARTS`, an `AGE` that just keeps growing:
 
 ```bash
 kubectl --context kind-<name> get pods -l osrm.juliorenner/deployment=osrmdeployment-sample
-# the original serving pod's RESTARTS and AGE are unchanged
-
 kubectl --context kind-<name> get events --field-selector reason=SwapReverted
 kubectl --context kind-<name> get osrmdeployments   # SWAPREASON=SwapFailed
 ```
 
 4. No retry: further reconciles leave the template on the old snapshot and emit no further event.
 
-Then re-arm it. Uncordon first — the rebuild needs schedulable capacity:
+Then prove the re-arm. Fix the cause and make any spec edit — the swap retries the dataset that is
+already built, with no recompile:
 
 ```bash
 kubectl --context kind-<name> taint nodes --all osrm-stall=yes:NoSchedule-
-kubectl --context kind-<name> delete osrmdataset <failed-target-name>
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"serving":{"replicas":2}}}'
 kubectl --context kind-<name> get osrmdeployments -w
 ```
 
-The controller recreates the dataset at the same hash name, `SWAPREASON` moves to `BuildingDataset`
-(which is what releases the suppression — there is no separate reset), and once the rebuild is Ready
-the swap is attempted again. A transient `CompileJobConflict`/`SnapshotConflict` while the deleted
-dataset's children finish cascading is expected and self-heals; it is not a defect.
+`SWAPREASON` moves off `SwapFailed` to `RollingOut` and then `UpToDate`, and the dataset list drops
+from two to one as the superseded generation is collected — with no new compile Job at any point.
+Deleting the failed dataset instead also re-arms the swap, but pays a full recompile; the rebuild may
+transiently show a Job or snapshot conflict while the deleted dataset's children finish cascading,
+which self-heals and is not a defect.
 
-> **The retry costs a rebuild.** Deleting the failed dataset cascades its `VolumeSnapshot`, so
-> re-arming recompiles from source even though the data was already built. A cheaper re-arm is
-> tracked as follow-up.
+> **A cluster-side fix alone does not re-arm the swap.** Restoring capacity or uncordoning changes
+> neither the spec nor the dataset, so the suppression holds until you touch the spec (any field) or
+> delete the dataset. Editing the spec is the cheap path — it reuses the dataset already built.
 
 ## 5. Check for RBAC gaps
 

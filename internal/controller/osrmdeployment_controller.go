@@ -584,8 +584,9 @@ func revertingSwapBlocker(liveDeploy *appsv1.Deployment,
 		event:          EventSwapReverted,
 		message: fmt.Sprintf(
 			"Swap to dataset %q was given up on (%s); serving dataset %q instead. "+
-				"Recovery: delete dataset %q to rebuild and retry it (a full recompile), "+
-				"or edit spec.dataset. Inspect the serving Deployment's pods for the cause.",
+				"Inspect the serving Deployment's pods for the cause, then fix it and edit "+
+				"the spec: any edit retries this dataset with no rebuild. Deleting dataset "+
+				"%q also retries it, at the cost of a full recompile.",
 			target.Name, cause, served.Name, target.Name),
 		poll: true,
 	}
