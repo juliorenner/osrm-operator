@@ -284,7 +284,15 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 		t.Fatalf("missing %q apply managedFields entry: second=%v third=%v",
 			fieldManager, secondEntry, thirdEntry)
 	}
-	if !reflect.DeepEqual(secondEntry, thirdEntry) {
+	// Compare everything but Time: the apply timestamp legitimately advances between
+	// the two applies, so including it made this a second-boundary flake. What must
+	// not churn is the set of fields the manager owns.
+	withoutTime := func(e *metav1.ManagedFieldsEntry) metav1.ManagedFieldsEntry {
+		copied := *e
+		copied.Time = nil
+		return copied
+	}
+	if !reflect.DeepEqual(withoutTime(secondEntry), withoutTime(thirdEntry)) {
 		t.Errorf("managedFields entry churned across a no-op reconcile:\nsecond: %+v\nthird:  %+v",
 			secondEntry, thirdEntry)
 	}
