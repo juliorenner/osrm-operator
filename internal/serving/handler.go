@@ -7,6 +7,7 @@ import (
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -113,6 +114,37 @@ func RolloutComplete(deploy *appsv1.Deployment) bool {
 		deploy.Status.UpdatedReplicas >= desired &&
 		deploy.Status.Replicas == desired &&
 		deploy.Status.AvailableReplicas >= desired
+}
+
+// RolloutStalled reports whether the Deployment's *current* rollout has been given
+// up on by the Deployment controller. Reading the ProgressDeadlineExceeded condition
+// alone is not enough, because the condition belongs to the Deployment rather than to
+// a rollout: upstream latches it (DeploymentTimedOut short-circuits on its own reason)
+// and only clears it once replica counters move upward, which a pod-template repoint
+// momentarily prevents — the new ReplicaSet reports zero replicas until its first pod
+// object exists. A timeout from an earlier, unrelated event therefore survives into
+// the next swap, and the very status write that latches it is what wakes this
+// controller's Deployment watch. Two further clauses scope the verdict: the Deployment
+// must have observed the current template, and at least one pod object must exist for
+// it — once one does, upstream has re-evaluated and cleared any stale timeout, so a
+// timeout still standing belongs to this rollout. Available replicas are deliberately
+// not consulted: a stalled rollout still has the previous ReplicaSet's replicas
+// available, which is precisely why the deployment stays Ready. Nil-safe: the caller's
+// serving Deployment is absent until the first apply.
+func RolloutStalled(deploy *appsv1.Deployment) bool {
+	if deploy == nil {
+		return false
+	}
+	if deploy.Status.ObservedGeneration < deploy.Generation || deploy.Status.UpdatedReplicas == 0 {
+		return false
+	}
+	for _, cond := range deploy.Status.Conditions {
+		if cond.Type == appsv1.DeploymentProgressing {
+			return cond.Status == corev1.ConditionFalse &&
+				cond.Reason == progressDeadlineExceededReason
+		}
+	}
+	return false
 }
 
 // DesiredReplicas returns the Deployment's desired replica count, defaulting a nil
