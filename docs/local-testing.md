@@ -132,6 +132,85 @@ again before the build finishes) is deleted the same way, cancelling its compile
 > back to the previous `sourceDate` starts a full rebuild, and terminally fails once that date has
 > left Geofabrik's ~90-day window — verify the date is still published before relying on it.
 
+## 4c. Exercise it — stalled swap auto-reverts (safe swap)
+
+A swap whose rollout can never finish is reverted to the dataset already being served, and reported
+as `SwapFailed`. Kubernetes supplies the verdict — it stamps `Progressing=False
+(ProgressDeadlineExceeded)` after `progressDeadlineSeconds` and then does nothing further — so this
+section is about proving the operator acts on it without losing a serving pod.
+
+Run this on a Kind cluster **dedicated to this exercise**, not a shared dev cluster: it taints every
+node, which would disrupt anything else running there.
+
+**Shorten the deadline first.** The progress deadline is derived from the startup-probe ceiling
+(`servingProgressDeadlineSeconds` in `internal/serving/utils.go`), so a real attempt takes ~35
+minutes. For a dev build only, drop `startupProbeFailureThreshold` to something like `6` (≈1 min
+ceiling) and redeploy. Patching the live Deployment instead does **not** work — the next
+server-side apply restores it. Revert the constant before committing.
+
+```bash
+# after editing internal/serving/utils.go
+make kind-deploy DEV_KIND_CLUSTER=<slice-3-cluster>
+```
+
+**Order matters.** Reach a serving deployment per §4b, then advance `sourceDate` and let the new
+dataset finish building *before* removing capacity. Cordoning first blocks the compile Job too —
+neither it nor the serving pod sets a toleration or nodeSelector — so the target never builds, the
+swap never starts, and nothing can stall.
+
+```bash
+# 1. serving and up to date (per section 4b)
+kubectl --context kind-<name> get osrmdeployments
+
+# 2. start the swap and WAIT for the target dataset to reach Ready
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"dataset":{"sourceDate":"<newer YYMMDD>"}}}'
+kubectl --context kind-<name> get osrmdatasets -w
+
+# 3. only now make the surge serving pod unschedulable
+kubectl --context kind-<name> taint nodes --all osrm-stall=yes:NoSchedule
+
+# 4. watch the swap stall, then revert
+kubectl --context kind-<name> get osrmdeployments -w
+```
+
+Expect, in order:
+
+1. The Deployment repoints to the new snapshot; the surge pod stays `Pending` (unschedulable).
+   `DATASETUPTODATE=False` (`RollingOut`), `READY=True` — the old pod is still serving.
+2. After the (shortened) deadline, Kubernetes stamps `ProgressDeadlineExceeded`. Confirm it is
+   there before expecting the revert: `kubectl describe deployment osrmdeployment-sample`.
+3. The operator reverts: the pod template goes back to the **old** snapshot, `SWAPREASON` shows
+   `SwapFailed`, and a `SwapReverted` warning event is emitted once. `READY` stays `True` for the
+   whole exercise — check the serving pod was never restarted or replaced:
+
+```bash
+kubectl --context kind-<name> get pods -l osrm.juliorenner/deployment=osrmdeployment-sample
+# the original serving pod's RESTARTS and AGE are unchanged
+
+kubectl --context kind-<name> get events --field-selector reason=SwapReverted
+kubectl --context kind-<name> get osrmdeployments   # SWAPREASON=SwapFailed
+```
+
+4. No retry: further reconciles leave the template on the old snapshot and emit no further event.
+
+Then re-arm it. Uncordon first — the rebuild needs schedulable capacity:
+
+```bash
+kubectl --context kind-<name> taint nodes --all osrm-stall=yes:NoSchedule-
+kubectl --context kind-<name> delete osrmdataset <failed-target-name>
+kubectl --context kind-<name> get osrmdeployments -w
+```
+
+The controller recreates the dataset at the same hash name, `SWAPREASON` moves to `BuildingDataset`
+(which is what releases the suppression — there is no separate reset), and once the rebuild is Ready
+the swap is attempted again. A transient `CompileJobConflict`/`SnapshotConflict` while the deleted
+dataset's children finish cascading is expected and self-heals; it is not a defect.
+
+> **The retry costs a rebuild.** Deleting the failed dataset cascades its `VolumeSnapshot`, so
+> re-arming recompiles from source even though the data was already built. A cheaper re-arm is
+> tracked as follow-up.
+
 ## 5. Check for RBAC gaps
 
 ```bash
