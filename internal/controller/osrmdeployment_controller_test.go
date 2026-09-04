@@ -88,6 +88,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			By("Reconciling the created resource")
 			controllerReconciler := &OSRMDeploymentReconciler{
 				Client:         k8sClient,
+				APIReader:      k8sClient,
 				Scheme:         k8sClient.Scheme(),
 				StorageHandler: storage.New(k8sClient, k8sClient.Scheme()),
 				DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),

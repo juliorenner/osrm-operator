@@ -202,6 +202,7 @@ func main() {
 	}
 	if err := (&controller.OSRMDeploymentReconciler{
 		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
 		Scheme:         mgr.GetScheme(),
 		StorageHandler: storageHandler,
 		DatasetHandler: dataset.New(mgr.GetClient(), mgr.GetScheme()),

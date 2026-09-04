@@ -44,6 +44,9 @@ import (
 // OSRMDeploymentReconciler reconciles a OSRMDeployment object
 type OSRMDeploymentReconciler struct {
 	client.Client
+	// APIReader bypasses the informer cache for the CR read at the top of every
+	// pass. See Reconcile for why the cache cannot be trusted there.
+	APIReader      client.Reader
 	Scheme         *runtime.Scheme
 	StorageHandler *storage.StorageHandler
 	DatasetHandler *dataset.Handler
@@ -83,6 +86,12 @@ const (
 	DeployReasonBuildingDataset     OSRMDeploymentConditionReason = "BuildingDataset"
 	DeployReasonRollingOut          OSRMDeploymentConditionReason = "RollingOut"
 	DeployReasonTargetDatasetFailed OSRMDeploymentConditionReason = "TargetDatasetFailed"
+
+	// DeployReasonSwapFailed marks a swap rollout the Deployment controller gave up
+	// on: the serving pods were pointed back at the dataset they were already
+	// serving. It doubles as the retry suppression — while it is the persisted
+	// reason for the current target, the swap is not attempted again.
+	DeployReasonSwapFailed OSRMDeploymentConditionReason = "SwapFailed"
 )
 
 type OSRMDeploymentEvent string
@@ -98,6 +107,11 @@ const (
 	// EventDatasetDeleteFailed reports a failed garbage-collection delete of a
 	// superseded dataset; the reconcile backs off with an error and retries.
 	EventDatasetDeleteFailed OSRMDeploymentEvent = "DatasetDeleteFailed"
+
+	// EventSwapReverted reports the one-time revert of a stalled swap. Only the pass
+	// that reverts carries it; later suppressed passes leave the blocker's event
+	// empty, so a single action is not re-announced on every terminal poll.
+	EventSwapReverted OSRMDeploymentEvent = "SwapReverted"
 )
 
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments,verbs=get;list;watch
@@ -133,8 +147,14 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	logger.Info("Reconciling OSRMDeployment")
 
+	// Read through the API reader, never the cache. The serving apply happens before
+	// the deferred status patch below, so the Deployment's watch event can wake the
+	// next pass before that patch reaches the informer. A stale CR would hide a
+	// just-written SwapFailed — the pass would repoint at the dataset that just
+	// failed — and, because the patch base is a MergeFrom of that stale object with
+	// no optimistic lock, would silently overwrite the verdict it failed to see.
 	dep := &osrmv1alpha1.OSRMDeployment{}
-	if err := r.Get(ctx, req.NamespacedName, dep); err != nil {
+	if err := r.APIReader.Get(ctx, req.NamespacedName, dep); err != nil {
 		if apierrors.IsNotFound(err) {
 			logger.Info("OSRMDeployment resource not found, ignoring since object must be deleted")
 			return ctrl.Result{}, nil
@@ -425,8 +445,7 @@ func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 	}
 	if !serving.RolloutComplete(deploy) {
 		r.updateSwapState(dep, nil)
-		r.setReady(dep, metav1.ConditionFalse, DeployReasonDeploying,
-			"Waiting for the serving Deployment to become available")
+		r.setReady(dep, metav1.ConditionFalse, DeployReasonDeploying, initialDeployMessage(deploy))
 		// No requeue: the Owns(Deployment) watch wakes us on rollout progress.
 		return r.finishWithDatasetGC(ctx, dep, view, deploy, priorTargetDataset, ctrl.Result{})
 	}
@@ -438,6 +457,17 @@ func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 	return r.finishWithDatasetGC(ctx, dep, view, deploy, priorTargetDataset, ctrl.Result{})
 }
 
+// initialDeployMessage describes a first rollout that has not converged. There is
+// nothing served to revert to, so a timed-out first rollout keeps the Deploying reason
+// — but relays the Deployment's own Progressing reason and message, so a rollout that
+// is going nowhere is distinguishable from one still on its way.
+func initialDeployMessage(deploy *appsv1.Deployment) string {
+	if reason, message := serving.RolloutProgress(deploy); serving.RolloutStalled(deploy) {
+		return fmt.Sprintf("The serving Deployment is not progressing (%s: %s)", reason, message)
+	}
+	return "Waiting for the serving Deployment to become available"
+}
+
 // reconcileWhileServing handles the something-is-served mode: the serving apply
 // always runs — fed by the built target when it is ready to swap in, by the served
 // dataset otherwise — Ready reflects only the serving side, and target-side blockers
@@ -445,12 +475,7 @@ func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment, view passState, served, target *osrmv1alpha1.OSRMDataset,
 	blocker *targetBlocker, priorTargetDataset string) (ctrl.Result, error) {
-	applyDataset := served
-	if blocker == nil {
-		// The target is built: repoint the pod template, starting the rollout. The
-		// old ReplicaSet keeps serving until it completes (maxUnavailable 0).
-		applyDataset = target
-	}
+	applyDataset, blocker := classifyServingPayload(dep, view, served, target, blocker)
 
 	deploy, ok, res, err := r.applyServing(ctx, dep, view, applyDataset)
 	if !ok {
@@ -470,6 +495,81 @@ func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
 		result = blockerResult(blocker)
 	}
 	return r.finishWithDatasetGC(ctx, dep, view, deploy, priorTargetDataset, result)
+}
+
+// classifyServingPayload picks the dataset the serving apply is fed while something
+// is already served, and the blocker (if any) explaining why it is not the target.
+// The branch order is the contract, not an implementation detail:
+//
+//  1. A target-side blocker keeps serving what already runs. Its reason write is also
+//     what releases a previous SwapFailed suppression — deliberately no reset code,
+//     because updateSwapState is the single writer of that state (ADR-0001).
+//  2. A suppression recorded against this same target keeps serving, silently: the
+//     swap was already given up on and retrying it would restart a doomed rollout.
+//  3. A rollout toward the target that the Deployment controller gave up on reverts
+//     the pod template to the served dataset, once, with a warning event.
+//  4. Otherwise the built target is applied and the rollout proceeds.
+func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
+	served, target *osrmv1alpha1.OSRMDataset,
+	blocker *targetBlocker) (*osrmv1alpha1.OSRMDataset, *targetBlocker) {
+	if blocker != nil {
+		return served, blocker
+	}
+	if swapAlreadyReverted(dep, target) {
+		return served, swapFailedBlocker(view.liveDeploy, served, target, false)
+	}
+	if servingTemplateTargets(view.liveDeploy, target) && serving.RolloutStalled(view.liveDeploy) {
+		return served, swapFailedBlocker(view.liveDeploy, served, target, true)
+	}
+	// The target is built: repoint the pod template, starting the rollout. The old
+	// ReplicaSet keeps serving until it completes (maxUnavailable 0).
+	return target, nil
+}
+
+// swapAlreadyReverted reports whether this pass's target is the one a previous pass
+// gave up on. The persisted DatasetUpToDate reason carries the verdict and
+// status.targetDataset records which dataset it was about; scoping to both keeps a
+// stale verdict from suppressing a swap to some other dataset.
+func swapAlreadyReverted(dep *osrmv1alpha1.OSRMDeployment, target *osrmv1alpha1.OSRMDataset) bool {
+	cond := meta.FindStatusCondition(dep.Status.Conditions, string(ConditionDatasetUpToDate))
+	return cond != nil &&
+		cond.Reason == string(DeployReasonSwapFailed) &&
+		dep.Status.TargetDataset == target.Name
+}
+
+// servingTemplateTargets reports whether the live pod template already restores from
+// the target's snapshot — i.e. a rollout toward the target is what is under way. Without
+// it, a timeout belonging to some earlier rollout would condemn a swap that has not
+// started.
+func servingTemplateTargets(liveDeploy *appsv1.Deployment, target *osrmv1alpha1.OSRMDataset) bool {
+	name, ok := serving.ServedSnapshotName(liveDeploy)
+	return ok && name == snapshot.GetSnapshotName(target.Name)
+}
+
+// swapFailedBlocker builds the SwapFailed state. The message is identical whether the
+// swap is being reverted now or was reverted earlier, so the condition does not churn
+// across the terminal poll; only the event differs, so the one-time action is
+// announced once (KTD4).
+func swapFailedBlocker(liveDeploy *appsv1.Deployment, served, target *osrmv1alpha1.OSRMDataset,
+	reverting bool) *targetBlocker {
+	cause := "the rollout timed out"
+	if reason, message := serving.RolloutProgress(liveDeploy); reason != "" {
+		cause = fmt.Sprintf("%s: %s", reason, message)
+	}
+	blocker := &targetBlocker{
+		upToDateReason: DeployReasonSwapFailed,
+		readyReason:    DeployReasonSwapFailed,
+		message: fmt.Sprintf(
+			"Swap to dataset %q was given up on (%s); serving dataset %q instead. "+
+				"Recovery: delete dataset %q to rebuild and retry it (a full recompile), "+
+				"or edit spec.dataset. Inspect the serving Deployment's pods for the cause.",
+			target.Name, cause, served.Name, target.Name),
+		poll: true,
+	}
+	if reverting {
+		blocker.event = EventSwapReverted
+	}
+	return blocker
 }
 
 // applyServing runs the serving apply both modes share: reconcile the serving

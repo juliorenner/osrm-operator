@@ -114,6 +114,7 @@ func newDeployReconcilerWithUncached(c client.Client, uncached client.Reader,
 	s *runtime.Scheme, rec events.EventRecorder) *OSRMDeploymentReconciler {
 	return &OSRMDeploymentReconciler{
 		Client:         c,
+		APIReader:      uncached,
 		Scheme:         s,
 		StorageHandler: storage.New(c, s),
 		DatasetHandler: dataset.New(c, s),
@@ -1596,5 +1597,245 @@ func TestDeployMidSwapTargetConflictKeepsServing(t *testing.T) {
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonDatasetConflict)
 	if e := drainEvent(rec); !strings.Contains(e, string(EventDatasetConflict)) {
 		t.Errorf("event %q should mention %q", e, EventDatasetConflict)
+	}
+}
+
+// stalledStatus is a serving Deployment the Deployment controller has given up on:
+// the timed-out Progressing condition, the current template observed, and one pod
+// object for it. AvailableReplicas stays 1 so the old ReplicaSet is still serving —
+// which is why Ready must stay True through a stalled swap.
+func stalledStatus(updatedReplicas int32) appsv1.DeploymentStatus {
+	return appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           2,
+		UpdatedReplicas:    updatedReplicas,
+		AvailableReplicas:  1,
+		Conditions: []appsv1.DeploymentCondition{{
+			Type:    appsv1.DeploymentProgressing,
+			Status:  corev1.ConditionFalse,
+			Reason:  "ProgressDeadlineExceeded",
+			Message: `ReplicaSet "osrmdeployment-sample-7d4f9c" has timed out progressing.`,
+		}},
+	}
+}
+
+// markSwapFailed seeds the persisted state a previous pass's revert leaves behind:
+// the SwapFailed reason plus the target it was recorded against. Together they are
+// the retry suppression — there is no status field.
+func markSwapFailed(dep *osrmv1alpha1.OSRMDeployment, targetName string) {
+	dep.Status.TargetDataset = targetName
+	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
+		Type:    string(ConditionDatasetUpToDate),
+		Status:  metav1.ConditionFalse,
+		Reason:  string(DeployReasonSwapFailed),
+		Message: "Swap to the target dataset was given up on; serving the previous dataset",
+	})
+}
+
+// AE1: the target is built and its rollout has timed out — the pod template goes
+// back to the served dataset, Ready stays True, and the failure lands on
+// DatasetUpToDate with a warning event and a terminal poll.
+func TestDeploySwapStallRevertsToServedDataset(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	// The rollout is toward the target, and it has timed out.
+	live := liveServingDeployment(dep, targetDS, 2, stalledStatus(1))
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the served dataset's %q (the revert)",
+			ref, snapshot.GetSnapshotName(servedDS.Name))
+	}
+	assertDeployReadyTrue(t, c, dep)
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonSwapFailed)
+	for _, want := range []string{targetDS.Name, servedDS.Name, "ProgressDeadlineExceeded"} {
+		if !strings.Contains(cond.Message, want) {
+			t.Errorf("SwapFailed message %q does not mention %q", cond.Message, want)
+		}
+	}
+	if e := drainEvent(rec); !strings.Contains(e, string(EventSwapReverted)) {
+		t.Errorf("expected a %s warning event, got %q", EventSwapReverted, e)
+	}
+}
+
+// AE2: once reverted, the swap is not retried — and the one-time revert is not
+// re-announced as an event on every later pass.
+func TestDeploySwapFailedSuppressesRetry(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	markSwapFailed(dep, targetDS.Name)
+	// The revert already landed: the template is back on the served dataset and the
+	// Deployment is no longer stalled.
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the served dataset's %q (no retry)",
+			ref, snapshot.GetSnapshotName(servedDS.Name))
+	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonSwapFailed)
+	if e := drainEvent(rec); e != "" {
+		t.Errorf("expected no event while merely suppressed, got %q", e)
+	}
+}
+
+// AE3/AE4 and KTD3's no-reset-code claim: an unbuilt target writes its own reason
+// through the single writer, which is what releases the suppression.
+func TestDeploySwapFailedReleasedByUnbuiltTarget(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetName := dataset.GetTargetDatasetName(dep)
+	markSwapFailed(dep, targetName)
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	// No target dataset object: the pass recreates it unbuilt, exactly as a
+	// delete-and-recreate recovery does.
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the served dataset's %q", ref,
+			snapshot.GetSnapshotName(servedDS.Name))
+	}
+}
+
+// AE5: a timeout left over from the previous attempt must not condemn a re-armed
+// target — the template still references the served dataset, so no rollout toward
+// the target has even started.
+func TestDeployStallIgnoredWhenTemplateStillOnServedDataset(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, servedDS, 2, stalledStatus(1))
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the target's %q (the swap should proceed)",
+			ref, snapshot.GetSnapshotName(targetDS.Name))
+	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+}
+
+// AE6: the zero-updated-replicas window is exactly where a latched timeout from an
+// unrelated event survives a template repoint, so the verdict must not fire there.
+func TestDeployStallIgnoredWithoutAnUpdatedReplica(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, targetDS, 2, stalledStatus(0))
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the target's %q (no verdict yet)",
+			ref, snapshot.GetSnapshotName(targetDS.Name))
+	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+}
+
+// The pass right after a revert reads the CR through the API reader, because the
+// revert's Deployment apply precedes the deferred status patch: a cached read would
+// still show RollingOut, miss the suppression, and repoint straight back at the
+// dataset that just failed.
+func TestDeploySwapSuppressionReadsThroughAPIReader(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	// The cached view lags: no SwapFailed yet.
+	cached := deployFakeClientBuilder(s).
+		WithObjects(dep.DeepCopy(), wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+	// The API server already has the revert's status patch.
+	fresh := dep.DeepCopy()
+	markSwapFailed(fresh, targetDS.Name)
+	uncached := deployFakeClientBuilder(s).WithObjects(fresh).Build()
+
+	rec := events.NewFakeRecorder(10)
+	r := newDeployReconcilerWithUncached(cached, uncached, s, rec)
+	if _, err := reconcileDeploy(t, r, dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, cached, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the served dataset's %q — the stale cached "+
+			"reason must not resurrect the failed swap", ref, snapshot.GetSnapshotName(servedDS.Name))
+	}
+}
+
+// R31: nothing is served yet, so there is nothing to revert to. The first rollout
+// keeps the Deploying reason, but relays why it is not progressing.
+func TestDeployInitialRolloutStallRelaysProgressReason(t *testing.T) {
+	dep := unitOSRMDeployment()
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, targetDS, 2, stalledStatus(1))
+	live.Status.AvailableReplicas = 1
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	got := getDeploy(t, c, dep)
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionReady))
+	if cond == nil {
+		t.Fatal("expected a Ready condition")
+	}
+	if cond.Reason != string(DeployReasonDeploying) {
+		t.Errorf("Ready reason = %q, want %q (no new reason for the first rollout)",
+			cond.Reason, DeployReasonDeploying)
+	}
+	if !strings.Contains(cond.Message, "ProgressDeadlineExceeded") {
+		t.Errorf("Deploying message %q should relay the Deployment's Progressing reason", cond.Message)
 	}
 }

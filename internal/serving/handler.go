@@ -147,6 +147,23 @@ func RolloutStalled(deploy *appsv1.Deployment) bool {
 	return false
 }
 
+// RolloutProgress returns the Deployment's own Progressing reason and message, so a
+// caller can relay why a rollout is not advancing instead of inventing a cause. Both
+// are empty when the Deployment or the condition is absent. The Deployment controller
+// only ever reports a timeout notice here (e.g. `ReplicaSet "x" has timed out
+// progressing.`), never a root cause — the pod events carry that.
+func RolloutProgress(deploy *appsv1.Deployment) (reason, message string) {
+	if deploy == nil {
+		return "", ""
+	}
+	for _, cond := range deploy.Status.Conditions {
+		if cond.Type == appsv1.DeploymentProgressing {
+			return cond.Reason, cond.Message
+		}
+	}
+	return "", ""
+}
+
 // DesiredReplicas returns the Deployment's desired replica count, defaulting a nil
 // spec.replicas exactly as the API server would. Single owner of that default so
 // rollout completion and availability messages can never disagree on "desired".
