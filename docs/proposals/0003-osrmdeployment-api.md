@@ -153,7 +153,7 @@ each with a distinct reconcile response:
 
 | Class                  | Fields                                    | Trigger                     | Response                                                       |
 | ---------------------- | ----------------------------------------- | --------------------------- | -------------------------------------------------------------- |
-| **Dataset-definition** | `spec.dataset.backendVersion`             | Spec edit (declared intent) | **Immediate** rebuild of the target dataset + safe swap        |
+| **Dataset-definition** | `spec.dataset.backendVersion`, `spec.dataset.nodeSelector`, `spec.dataset.tolerations` | Spec edit (declared intent) | **Immediate** rebuild of the target dataset + safe swap        |
 | **Data-freshness**     | the *served* date advancing               | `updateSchedule` tick only  | Resolve latest upstream date; swap only if newer than served   |
 | **Serving-config**     | `spec.serving.*`                          | Spec edit                   | In-place update of the serving Deployment/Service (SSA); never a swap |
 

@@ -1,10 +1,170 @@
 package dataset
 
 import (
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
+
+// A deployment with no scheduling fields must keep producing the exact dataset
+// name the pre-scheduling algorithm produced: the name is the dataset's identity,
+// so a byte-level change here re-mints (and multi-hour rebuilds) every existing
+// deployment's dataset on operator upgrade. The expected name is the literal the
+// pre-scheduling algorithm emitted for this pinned tuple — never recompute it
+// from the code under test.
+func TestGetTargetDatasetNameStableWithoutScheduling(t *testing.T) {
+	dep := &osrmv1alpha1.OSRMDeployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "croatia-routing"},
+		Spec: osrmv1alpha1.OSRMDeploymentSpec{
+			Dataset: osrmv1alpha1.DatasetSpec{
+				Region:         "europe/croatia",
+				Profile:        "car",
+				SourceDate:     "260711",
+				BackendVersion: "v6.1.0",
+			},
+		},
+	}
+
+	// sha256("europe/croatia|car|260711|v6.1.0")[:10] as of the pre-scheduling algorithm.
+	const want = "croatia-routing-796e214268"
+	if got := GetTargetDatasetName(dep); got != want {
+		t.Errorf("GetTargetDatasetName = %q, want the pre-scheduling literal %q "+
+			"(a change re-mints every fleet's dataset on upgrade)", got, want)
+	}
+}
+
+const (
+	// poolLabelKey with buildPoolValue/servePoolValue form the representative
+	// node-pool selectors the scheduling tests target.
+	poolLabelKey   = "pool"
+	buildPoolValue = "build"
+	servePoolValue = "serve"
+)
+
+// schedulingToleration returns a representative dedicated-pool toleration
+// targeting the given pool value.
+func schedulingToleration(value string) corev1.Toleration {
+	return corev1.Toleration{
+		Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: value,
+		Effect: corev1.TaintEffectNoSchedule,
+	}
+}
+
+// The spec.dataset scheduling pair is part of the dataset identity: an edit must
+// mint a new name (rebuild + swap), while equal content must always mint the same
+// name regardless of map insertion order (canonical encoding).
+func TestGetTargetDatasetNameSchedulingSensitivity(t *testing.T) {
+	base := newDeployment()
+	baseName := GetTargetDatasetName(base)
+
+	withSelector := newDeployment()
+	withSelector.Spec.Dataset.NodeSelector = map[string]string{poolLabelKey: buildPoolValue, "zone": "a"}
+	selectorName := GetTargetDatasetName(withSelector)
+	if selectorName == baseName {
+		t.Error("adding a nodeSelector must change the dataset name")
+	}
+
+	// Same selector content inserted in the opposite order must hash identically.
+	reordered := newDeployment()
+	reordered.Spec.Dataset.NodeSelector = map[string]string{}
+	reordered.Spec.Dataset.NodeSelector["zone"] = "a"
+	reordered.Spec.Dataset.NodeSelector[poolLabelKey] = buildPoolValue
+	if got := GetTargetDatasetName(reordered); got != selectorName {
+		t.Errorf("equal selector content hashed differently: %q vs %q", got, selectorName)
+	}
+
+	withToleration := newDeployment()
+	withToleration.Spec.Dataset.Tolerations = []corev1.Toleration{schedulingToleration(buildPoolValue)}
+	tolerationName := GetTargetDatasetName(withToleration)
+	if tolerationName == baseName {
+		t.Error("adding a toleration must change the dataset name")
+	}
+
+	changed := newDeployment()
+	changed.Spec.Dataset.Tolerations = []corev1.Toleration{schedulingToleration(servePoolValue)}
+	if got := GetTargetDatasetName(changed); got == tolerationName {
+		t.Error("different toleration content must change the dataset name")
+	}
+
+	timed := schedulingToleration(buildPoolValue)
+	timed.Effect = corev1.TaintEffectNoExecute
+	timed.TolerationSeconds = ptr.To(int64(30))
+	seconds := newDeployment()
+	seconds.Spec.Dataset.Tolerations = []corev1.Toleration{timed}
+	if got := GetTargetDatasetName(seconds); got == tolerationName {
+		t.Error("a toleration differing in effect/tolerationSeconds must change the dataset name")
+	}
+}
+
+// The scheduling encoding must be injective: distinct scheduling content must
+// never collide into one dataset name, or two different scheduling intents would
+// silently share a single dataset. Each pair below embeds the encoder's own
+// delimiters inside a component, which makes plain delimiter concatenation
+// collide.
+func TestGetTargetDatasetNameSchedulingInjective(t *testing.T) {
+	t.Run("nodeSelector value embedding the entry delimiters", func(t *testing.T) {
+		// Plain "k=v" joined with "," renders both selectors as `a=b,c=d`.
+		one := newDeployment()
+		one.Spec.Dataset.NodeSelector = map[string]string{"a": "b,c=d"}
+		two := newDeployment()
+		two.Spec.Dataset.NodeSelector = map[string]string{"a": "b", "c": "d"}
+		if GetTargetDatasetName(one) == GetTargetDatasetName(two) {
+			t.Error("distinct nodeSelector content must not mint the same dataset name")
+		}
+	})
+
+	t.Run("toleration value embedding the field delimiters", func(t *testing.T) {
+		// Plain "/"-joined fields with ","-joined items render both lists as
+		// `k/Equal/v/NoSchedule/,k2/Exists///`: one value carrying the
+		// delimiters impersonates a whole second toleration.
+		one := newDeployment()
+		one.Spec.Dataset.Tolerations = []corev1.Toleration{{
+			Key: "k", Operator: corev1.TolerationOpEqual, Value: "v/NoSchedule/,k2/Exists/",
+		}}
+		two := newDeployment()
+		two.Spec.Dataset.Tolerations = []corev1.Toleration{
+			{
+				Key: "k", Operator: corev1.TolerationOpEqual, Value: "v",
+				Effect: corev1.TaintEffectNoSchedule,
+			},
+			{Key: "k2", Operator: corev1.TolerationOpExists},
+		}
+		if GetTargetDatasetName(one) == GetTargetDatasetName(two) {
+			t.Error("distinct toleration content must not mint the same dataset name")
+		}
+	})
+}
+
+// Editing the serving pair is a serving-config change (in-place rollout), never a
+// dataset-definition change: it must not move the dataset name, while the same
+// edit on spec.dataset must.
+func TestGetTargetDatasetNameIgnoresServingScheduling(t *testing.T) {
+	pairSelector := map[string]string{poolLabelKey: servePoolValue}
+	pairTolerations := []corev1.Toleration{schedulingToleration(servePoolValue)}
+
+	base := newDeployment()
+	baseName := GetTargetDatasetName(base)
+
+	servingEdit := newDeployment()
+	servingEdit.Spec.Serving.NodeSelector = pairSelector
+	servingEdit.Spec.Serving.Tolerations = pairTolerations
+	if got := GetTargetDatasetName(servingEdit); got != baseName {
+		t.Errorf("a spec.serving scheduling edit must not change the dataset name: %q vs %q", got, baseName)
+	}
+
+	datasetEdit := newDeployment()
+	datasetEdit.Spec.Dataset.NodeSelector = pairSelector
+	datasetEdit.Spec.Dataset.Tolerations = pairTolerations
+	if got := GetTargetDatasetName(datasetEdit); got == baseName {
+		t.Error("a spec.dataset scheduling edit must change the dataset name")
+	}
+}
 
 func TestGetTargetDatasetName(t *testing.T) {
 	dep := newDeployment()
@@ -33,6 +193,41 @@ func TestGetTargetDatasetName(t *testing.T) {
 	if ok, _ := regexp.MatchString(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, got); !ok {
 		t.Errorf("name %q is not a valid DNS label", got)
 	}
+}
+
+// The spec.dataset scheduling pair must land verbatim on the minted dataset —
+// that copy is what actually places the compile Job's pod — and an empty pair
+// must stay empty (nil), not materialize as empty collections.
+func TestBuildTargetDatasetCopiesScheduling(t *testing.T) {
+	dep := newDeployment()
+	dep.Spec.Dataset.NodeSelector = map[string]string{poolLabelKey: buildPoolValue}
+	timed := schedulingToleration(buildPoolValue)
+	timed.TolerationSeconds = ptr.To(int64(30))
+	dep.Spec.Dataset.Tolerations = []corev1.Toleration{timed}
+
+	ds, err := BuildTargetDataset(dep, GetTargetDatasetName(dep), buildScheme(t))
+	if err != nil {
+		t.Fatalf("BuildTargetDataset: %v", err)
+	}
+	if !reflect.DeepEqual(ds.Spec.NodeSelector, dep.Spec.Dataset.NodeSelector) {
+		t.Errorf("nodeSelector = %v, want %v", ds.Spec.NodeSelector, dep.Spec.Dataset.NodeSelector)
+	}
+	if !reflect.DeepEqual(ds.Spec.Tolerations, dep.Spec.Dataset.Tolerations) {
+		t.Errorf("tolerations = %v, want %v", ds.Spec.Tolerations, dep.Spec.Dataset.Tolerations)
+	}
+
+	t.Run("empty pair stays empty", func(t *testing.T) {
+		ds, err := BuildTargetDataset(newDeployment(), GetTargetDatasetName(newDeployment()), buildScheme(t))
+		if err != nil {
+			t.Fatalf("BuildTargetDataset: %v", err)
+		}
+		if ds.Spec.NodeSelector != nil {
+			t.Errorf("nodeSelector = %v, want nil", ds.Spec.NodeSelector)
+		}
+		if ds.Spec.Tolerations != nil {
+			t.Errorf("tolerations = %v, want nil", ds.Spec.Tolerations)
+		}
+	})
 }
 
 func TestGetTargetDatasetNameTrimsTrailingHyphen(t *testing.T) {

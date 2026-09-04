@@ -170,10 +170,49 @@ func BuildServingDeployment(osrmDeployment *v1alpha1.OSRMDeployment,
 					WithMaxUnavailable(intstr.FromInt32(0)))).
 			WithTemplate(corev1ac.PodTemplateSpec().
 				WithLabels(labels).
-				WithSpec(corev1ac.PodSpec().
-					WithSecurityContext(podSecurityContext()).
-					WithVolumes(datasetVolume(osrmDeployment, ds, labels)).
-					WithContainers(servingContainer(ds)))))
+				WithSpec(servingPodSpec(osrmDeployment, ds, labels))))
+}
+
+// servingPodSpec builds the serving pod spec. The spec.serving scheduling pair is
+// emitted only when set: an asserted-but-empty collection would still be an
+// operator-owned field in the SSA payload, whereas omitting it lets a cleared pair
+// actually drop off the live object and unpin the pods.
+func servingPodSpec(osrmDeployment *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
+	labels map[string]string) *corev1ac.PodSpecApplyConfiguration {
+	spec := corev1ac.PodSpec().
+		WithSecurityContext(podSecurityContext()).
+		WithVolumes(datasetVolume(osrmDeployment, ds, labels)).
+		WithContainers(servingContainer(ds))
+
+	serving := osrmDeployment.Spec.Serving
+	if len(serving.NodeSelector) > 0 {
+		spec.WithNodeSelector(serving.NodeSelector)
+	}
+	if len(serving.Tolerations) > 0 {
+		spec.WithTolerations(tolerationApplyConfigurations(serving.Tolerations)...)
+	}
+	return spec
+}
+
+// tolerationApplyConfigurations converts API tolerations to their
+// apply-configuration counterparts field by field. Unset scalar fields are copied
+// as-is: pod tolerations treat an empty key, operator, value, or effect as their
+// documented defaults, and the tolerations list is atomic under server-side apply,
+// so the operator owns the whole list regardless of which item fields are set.
+func tolerationApplyConfigurations(tolerations []corev1.Toleration) []*corev1ac.TolerationApplyConfiguration {
+	out := make([]*corev1ac.TolerationApplyConfiguration, 0, len(tolerations))
+	for _, t := range tolerations {
+		ac := corev1ac.Toleration().
+			WithKey(t.Key).
+			WithOperator(t.Operator).
+			WithValue(t.Value).
+			WithEffect(t.Effect)
+		if t.TolerationSeconds != nil {
+			ac = ac.WithTolerationSeconds(*t.TolerationSeconds)
+		}
+		out = append(out, ac)
+	}
+	return out
 }
 
 // datasetVolume is the generic ephemeral volume every serving pod restores its own

@@ -22,6 +22,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -60,7 +61,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 					},
 					Spec: osrmv1alpha1.OSRMDeploymentSpec{
 						Dataset: osrmv1alpha1.DatasetSpec{
-							Region:         "europe/monaco",
+							Region:         testRegionMonaco,
 							Profile:        testProfileCar,
 							BackendVersion: "v6.0.0",
 							SourceDate:     "260724",
@@ -124,7 +125,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				},
 				Spec: osrmv1alpha1.OSRMDeploymentSpec{
 					Dataset: osrmv1alpha1.DatasetSpec{
-						Region:         "europe/monaco",
+						Region:         testRegionMonaco,
 						Profile:        testProfileCar,
 						BackendVersion: "v6.0.0",
 						SourceDate:     "260724",
@@ -214,6 +215,100 @@ var _ = Describe("OSRMDeployment Controller", func() {
 
 			deployment.Spec.Dataset.BackendVersion = "v6.1.0"
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
+		It("should accept updating spec.dataset.nodeSelector", func() {
+			// Mutable on the deployment: the pair is dataset intent, so an edit
+			// mints a new dataset and swaps to it — it must pass admission.
+			deployment := newDeployment("mutable-dataset-node-selector")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Spec.Dataset.NodeSelector = map[string]string{testPoolLabelKey: testBuildPool}
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
+		It("should accept updating spec.serving.tolerations", func() {
+			// Mutable serving config: reconciles in place, never a dataset swap.
+			deployment := newDeployment("mutable-serving-tolerations")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Spec.Serving.Tolerations = []corev1.Toleration{{
+				Key:      testSchedulingTaintKey,
+				Operator: corev1.TolerationOpEqual,
+				Value:    testServePool,
+				Effect:   corev1.TaintEffectNoSchedule,
+			}}
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
+		It("should reject a toleration with an unknown operator or effect, and accept a corrected one", func() {
+			// The imported Toleration type carries no enum markers, so the
+			// item-level CEL rules on both toleration arrays are what reject
+			// bad enums.
+			deployment := newDeployment("toleration-enum")
+			deployment.Spec.Dataset.Tolerations = []corev1.Toleration{{
+				Key:      testSchedulingTaintKey,
+				Operator: corev1.TolerationOpEqual,
+				Value:    testBuildPool,
+				Effect:   corev1.TaintEffect("BadEffect"),
+			}}
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"))
+
+			deployment.Spec.Dataset.Tolerations[0].Effect = corev1.TaintEffectNoSchedule
+			deployment.Spec.Serving.Tolerations = []corev1.Toleration{{
+				Key:      testSchedulingTaintKey,
+				Operator: corev1.TolerationOperator("BadOperator"),
+				Value:    testServePool,
+			}}
+			err = k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("toleration operator must be Exists or Equal"))
+
+			deployment.Spec.Serving.Tolerations[0].Operator = corev1.TolerationOpEqual
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+		})
+
+		It("should round-trip the build and serving scheduling pairs", func() {
+			deployment := newDeployment("scheduling-roundtrip")
+			deployment.Spec.Dataset.NodeSelector = map[string]string{testPoolLabelKey: testBuildPool}
+			deployment.Spec.Dataset.Tolerations = []corev1.Toleration{{
+				Key:      testSchedulingTaintKey,
+				Operator: corev1.TolerationOpEqual,
+				Value:    testBuildPool,
+				Effect:   corev1.TaintEffectNoSchedule,
+			}}
+			deployment.Spec.Serving.NodeSelector = map[string]string{testPoolLabelKey: testServePool}
+			deployment.Spec.Serving.Tolerations = []corev1.Toleration{{
+				Key:      testSchedulingTaintKey,
+				Operator: corev1.TolerationOpEqual,
+				Value:    testServePool,
+				Effect:   corev1.TaintEffectNoSchedule,
+			}}
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			fetched := &osrmv1alpha1.OSRMDeployment{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name:      deployment.Name,
+				Namespace: deployment.Namespace,
+			}, fetched)).To(Succeed())
+			Expect(fetched.Spec.Dataset.NodeSelector).To(Equal(deployment.Spec.Dataset.NodeSelector))
+			Expect(fetched.Spec.Dataset.Tolerations).To(Equal(deployment.Spec.Dataset.Tolerations))
+			Expect(fetched.Spec.Serving.NodeSelector).To(Equal(deployment.Spec.Serving.NodeSelector))
+			Expect(fetched.Spec.Serving.Tolerations).To(Equal(deployment.Spec.Serving.Tolerations))
 		})
 
 		It("should round-trip status.targetDataset through the status subresource", func() {
