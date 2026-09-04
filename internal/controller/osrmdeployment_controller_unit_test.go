@@ -1632,7 +1632,7 @@ func markSwapFailed(dep *osrmv1alpha1.OSRMDeployment, targetName string) {
 	})
 }
 
-// AE1: the target is built and its rollout has timed out — the pod template goes
+// The target is built and its rollout has timed out — the pod template goes
 // back to the served dataset, Ready stays True, and the failure lands on
 // DatasetUpToDate with a warning event and a terminal poll.
 func TestDeploySwapStallRevertsToServedDataset(t *testing.T) {
@@ -1671,7 +1671,7 @@ func TestDeploySwapStallRevertsToServedDataset(t *testing.T) {
 	}
 }
 
-// AE2: once reverted, the swap is not retried — and the one-time revert is not
+// Once reverted, the swap is not retried — and the one-time revert is not
 // re-announced as an event on every later pass.
 func TestDeploySwapFailedSuppressesRetry(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
@@ -1701,8 +1701,8 @@ func TestDeploySwapFailedSuppressesRetry(t *testing.T) {
 	}
 }
 
-// AE3/AE4 and KTD3's no-reset-code claim: an unbuilt target writes its own reason
-// through the single writer, which is what releases the suppression.
+// An unbuilt target writes its own reason through the single writer, which is what
+// releases the suppression — there is no separate reset step to forget.
 func TestDeploySwapFailedReleasedByUnbuiltTarget(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
 	targetName := dataset.GetTargetDatasetName(dep)
@@ -1728,7 +1728,7 @@ func TestDeploySwapFailedReleasedByUnbuiltTarget(t *testing.T) {
 	}
 }
 
-// AE5: a timeout left over from the previous attempt must not condemn a re-armed
+// A timeout left over from the previous attempt must not condemn a re-armed
 // target — the template still references the served dataset, so no rollout toward
 // the target has even started.
 func TestDeployStallIgnoredWhenTemplateStillOnServedDataset(t *testing.T) {
@@ -1753,7 +1753,7 @@ func TestDeployStallIgnoredWhenTemplateStillOnServedDataset(t *testing.T) {
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
 }
 
-// AE6: the zero-updated-replicas window is exactly where a latched timeout from an
+// The zero-updated-replicas window is exactly where a latched timeout from an
 // unrelated event survives a template repoint, so the verdict must not fire there.
 func TestDeployStallIgnoredWithoutAnUpdatedReplica(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
@@ -1808,7 +1808,7 @@ func TestDeploySwapSuppressionReadsThroughAPIReader(t *testing.T) {
 	}
 }
 
-// R31: nothing is served yet, so there is nothing to revert to. The first rollout
+// Nothing is served yet, so there is nothing to revert to. The first rollout
 // keeps the Deploying reason, but relays why it is not progressing.
 func TestDeployInitialRolloutStallRelaysProgressReason(t *testing.T) {
 	dep := unitOSRMDeployment()
@@ -1837,5 +1837,73 @@ func TestDeployInitialRolloutStallRelaysProgressReason(t *testing.T) {
 	}
 	if !strings.Contains(cond.Message, "ProgressDeadlineExceeded") {
 		t.Errorf("Deploying message %q should relay the Deployment's Progressing reason", cond.Message)
+	}
+}
+
+// A serving Deployment deleted while a built target is pending must not panic: the
+// template check dereferences the live Deployment, and resolution falls back to the
+// recorded served dataset, so the pass reaches that check with nothing to read.
+func TestDeploySwapWithoutLiveDeploymentRecreatesIt(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	// No live serving Deployment seeded — it was deleted out from under the operator.
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// No rollout is under way, so the swap proceeds normally.
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the target's %q", ref,
+			snapshot.GetSnapshotName(targetDS.Name))
+	}
+}
+
+// While suppressed, the reported cause must stay the timeout that actually ended the
+// swap. The reverted rollout succeeds, so the Deployment's live Progressing condition
+// goes on to describe that success — recomputing from it would name the recovery as
+// the reason the swap was abandoned.
+func TestDeploySuppressedSwapKeepsTheOriginalCause(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	markSwapFailed(dep, targetDS.Name)
+	const persisted = "Swap to dataset \"target\" was given up on (ProgressDeadlineExceeded: timed out)"
+	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
+		Type:    string(ConditionDatasetUpToDate),
+		Status:  metav1.ConditionFalse,
+		Reason:  string(DeployReasonSwapFailed),
+		Message: persisted,
+	})
+	// The revert rolled out successfully, so Progressing now reports that success.
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+	live.Status.Conditions = []appsv1.DeploymentCondition{{
+		Type:    appsv1.DeploymentProgressing,
+		Status:  corev1.ConditionTrue,
+		Reason:  "NewReplicaSetAvailable",
+		Message: `ReplicaSet "osrmdeployment-sample-abc" has successfully progressed.`,
+	}}
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonSwapFailed)
+	if cond.Message != persisted {
+		t.Errorf("SwapFailed message = %q, want the persisted verdict %q", cond.Message, persisted)
+	}
+	if strings.Contains(cond.Message, "successfully progressed") {
+		t.Error("the suppressed message names the successful revert as the failure cause")
 	}
 }

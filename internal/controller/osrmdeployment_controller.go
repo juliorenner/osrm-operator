@@ -515,26 +515,31 @@ func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
 	if blocker != nil {
 		return served, blocker
 	}
-	if swapAlreadyReverted(dep, target) {
-		return served, swapFailedBlocker(view.liveDeploy, served, target, false)
+	if cond := revertedSwapCondition(dep, target); cond != nil {
+		return served, suppressedSwapBlocker(cond)
 	}
 	if servingTemplateTargets(view.liveDeploy, target) && serving.RolloutStalled(view.liveDeploy) {
-		return served, swapFailedBlocker(view.liveDeploy, served, target, true)
+		return served, revertingSwapBlocker(view.liveDeploy, served, target)
 	}
 	// The target is built: repoint the pod template, starting the rollout. The old
 	// ReplicaSet keeps serving until it completes (maxUnavailable 0).
 	return target, nil
 }
 
-// swapAlreadyReverted reports whether this pass's target is the one a previous pass
-// gave up on. The persisted DatasetUpToDate reason carries the verdict and
-// status.targetDataset records which dataset it was about; scoping to both keeps a
-// stale verdict from suppressing a swap to some other dataset.
-func swapAlreadyReverted(dep *osrmv1alpha1.OSRMDeployment, target *osrmv1alpha1.OSRMDataset) bool {
+// revertedSwapCondition returns the persisted DatasetUpToDate condition when it
+// records a swap to this pass's target that a previous pass already gave up on, and
+// nil otherwise. The reason carries the verdict and status.targetDataset records which
+// dataset it was about; requiring both keeps a stale verdict from suppressing a swap to
+// some other dataset.
+func revertedSwapCondition(dep *osrmv1alpha1.OSRMDeployment,
+	target *osrmv1alpha1.OSRMDataset) *metav1.Condition {
 	cond := meta.FindStatusCondition(dep.Status.Conditions, string(ConditionDatasetUpToDate))
-	return cond != nil &&
+	if cond != nil &&
 		cond.Reason == string(DeployReasonSwapFailed) &&
-		dep.Status.TargetDataset == target.Name
+		dep.Status.TargetDataset == target.Name {
+		return cond
+	}
+	return nil
 }
 
 // servingTemplateTargets reports whether the live pod template already restores from
@@ -542,23 +547,29 @@ func swapAlreadyReverted(dep *osrmv1alpha1.OSRMDeployment, target *osrmv1alpha1.
 // it, a timeout belonging to some earlier rollout would condemn a swap that has not
 // started.
 func servingTemplateTargets(liveDeploy *appsv1.Deployment, target *osrmv1alpha1.OSRMDataset) bool {
+	// No serving Deployment means no rollout toward the target is under way — and
+	// ServedSnapshotName dereferences its argument.
+	if liveDeploy == nil {
+		return false
+	}
 	name, ok := serving.ServedSnapshotName(liveDeploy)
 	return ok && name == snapshot.GetSnapshotName(target.Name)
 }
 
-// swapFailedBlocker builds the SwapFailed state. The message is identical whether the
-// swap is being reverted now or was reverted earlier, so the condition does not churn
-// across the terminal poll; only the event differs, so the one-time action is
-// announced once (KTD4).
-func swapFailedBlocker(liveDeploy *appsv1.Deployment, served, target *osrmv1alpha1.OSRMDataset,
-	reverting bool) *targetBlocker {
+// revertingSwapBlocker builds the SwapFailed state on the pass that performs the
+// revert. It is the only pass that carries the event, so a one-time action is not
+// re-announced on every terminal poll, and the only one that reads the Deployment's
+// Progressing condition — by the next pass the reverted rollout has succeeded and that
+// condition no longer describes the failure.
+func revertingSwapBlocker(liveDeploy *appsv1.Deployment,
+	served, target *osrmv1alpha1.OSRMDataset) *targetBlocker {
 	cause := "the rollout timed out"
 	if reason, message := serving.RolloutProgress(liveDeploy); reason != "" {
 		cause = fmt.Sprintf("%s: %s", reason, message)
 	}
-	blocker := &targetBlocker{
+	return &targetBlocker{
 		upToDateReason: DeployReasonSwapFailed,
-		readyReason:    DeployReasonSwapFailed,
+		event:          EventSwapReverted,
 		message: fmt.Sprintf(
 			"Swap to dataset %q was given up on (%s); serving dataset %q instead. "+
 				"Recovery: delete dataset %q to rebuild and retry it (a full recompile), "+
@@ -566,10 +577,19 @@ func swapFailedBlocker(liveDeploy *appsv1.Deployment, served, target *osrmv1alph
 			target.Name, cause, served.Name, target.Name),
 		poll: true,
 	}
-	if reverting {
-		blocker.event = EventSwapReverted
+}
+
+// suppressedSwapBlocker restates the verdict a previous pass already persisted, rather
+// than recomputing it. Recomputing would rewrite the message from the Deployment's
+// current Progressing condition, which after the revert reports the *successful*
+// rollout back to the served dataset — naming the recovery as the reason the swap was
+// abandoned and discarding the evidence.
+func suppressedSwapBlocker(persisted *metav1.Condition) *targetBlocker {
+	return &targetBlocker{
+		upToDateReason: DeployReasonSwapFailed,
+		message:        persisted.Message,
+		poll:           true,
 	}
-	return blocker
 }
 
 // applyServing runs the serving apply both modes share: reconcile the serving

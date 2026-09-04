@@ -138,13 +138,22 @@ func RolloutStalled(deploy *appsv1.Deployment) bool {
 	if deploy.Status.ObservedGeneration < deploy.Generation || deploy.Status.UpdatedReplicas == 0 {
 		return false
 	}
-	for _, cond := range deploy.Status.Conditions {
-		if cond.Type == appsv1.DeploymentProgressing {
-			return cond.Status == corev1.ConditionFalse &&
-				cond.Reason == progressDeadlineExceededReason
+	cond := progressingCondition(deploy)
+	return cond != nil &&
+		cond.Status == corev1.ConditionFalse &&
+		cond.Reason == progressDeadlineExceededReason
+}
+
+// progressingCondition returns the Deployment's Progressing condition, or nil. One
+// owner for the lookup, so the stall predicate and the message explaining it can never
+// end up matching different conditions.
+func progressingCondition(deploy *appsv1.Deployment) *appsv1.DeploymentCondition {
+	for i := range deploy.Status.Conditions {
+		if deploy.Status.Conditions[i].Type == appsv1.DeploymentProgressing {
+			return &deploy.Status.Conditions[i]
 		}
 	}
-	return false
+	return nil
 }
 
 // RolloutProgress returns the Deployment's own Progressing reason and message, so a
@@ -156,10 +165,8 @@ func RolloutProgress(deploy *appsv1.Deployment) (reason, message string) {
 	if deploy == nil {
 		return "", ""
 	}
-	for _, cond := range deploy.Status.Conditions {
-		if cond.Type == appsv1.DeploymentProgressing {
-			return cond.Reason, cond.Message
-		}
+	if cond := progressingCondition(deploy); cond != nil {
+		return cond.Reason, cond.Message
 	}
 	return "", ""
 }
