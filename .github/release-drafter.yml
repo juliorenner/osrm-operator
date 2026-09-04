@@ -12,7 +12,7 @@ categories:
       - "bugfix"
       - "bug"
   - title: "📚 Documentation"
-    label: "documentation"
+    label: "docs"
   - title: "🔧 Maintenance"
     labels:
       - "refactor"
