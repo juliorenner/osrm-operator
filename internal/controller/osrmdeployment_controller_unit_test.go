@@ -1622,13 +1622,22 @@ func stalledStatus(updatedReplicas int32) appsv1.DeploymentStatus {
 // markSwapFailed seeds the persisted state a previous pass's revert leaves behind:
 // the SwapFailed reason plus the target it was recorded against. Together they are
 // the retry suppression — there is no status field.
+// markSwapFailed seeds the persisted state a previous pass's revert leaves behind: the
+// SwapFailed reason, the target it was recorded against, and the spec generation it was
+// recorded at. Together they are the retry suppression -- there is no status field.
+// verdictGeneration is the spec generation a seeded SwapFailed verdict was recorded
+// at. A test re-arms the swap by moving dep.Generation past it.
+const verdictGeneration int64 = 7
+
 func markSwapFailed(dep *osrmv1alpha1.OSRMDeployment, targetName string) {
+	dep.Generation = verdictGeneration
 	dep.Status.TargetDataset = targetName
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
-		Type:    string(ConditionDatasetUpToDate),
-		Status:  metav1.ConditionFalse,
-		Reason:  string(DeployReasonSwapFailed),
-		Message: "Swap to the target dataset was given up on; serving the previous dataset",
+		Type:               string(ConditionDatasetUpToDate),
+		Status:             metav1.ConditionFalse,
+		Reason:             string(DeployReasonSwapFailed),
+		ObservedGeneration: verdictGeneration,
+		Message:            "Swap to the target dataset was given up on; serving the previous dataset",
 	})
 }
 
@@ -1875,10 +1884,11 @@ func TestDeploySuppressedSwapKeepsTheOriginalCause(t *testing.T) {
 	markSwapFailed(dep, targetDS.Name)
 	const persisted = "Swap to dataset \"target\" was given up on (ProgressDeadlineExceeded: timed out)"
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
-		Type:    string(ConditionDatasetUpToDate),
-		Status:  metav1.ConditionFalse,
-		Reason:  string(DeployReasonSwapFailed),
-		Message: persisted,
+		Type:               string(ConditionDatasetUpToDate),
+		Status:             metav1.ConditionFalse,
+		Reason:             string(DeployReasonSwapFailed),
+		ObservedGeneration: verdictGeneration,
+		Message:            persisted,
 	})
 	// The revert rolled out successfully, so Progressing now reports that success.
 	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
@@ -1905,5 +1915,63 @@ func TestDeploySuppressedSwapKeepsTheOriginalCause(t *testing.T) {
 	}
 	if strings.Contains(cond.Message, "successfully progressed") {
 		t.Error("the suppressed message names the successful revert as the failure cause")
+	}
+}
+
+// A stall the user can fix without touching dataset identity -- an unschedulable pod
+// from a scheduling constraint that matches no node, say -- is repaired by a
+// serving-side spec edit. That edit must re-arm the swap against the dataset already
+// built, rather than leaving the deployment on the old one until someone pays a
+// recompile.
+func TestDeploySpecEditReArmsARevertedSwap(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	// The verdict was recorded against an earlier spec; the user has since edited it.
+	markSwapFailed(dep, targetDS.Name)
+	dep.Generation = verdictGeneration + 1
+	// Mid-rollout: the repoint has landed but no replica runs the new template yet, so
+	// the pass reports RollingOut rather than flipping served.
+	live := liveServingDeployment(dep, servedDS, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: 999, Replicas: 1, UpdatedReplicas: 0, AvailableReplicas: 1,
+	})
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the target's %q -- a spec edit should "+
+			"re-arm the swap", ref, snapshot.GetSnapshotName(targetDS.Name))
+	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+}
+
+// The suppression is scoped to the dataset it was recorded against, so a verdict about
+// one target never silently suppresses a swap to a different, already-built one.
+func TestDeploySwapFailedDoesNotSuppressADifferentTarget(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	markSwapFailed(dep, "osrmdeployment-sample-someotherdataset")
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the target's %q -- the verdict named a "+
+			"different dataset", ref, snapshot.GetSnapshotName(targetDS.Name))
 	}
 }

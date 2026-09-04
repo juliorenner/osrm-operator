@@ -527,16 +527,28 @@ func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
 }
 
 // revertedSwapCondition returns the persisted DatasetUpToDate condition when it
-// records a swap to this pass's target that a previous pass already gave up on, and
-// nil otherwise. The reason carries the verdict and status.targetDataset records which
-// dataset it was about; requiring both keeps a stale verdict from suppressing a swap to
-// some other dataset.
+// records a swap to this pass's target that a previous pass already gave up on and
+// that nothing has since invited us to retry, and nil otherwise. Three clauses:
+//
+//   - the reason carries the verdict;
+//   - status.targetDataset records which dataset it was about, so a stale verdict
+//     cannot suppress a swap to some other dataset;
+//   - the condition's observedGeneration still matches the spec, so any spec edit
+//     re-arms the swap.
+//
+// The generation clause is what makes a stall the user can actually fix recoverable.
+// A rollout can be given up on for reasons that have nothing to do with the dataset —
+// unschedulable pods, a scheduling constraint that matches no node — and the repair is
+// a spec edit that leaves dataset identity untouched, so nothing else here would
+// release the suppression. Without it the user fixes the real cause and the operator
+// keeps serving the old dataset until someone pays a full recompile.
 func revertedSwapCondition(dep *osrmv1alpha1.OSRMDeployment,
 	target *osrmv1alpha1.OSRMDataset) *metav1.Condition {
 	cond := meta.FindStatusCondition(dep.Status.Conditions, string(ConditionDatasetUpToDate))
 	if cond != nil &&
 		cond.Reason == string(DeployReasonSwapFailed) &&
-		dep.Status.TargetDataset == target.Name {
+		dep.Status.TargetDataset == target.Name &&
+		cond.ObservedGeneration == dep.Generation {
 		return cond
 	}
 	return nil
