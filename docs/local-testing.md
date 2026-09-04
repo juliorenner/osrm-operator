@@ -154,9 +154,10 @@ make kind-deploy DEV_KIND_CLUSTER=<slice-3-cluster>
 ```
 
 **Order matters.** Reach a serving deployment per §4b, then advance `sourceDate` and let the new
-dataset finish building *before* removing capacity. Cordoning first blocks the compile Job too —
-neither it nor the serving pod sets a toleration or nodeSelector — so the target never builds, the
-swap never starts, and nothing can stall.
+dataset finish building *before* removing capacity. Cordoning first blocks the compile Job too — with
+default (unset) scheduling configuration neither it nor the serving pod tolerates a taint — so the
+target never builds, the swap never starts, and nothing can stall. If the deployment pins its pods
+to a tainted pool, use a taint its tolerations do not cover.
 
 ```bash
 # 1. serving and up to date (per section 4b)
