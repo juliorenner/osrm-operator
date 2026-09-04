@@ -64,6 +64,17 @@ spec:
                   BackendVersion is the OSRM backend image tag used to compile and serve the
                   dataset. Defaults to "latest".
                 type: string
+              nodeSelector:
+                additionalProperties:
+                  type: string
+                description: |-
+                  NodeSelector constrains which nodes the compile Job's pod can schedule
+                  onto, with standard pod nodeSelector semantics. Immutable like the rest
+                  of the spec (ADR-0003): to change it, create a new OSRMDataset.
+                  Bounded so the whole-spec immutability rule on OSRMDataset.spec stays
+                  within the API server's CEL cost budget.
+                maxProperties: 16
+                type: object
               profile:
                 default: car
                 description: Profile defines the routing profile to use for the OSRMDataset.
@@ -112,6 +123,51 @@ spec:
                 - size
                 - storageClassName
                 type: object
+              tolerations:
+                description: |-
+                  Tolerations lets the compile Job's pod schedule onto matching tainted
+                  nodes, with standard pod toleration semantics. Immutable like the rest
+                  of the spec (ADR-0003). Bounded so the whole-spec immutability rule on
+                  OSRMDataset.spec stays within the API server's CEL cost budget.
+                items:
+                  description: |-
+                    The pod this Toleration is attached to tolerates any taint that matches
+                    the triple <key,value,effect> using the matching operator <operator>.
+                  properties:
+                    effect:
+                      description: |-
+                        Effect indicates the taint effect to match. Empty means match all taint effects.
+                        When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                      type: string
+                    key:
+                      description: |-
+                        Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                        If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                      type: string
+                    operator:
+                      description: |-
+                        Operator represents a key's relationship to the value.
+                        Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                        Exists is equivalent to wildcard for value, so that a pod can
+                        tolerate all taints of a particular category.
+                        Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                      type: string
+                    tolerationSeconds:
+                      description: |-
+                        TolerationSeconds represents the period of time the toleration (which must be
+                        of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                        it is not set, which means tolerate the taint forever (do not evict). Zero and
+                        negative values will be treated as 0 (evict immediately) by the system.
+                      format: int64
+                      type: integer
+                    value:
+                      description: |-
+                        Value is the taint value the toleration matches to.
+                        If the operator is Exists, the value should be empty, otherwise just a regular string.
+                      type: string
+                  type: object
+                maxItems: 16
+                type: array
             required:
             - region
             - sourceDate

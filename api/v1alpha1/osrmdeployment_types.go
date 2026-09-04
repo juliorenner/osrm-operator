@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -63,6 +64,26 @@ type DatasetSpec struct {
 	// +kubebuilder:validation:Pattern=`^[0-9]{6}$`
 	// +required
 	SourceDate string `json:"sourceDate"`
+
+	// NodeSelector constrains which nodes the dataset's compile Job pod can
+	// schedule onto, with standard pod nodeSelector semantics. Part of the
+	// dataset identity: editing it mints a new OSRMDataset — an immediate
+	// rebuild on the corrected nodes — and swaps to it once ready, through
+	// the same create-and-swap path as any dataset-definition edit. Bounded
+	// so the copy into OSRMDataset.spec stays within that spec's whole-spec
+	// immutability CEL cost budget.
+	// +kubebuilder:validation:MaxProperties=16
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+
+	// Tolerations lets the dataset's compile Job pod schedule onto matching
+	// tainted nodes, with standard pod toleration semantics. Part of the
+	// dataset identity, like nodeSelector: an edit rebuilds and swaps.
+	// Bounded so the copy into OSRMDataset.spec stays within that spec's
+	// whole-spec immutability CEL cost budget.
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
 
 // ServingSpec defines how the dataset is served. Editing it reconciles the
@@ -73,6 +94,22 @@ type ServingSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
+
+	// NodeSelector constrains which nodes the serving pods can schedule onto,
+	// with standard pod nodeSelector semantics. Serving config: an edit rolls
+	// the serving Deployment in place — never a rebuild or dataset swap.
+	// Bounded to match the build-side pair on DatasetSpec.
+	// +kubebuilder:validation:MaxProperties=16
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+
+	// Tolerations lets the serving pods schedule onto matching tainted nodes,
+	// with standard pod toleration semantics. Serving config, like
+	// nodeSelector: an edit rolls in place, never a rebuild or dataset swap.
+	// Bounded to match the build-side pair on DatasetSpec.
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
 
 // OSRMDeploymentSpec defines the desired state of OSRMDeployment

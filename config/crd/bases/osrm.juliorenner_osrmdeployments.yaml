@@ -79,6 +79,19 @@ spec:
                     - message: backendVersion must be a pinned version; a moving 'latest'
                         tag can break the data/engine coupling
                       rule: self != 'latest'
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      NodeSelector constrains which nodes the dataset's compile Job pod can
+                      schedule onto, with standard pod nodeSelector semantics. Part of the
+                      dataset identity: editing it mints a new OSRMDataset — an immediate
+                      rebuild on the corrected nodes — and swaps to it once ready, through
+                      the same create-and-swap path as any dataset-definition edit. Bounded
+                      so the copy into OSRMDataset.spec stays within that spec's whole-spec
+                      immutability CEL cost budget.
+                    maxProperties: 16
+                    type: object
                   profile:
                     default: car
                     description: |-
@@ -115,6 +128,52 @@ spec:
                       unset will mean "track the latest upstream date on the opt-in schedule".
                     pattern: ^[0-9]{6}$
                     type: string
+                  tolerations:
+                    description: |-
+                      Tolerations lets the dataset's compile Job pod schedule onto matching
+                      tainted nodes, with standard pod toleration semantics. Part of the
+                      dataset identity, like nodeSelector: an edit rebuilds and swaps.
+                      Bounded so the copy into OSRMDataset.spec stays within that spec's
+                      whole-spec immutability CEL cost budget.
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                            Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    maxItems: 16
+                    type: array
                 required:
                 - backendVersion
                 - region
@@ -123,6 +182,16 @@ spec:
               serving:
                 description: Serving defines how the dataset is served.
                 properties:
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      NodeSelector constrains which nodes the serving pods can schedule onto,
+                      with standard pod nodeSelector semantics. Serving config: an edit rolls
+                      the serving Deployment in place — never a rebuild or dataset swap.
+                      Bounded to match the build-side pair on DatasetSpec.
+                    maxProperties: 16
+                    type: object
                   replicas:
                     default: 1
                     description: Replicas is the number of OSRM server pods. Defaults
@@ -130,6 +199,51 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  tolerations:
+                    description: |-
+                      Tolerations lets the serving pods schedule onto matching tainted nodes,
+                      with standard pod toleration semantics. Serving config, like
+                      nodeSelector: an edit rolls in place, never a rebuild or dataset swap.
+                      Bounded to match the build-side pair on DatasetSpec.
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                            Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    maxItems: 16
+                    type: array
                 type: object
               storage:
                 description: |-

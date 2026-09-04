@@ -175,4 +175,62 @@ var _ = Describe("OSRMDataset Controller", func() {
 			Expect(result).To(Equal(reconcile.Result{}))
 		})
 	})
+
+	Context("API validation", func() {
+		ctx := context.Background()
+
+		newDataset := func(name string) *osrmv1alpha1.OSRMDataset {
+			return &osrmv1alpha1.OSRMDataset{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: resourceNamespace},
+				Spec: osrmv1alpha1.OSRMDatasetSpec{
+					Region:     testRegionMonaco,
+					Profile:    testProfileCar,
+					SourceDate: "260713",
+					Storage: osrmv1alpha1.StorageSpec{
+						StorageClassName: testStorageClassName,
+						Size:             resource.MustParse("10Gi"),
+					},
+				},
+			}
+		}
+
+		It("rejects updating nodeSelector via the whole-spec immutability rule", func() {
+			// The spec-level `self == oldSelf` rule must keep covering fields
+			// added after it was written — no per-field marker exists for these.
+			ds := newDataset("immutable-node-selector")
+			ds.Spec.NodeSelector = map[string]string{testPoolLabelKey: testBuildPool}
+			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
+			})
+
+			ds.Spec.NodeSelector = map[string]string{testPoolLabelKey: "other"}
+			err := k8sClient.Update(ctx, ds)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec is immutable"))
+		})
+
+		It("round-trips nodeSelector and tolerations", func() {
+			ds := newDataset("scheduling-roundtrip")
+			ds.Spec.NodeSelector = map[string]string{testPoolLabelKey: testBuildPool}
+			ds.Spec.Tolerations = []corev1.Toleration{{
+				Key:      testSchedulingTaintKey,
+				Operator: corev1.TolerationOpEqual,
+				Value:    testBuildPool,
+				Effect:   corev1.TaintEffectNoSchedule,
+			}}
+			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
+			})
+
+			fetched := &osrmv1alpha1.OSRMDataset{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name:      ds.Name,
+				Namespace: ds.Namespace,
+			}, fetched)).To(Succeed())
+			Expect(fetched.Spec.NodeSelector).To(Equal(ds.Spec.NodeSelector))
+			Expect(fetched.Spec.Tolerations).To(Equal(ds.Spec.Tolerations))
+		})
+	})
 })
