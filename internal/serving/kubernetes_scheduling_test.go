@@ -51,9 +51,13 @@ func TestBuildServingDeploymentScheduling(t *testing.T) {
 		}
 	})
 
-	t.Run("unset toleration subfields are not asserted", func(t *testing.T) {
+	t.Run("nil tolerationSeconds is never asserted", func(t *testing.T) {
 		dep := newDeployment()
-		// Exists-on-key form: value, effect, and tolerationSeconds all unset.
+		// Exists-on-key form. Unset scalar subfields (value, effect) may ride the
+		// payload as empty values — pod semantics treat them as their defaults and
+		// the tolerations list is atomic under SSA — but an unset tolerationSeconds
+		// must stay absent: asserting 0 would mean "evict immediately" instead of
+		// "tolerate forever".
 		dep.Spec.Serving.Tolerations = []corev1.Toleration{{
 			Key: "dedicated", Operator: corev1.TolerationOpExists,
 		}}
@@ -62,10 +66,8 @@ func TestBuildServingDeploymentScheduling(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshaling deployment apply configuration: %v", err)
 		}
-		for _, key := range []string{"value", "effect", "tolerationSeconds"} {
-			if bytes.Contains(raw, []byte(`"`+key+`"`)) {
-				t.Errorf("payload must not assert unset toleration field %q", key)
-			}
+		if bytes.Contains(raw, []byte(`"tolerationSeconds"`)) {
+			t.Error(`payload must not assert "tolerationSeconds" when it is unset`)
 		}
 	})
 }

@@ -3,7 +3,6 @@ package serving
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
@@ -111,23 +110,6 @@ func fromApply[T any](ac any) (*T, error) {
 	return obj, nil
 }
 
-// toApply is fromApply's inverse — typed API object (or collection) to apply
-// configuration — through the same JSON round-trip, for the same reason: both type
-// families marshal to the same JSON shape, so the round-trip is a faithful
-// conversion. API-type fields all marshal omitempty, so only fields actually set on
-// the typed object survive into the apply configuration.
-func toApply[T any](obj any) (*T, error) {
-	raw, err := json.Marshal(obj)
-	if err != nil {
-		return nil, err
-	}
-	ac := new(T)
-	if err := json.Unmarshal(raw, ac); err != nil {
-		return nil, err
-	}
-	return ac, nil
-}
-
 func (k *k8sHandler) getService(ctx context.Context, key client.ObjectKey) (*corev1.Service, bool, error) {
 	svc := &corev1.Service{}
 	err := k.client.Get(ctx, key, svc)
@@ -213,20 +195,24 @@ func servingPodSpec(osrmDeployment *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDa
 }
 
 // tolerationApplyConfigurations converts API tolerations to their
-// apply-configuration counterparts via toApply: every corev1.Toleration field
-// marshals omitempty (including the tolerationSeconds pointer), so the round-trip
-// carries only the fields the user wrote and the SSA payload never asserts an unset
-// field's empty value as operator-owned.
+// apply-configuration counterparts field by field. Unset scalar fields are copied
+// as-is: pod tolerations treat an empty key, operator, value, or effect as their
+// documented defaults, and the tolerations list is atomic under server-side apply,
+// so the operator owns the whole list regardless of which item fields are set.
 func tolerationApplyConfigurations(tolerations []corev1.Toleration) []*corev1ac.TolerationApplyConfiguration {
-	out, err := toApply[[]*corev1ac.TolerationApplyConfiguration](tolerations)
-	if err != nil {
-		// Unreachable: a corev1.Toleration always marshals, and its JSON always
-		// fits the apply-configuration shape. Panicking here keeps the pure
-		// Build* chain free of error plumbing for a statically impossible
-		// failure.
-		panic(fmt.Errorf("converting tolerations to apply configurations: %w", err))
+	out := make([]*corev1ac.TolerationApplyConfiguration, 0, len(tolerations))
+	for _, t := range tolerations {
+		ac := corev1ac.Toleration().
+			WithKey(t.Key).
+			WithOperator(t.Operator).
+			WithValue(t.Value).
+			WithEffect(t.Effect)
+		if t.TolerationSeconds != nil {
+			ac = ac.WithTolerationSeconds(*t.TolerationSeconds)
+		}
+		out = append(out, ac)
 	}
-	return *out
+	return out
 }
 
 // datasetVolume is the generic ephemeral volume every serving pod restores its own
