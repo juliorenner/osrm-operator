@@ -17,6 +17,7 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/serving"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -42,7 +43,8 @@ func run(outDir string) error {
 	}
 
 	// A representative dataset: pinned backendVersion (the compile image tag) so the scan
-	// reflects recommended usage rather than the `latest` default.
+	// reflects recommended usage rather than the `latest` default, and a scheduling pair
+	// so the rendered Job carries the fields the scan should see.
 	ds := &osrmv1alpha1.OSRMDataset{
 		ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default", UID: "00000000-0000-0000-0000-000000000000"},
 		Spec: osrmv1alpha1.OSRMDatasetSpec{
@@ -50,6 +52,11 @@ func run(outDir string) error {
 			Profile:        "car",
 			SourceDate:     "260802",
 			BackendVersion: "v6.0.0",
+			NodeSelector:   map[string]string{"node-pool": "osrm-build"},
+			Tolerations: []corev1.Toleration{{
+				Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "osrm-build",
+				Effect: corev1.TaintEffectNoSchedule,
+			}},
 			Storage: osrmv1alpha1.StorageSpec{
 				StorageClassName: "csi-hostpath-sc",
 				Size:             resource.MustParse("2Gi"),
@@ -85,8 +92,19 @@ func run(outDir string) error {
 				Profile:        ds.Spec.Profile,
 				BackendVersion: ds.Spec.BackendVersion,
 				SourceDate:     ds.Spec.SourceDate,
+				NodeSelector:   ds.Spec.NodeSelector,
+				Tolerations:    ds.Spec.Tolerations,
 			},
-			Serving: osrmv1alpha1.ServingSpec{Replicas: ptr.To(int32(1))},
+			// A serving scheduling pair too, so the rendered Deployment's pod
+			// template carries the fields for the scan.
+			Serving: osrmv1alpha1.ServingSpec{
+				Replicas:     ptr.To(int32(1)),
+				NodeSelector: map[string]string{"node-pool": "osrm-serve"},
+				Tolerations: []corev1.Toleration{{
+					Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "osrm-serve",
+					Effect: corev1.TaintEffectNoSchedule,
+				}},
+			},
 			Storage: ds.Spec.Storage,
 		},
 	}

@@ -20,6 +20,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -40,13 +43,15 @@ const (
 // GetTargetDatasetName returns the deterministic name of the OSRMDataset an
 // OSRMDeployment builds and serves: "<deploymentName>-<hash>", where the hash is the
 // first 10 hex chars of the SHA-256 of the identity tuple
-// "region|profile|sourceDate|backendVersion" and the deployment name is truncated so
-// the whole name stays within 53 characters. Deterministic naming makes
-// get-or-create idempotent — a duplicate create collapses into AlreadyExists instead
-// of a second multi-hour compile.
+// "region|profile|sourceDate|backendVersion" plus the canonical encoding of the
+// spec.dataset scheduling pair, and the deployment name is truncated so the whole
+// name stays within 53 characters. Deterministic naming makes get-or-create
+// idempotent — a duplicate create collapses into AlreadyExists instead of a second
+// multi-hour compile.
 func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
 	d := dep.Spec.Dataset
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s", d.Region, d.Profile, d.SourceDate, d.BackendVersion))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s%s",
+		d.Region, d.Profile, d.SourceDate, d.BackendVersion, schedulingIdentity(d)))
 	hash := hex.EncodeToString(sum[:])[:datasetNameHashLen]
 
 	name := dep.Name
@@ -57,9 +62,46 @@ func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
 	return name + "-" + hash
 }
 
+// schedulingIdentity is the canonical hash-input suffix for the spec.dataset
+// scheduling pair — part of the dataset identity, so a scheduling edit mints a new
+// dataset. Canonical means one byte sequence per content: nodeSelector keys are
+// sorted (map iteration order must not move the hash), tolerations stay in user
+// order, and — load-bearing for upgrades — empty fields contribute NOTHING, so a
+// deployment without scheduling keeps the byte-identical name the pre-scheduling
+// algorithm produced instead of re-minting (and rebuilding) every existing dataset
+// when the operator upgrades. Reordering semantically-equal tolerations does
+// change the hash — an accepted edge, not defended.
+func schedulingIdentity(d osrmv1alpha1.DatasetSpec) string {
+	var b strings.Builder
+	if len(d.NodeSelector) > 0 {
+		b.WriteString("|nodeSelector:")
+		for i, k := range slices.Sorted(maps.Keys(d.NodeSelector)) {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(k + "=" + d.NodeSelector[k])
+		}
+	}
+	if len(d.Tolerations) > 0 {
+		b.WriteString("|tolerations:")
+		for i, tol := range d.Tolerations {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			seconds := ""
+			if tol.TolerationSeconds != nil {
+				seconds = strconv.FormatInt(*tol.TolerationSeconds, 10)
+			}
+			fmt.Fprintf(&b, "%s/%s/%s/%s/%s", tol.Key, tol.Operator, tol.Value, tol.Effect, seconds)
+		}
+	}
+	return b.String()
+}
+
 // BuildTargetDataset constructs (without creating) the OSRMDataset the deployment
-// wants built: spec.dataset mirrored into the dataset's spec, the shared storage
-// config copied, controller-owned by the OSRMDeployment.
+// wants built: spec.dataset mirrored into the dataset's spec (scheduling pair
+// included), the shared storage config copied, controller-owned by the
+// OSRMDeployment.
 func BuildTargetDataset(dep *osrmv1alpha1.OSRMDeployment, name string,
 	scheme *runtime.Scheme) (*osrmv1alpha1.OSRMDataset, error) {
 	ds := &osrmv1alpha1.OSRMDataset{
@@ -73,6 +115,8 @@ func BuildTargetDataset(dep *osrmv1alpha1.OSRMDeployment, name string,
 			Profile:        dep.Spec.Dataset.Profile,
 			SourceDate:     dep.Spec.Dataset.SourceDate,
 			BackendVersion: dep.Spec.Dataset.BackendVersion,
+			NodeSelector:   dep.Spec.Dataset.NodeSelector,
+			Tolerations:    dep.Spec.Dataset.Tolerations,
 			Storage:        dep.Spec.Storage,
 		},
 	}
