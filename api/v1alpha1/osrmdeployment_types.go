@@ -80,8 +80,12 @@ type DatasetSpec struct {
 	// tainted nodes, with standard pod toleration semantics. Part of the
 	// dataset identity, like nodeSelector: an edit rebuilds and swaps.
 	// Bounded so the copy into OSRMDataset.spec stays within that spec's
-	// whole-spec immutability CEL cost budget.
+	// whole-spec immutability CEL cost budget. Operator and effect are
+	// validated against the core enum values here because the imported
+	// Toleration type carries no enum markers of its own.
 	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.operator) || t.operator in ['Exists', 'Equal'])",message="toleration operator must be Exists or Equal"
+	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
@@ -106,8 +110,12 @@ type ServingSpec struct {
 	// Tolerations lets the serving pods schedule onto matching tainted nodes,
 	// with standard pod toleration semantics. Serving config, like
 	// nodeSelector: an edit rolls in place, never a rebuild or dataset swap.
-	// Bounded to match the build-side pair on DatasetSpec.
+	// Bounded to match the build-side pair on DatasetSpec. Operator and
+	// effect are validated against the core enum values here because the
+	// imported Toleration type carries no enum markers of its own.
 	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.operator) || t.operator in ['Exists', 'Equal'])",message="toleration operator must be Exists or Equal"
+	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }

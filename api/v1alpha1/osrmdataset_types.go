@@ -69,7 +69,11 @@ type OSRMDatasetSpec struct {
 	// nodes, with standard pod toleration semantics. Immutable like the rest
 	// of the spec (ADR-0003). Bounded so the whole-spec immutability rule on
 	// OSRMDataset.spec stays within the API server's CEL cost budget.
+	// Operator and effect are validated against the core enum values here
+	// because the imported Toleration type carries no enum markers of its own.
 	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.operator) || t.operator in ['Exists', 'Equal'])",message="toleration operator must be Exists or Equal"
+	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }

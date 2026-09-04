@@ -247,6 +247,38 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
 		})
 
+		It("should reject a toleration with an unknown operator or effect, and accept a corrected one", func() {
+			// The imported Toleration type carries no enum markers, so the
+			// item-level CEL rules on both toleration arrays are what reject
+			// bad enums.
+			deployment := newDeployment("toleration-enum")
+			deployment.Spec.Dataset.Tolerations = []corev1.Toleration{{
+				Key:      testSchedulingTaintKey,
+				Operator: corev1.TolerationOpEqual,
+				Value:    testBuildPool,
+				Effect:   corev1.TaintEffect("BadEffect"),
+			}}
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"))
+
+			deployment.Spec.Dataset.Tolerations[0].Effect = corev1.TaintEffectNoSchedule
+			deployment.Spec.Serving.Tolerations = []corev1.Toleration{{
+				Key:      testSchedulingTaintKey,
+				Operator: corev1.TolerationOperator("BadOperator"),
+				Value:    testServePool,
+			}}
+			err = k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("toleration operator must be Exists or Equal"))
+
+			deployment.Spec.Serving.Tolerations[0].Operator = corev1.TolerationOpEqual
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+		})
+
 		It("should round-trip the build and serving scheduling pairs", func() {
 			deployment := newDeployment("scheduling-roundtrip")
 			deployment.Spec.Dataset.NodeSelector = map[string]string{testPoolLabelKey: testBuildPool}

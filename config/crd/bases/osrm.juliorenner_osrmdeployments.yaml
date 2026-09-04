@@ -134,7 +134,9 @@ spec:
                       tainted nodes, with standard pod toleration semantics. Part of the
                       dataset identity, like nodeSelector: an edit rebuilds and swaps.
                       Bounded so the copy into OSRMDataset.spec stays within that spec's
-                      whole-spec immutability CEL cost budget.
+                      whole-spec immutability CEL cost budget. Operator and effect are
+                      validated against the core enum values here because the imported
+                      Toleration type carries no enum markers of its own.
                     items:
                       description: |-
                         The pod this Toleration is attached to tolerates any taint that matches
@@ -174,6 +176,14 @@ spec:
                       type: object
                     maxItems: 16
                     type: array
+                    x-kubernetes-validations:
+                    - message: toleration operator must be Exists or Equal
+                      rule: self.all(t, !has(t.operator) || t.operator in ['Exists',
+                        'Equal'])
+                    - message: toleration effect must be NoSchedule, PreferNoSchedule
+                        or NoExecute
+                      rule: self.all(t, !has(t.effect) || t.effect in ['NoSchedule',
+                        'PreferNoSchedule', 'NoExecute'])
                 required:
                 - backendVersion
                 - region
@@ -204,7 +214,9 @@ spec:
                       Tolerations lets the serving pods schedule onto matching tainted nodes,
                       with standard pod toleration semantics. Serving config, like
                       nodeSelector: an edit rolls in place, never a rebuild or dataset swap.
-                      Bounded to match the build-side pair on DatasetSpec.
+                      Bounded to match the build-side pair on DatasetSpec. Operator and
+                      effect are validated against the core enum values here because the
+                      imported Toleration type carries no enum markers of its own.
                     items:
                       description: |-
                         The pod this Toleration is attached to tolerates any taint that matches
@@ -244,6 +256,14 @@ spec:
                       type: object
                     maxItems: 16
                     type: array
+                    x-kubernetes-validations:
+                    - message: toleration operator must be Exists or Equal
+                      rule: self.all(t, !has(t.operator) || t.operator in ['Exists',
+                        'Equal'])
+                    - message: toleration effect must be NoSchedule, PreferNoSchedule
+                        or NoExecute
+                      rule: self.all(t, !has(t.effect) || t.effect in ['NoSchedule',
+                        'PreferNoSchedule', 'NoExecute'])
                 type: object
               storage:
                 description: |-

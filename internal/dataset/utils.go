@@ -69,7 +69,10 @@ func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
 // order, and — load-bearing for upgrades — empty fields contribute NOTHING, so a
 // deployment without scheduling keeps the byte-identical name the pre-scheduling
 // algorithm produced instead of re-minting (and rebuilding) every existing dataset
-// when the operator upgrades. Reordering semantically-equal tolerations does
+// when the operator upgrades. Every string component is Go-quoted (%q) to keep
+// the encoding injective: a delimiter byte inside a component stays inside its
+// quotes instead of impersonating a field or entry boundary, so distinct content
+// can never collide into one name. Reordering semantically-equal tolerations does
 // change the hash — an accepted edge, not defended.
 func schedulingIdentity(d osrmv1alpha1.DatasetSpec) string {
 	var b strings.Builder
@@ -79,7 +82,7 @@ func schedulingIdentity(d osrmv1alpha1.DatasetSpec) string {
 			if i > 0 {
 				b.WriteByte(',')
 			}
-			b.WriteString(k + "=" + d.NodeSelector[k])
+			fmt.Fprintf(&b, "%q=%q", k, d.NodeSelector[k])
 		}
 	}
 	if len(d.Tolerations) > 0 {
@@ -92,7 +95,10 @@ func schedulingIdentity(d osrmv1alpha1.DatasetSpec) string {
 			if tol.TolerationSeconds != nil {
 				seconds = strconv.FormatInt(*tol.TolerationSeconds, 10)
 			}
-			fmt.Fprintf(&b, "%s/%s/%s/%s/%s", tol.Key, tol.Operator, tol.Value, tol.Effect, seconds)
+			// The unquoted seconds tail is still unambiguous: decimal-or-empty,
+			// closed by the entry separator or the string end.
+			fmt.Fprintf(&b, "%q/%q/%q/%q/%s",
+				tol.Key, string(tol.Operator), tol.Value, string(tol.Effect), seconds)
 		}
 	}
 	return b.String()

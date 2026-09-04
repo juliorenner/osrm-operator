@@ -102,6 +102,45 @@ func TestGetTargetDatasetNameSchedulingSensitivity(t *testing.T) {
 	}
 }
 
+// The scheduling encoding must be injective: distinct scheduling content must
+// never collide into one dataset name, or two different scheduling intents would
+// silently share a single dataset. Each pair below embeds the encoder's own
+// delimiters inside a component, which makes plain delimiter concatenation
+// collide.
+func TestGetTargetDatasetNameSchedulingInjective(t *testing.T) {
+	t.Run("nodeSelector value embedding the entry delimiters", func(t *testing.T) {
+		// Plain "k=v" joined with "," renders both selectors as `a=b,c=d`.
+		one := newDeployment()
+		one.Spec.Dataset.NodeSelector = map[string]string{"a": "b,c=d"}
+		two := newDeployment()
+		two.Spec.Dataset.NodeSelector = map[string]string{"a": "b", "c": "d"}
+		if GetTargetDatasetName(one) == GetTargetDatasetName(two) {
+			t.Error("distinct nodeSelector content must not mint the same dataset name")
+		}
+	})
+
+	t.Run("toleration value embedding the field delimiters", func(t *testing.T) {
+		// Plain "/"-joined fields with ","-joined items render both lists as
+		// `k/Equal/v/NoSchedule/,k2/Exists///`: one value carrying the
+		// delimiters impersonates a whole second toleration.
+		one := newDeployment()
+		one.Spec.Dataset.Tolerations = []corev1.Toleration{{
+			Key: "k", Operator: corev1.TolerationOpEqual, Value: "v/NoSchedule/,k2/Exists/",
+		}}
+		two := newDeployment()
+		two.Spec.Dataset.Tolerations = []corev1.Toleration{
+			{
+				Key: "k", Operator: corev1.TolerationOpEqual, Value: "v",
+				Effect: corev1.TaintEffectNoSchedule,
+			},
+			{Key: "k2", Operator: corev1.TolerationOpExists},
+		}
+		if GetTargetDatasetName(one) == GetTargetDatasetName(two) {
+			t.Error("distinct toleration content must not mint the same dataset name")
+		}
+	})
+}
+
 // Editing the serving pair is a serving-config change (in-place rollout), never a
 // dataset-definition change: it must not move the dataset name, while the same
 // edit on spec.dataset must.

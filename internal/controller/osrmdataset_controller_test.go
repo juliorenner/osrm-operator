@@ -210,6 +210,33 @@ var _ = Describe("OSRMDataset Controller", func() {
 			Expect(err.Error()).To(ContainSubstring("spec is immutable"))
 		})
 
+		It("rejects a toleration with an unknown operator or effect, and accepts a corrected one", func() {
+			// The imported Toleration type carries no enum markers, so the
+			// item-level CEL rules on the array are what reject bad enums.
+			ds := newDataset("toleration-enum")
+			ds.Spec.Tolerations = []corev1.Toleration{{
+				Key:      testSchedulingTaintKey,
+				Operator: corev1.TolerationOpEqual,
+				Value:    testBuildPool,
+				Effect:   corev1.TaintEffect("BadEffect"),
+			}}
+			err := k8sClient.Create(ctx, ds)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"))
+
+			ds.Spec.Tolerations[0].Effect = corev1.TaintEffectNoSchedule
+			ds.Spec.Tolerations[0].Operator = corev1.TolerationOperator("BadOperator")
+			err = k8sClient.Create(ctx, ds)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("toleration operator must be Exists or Equal"))
+
+			ds.Spec.Tolerations[0].Operator = corev1.TolerationOpEqual
+			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
+			})
+		})
+
 		It("round-trips nodeSelector and tolerations", func() {
 			ds := newDataset("scheduling-roundtrip")
 			ds.Spec.NodeSelector = map[string]string{testPoolLabelKey: testBuildPool}
