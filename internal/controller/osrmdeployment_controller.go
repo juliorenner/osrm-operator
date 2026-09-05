@@ -240,7 +240,7 @@ func (r *OSRMDeploymentReconciler) readPassState(ctx context.Context,
 // resolveServedDataset resolves the OSRMDataset the deployment currently serves, or
 // nil when nothing is served (initial-deploy semantics). The live serving
 // Deployment's pod-template snapshot reference is the primary source; the recorded
-// status.servedDataset is the fallback when the live reference resolves to no owned
+// status.served.dataset is the fallback when the live reference resolves to no owned
 // dataset (e.g. the Deployment was deleted). Both sources resolve against the listed
 // owned datasets, so a payload can never be built from a dataset object that no
 // longer exists.
@@ -249,7 +249,7 @@ func resolveServedDataset(dep *osrmv1alpha1.OSRMDeployment,
 	if ds := datasetServedByDeployment(dep, view.owned, view.liveDeploy); ds != nil {
 		return ds
 	}
-	return ownedDatasetNamed(view.owned, dep.Status.ServedDataset)
+	return ownedDatasetNamed(view.owned, dep.Status.Served.Dataset)
 }
 
 // datasetServedByDeployment maps the live serving Deployment's pod-template snapshot
@@ -638,7 +638,7 @@ func (r *OSRMDeploymentReconciler) setReadyFromServing(dep *osrmv1alpha1.OSRMDep
 	// Name what is served right now: the recorded served dataset (just flipped on a
 	// completed rollout), falling back to the resolved one when the status was never
 	// recorded.
-	servedName := dep.Status.ServedDataset
+	servedName := dep.Status.Served.Dataset
 	if servedName == "" {
 		servedName = served.Name
 	}
@@ -660,9 +660,9 @@ func (r *OSRMDeploymentReconciler) setReadyFromServing(dep *osrmv1alpha1.OSRMDep
 // while a retargeted dataset is still building or rolling out.
 func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) {
-	dep.Status.ServedDataset = ds.Name
-	dep.Status.ServedSourceDate = ds.Spec.SourceDate
-	dep.Status.ServedBackendVersion = ds.Spec.BackendVersion
+	dep.Status.Served.Dataset = ds.Name
+	dep.Status.Served.SourceDate = ds.Spec.SourceDate
+	dep.Status.Served.BackendVersion = ds.Spec.BackendVersion
 	dep.Status.ServiceName = serving.GetServiceName(dep)
 }
 
@@ -674,7 +674,7 @@ func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment
 func (r *OSRMDeploymentReconciler) updateSwapState(dep *osrmv1alpha1.OSRMDeployment,
 	blocker *targetBlocker) {
 	targetName := dataset.GetTargetDatasetName(dep)
-	if dep.Status.ServedDataset == targetName {
+	if dep.Status.Served.Dataset == targetName {
 		dep.Status.TargetDataset = ""
 		r.setDatasetUpToDate(dep, metav1.ConditionTrue, DeployReasonUpToDate,
 			fmt.Sprintf("Serving the target dataset %q", targetName))
@@ -813,7 +813,7 @@ func datasetGCKeepSet(dep *osrmv1alpha1.OSRMDeployment, owned []osrmv1alpha1.OSR
 		}
 	}
 	insert(dataset.GetTargetDatasetName(dep))
-	insert(dep.Status.ServedDataset)
+	insert(dep.Status.Served.Dataset)
 	insert(priorTargetDataset)
 	if ds := ownedDatasetForSnapshot(owned, templateSnapshot); ds != nil {
 		insert(ds.Name)

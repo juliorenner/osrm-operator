@@ -48,7 +48,7 @@ type DatasetSpec struct {
 	// BackendVersion is the OSRM backend version the operator should compile the
 	// next dataset with — desired BUILD policy, not the serving image tag. The
 	// serving pod always runs the engine version of the built dataset it serves
-	// (surfaced as status.servedBackendVersion), because compiled OSRM data only
+	// (surfaced as status.served.backendVersion), because compiled OSRM data only
 	// loads with the OSRM version that produced it. "latest" is rejected: a moving
 	// tag lets the compile Job and a later serving pod pull different binaries
 	// behind the same tag, silently breaking the data/engine coupling.
@@ -137,6 +137,25 @@ type OSRMDeploymentSpec struct {
 	Storage StorageSpec `json:"storage"`
 }
 
+// ServedStatus identifies the dataset the serving pods are actually running, which
+// is not always the one spec.dataset asks for: it lags through a build and a rollout,
+// and stays behind indefinitely when a swap is given up on.
+type ServedStatus struct {
+	// Dataset is the name of the concrete OSRMDataset currently served.
+	// +optional
+	Dataset string `json:"dataset,omitempty"`
+
+	// SourceDate is the served dataset's sourceDate (YYMMDD).
+	// +optional
+	SourceDate string `json:"sourceDate,omitempty"`
+
+	// BackendVersion is the engine version the served dataset was compiled with — the
+	// effective serving version, which can differ from spec.dataset.backendVersion
+	// (the desired build version).
+	// +optional
+	BackendVersion string `json:"backendVersion,omitempty"`
+}
+
 // OSRMDeploymentStatus defines the observed state of OSRMDeployment.
 type OSRMDeploymentStatus struct {
 	// For Kubernetes API conventions, see:
@@ -172,19 +191,11 @@ type OSRMDeploymentStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// ServedDataset is the name of the concrete OSRMDataset currently targeted/served.
+	// Served describes the dataset actually on the wire. Grouped for the same reason
+	// spec is: the three fields are one concept, and a flat triple invites them to be
+	// read or written apart.
 	// +optional
-	ServedDataset string `json:"servedDataset,omitempty"`
-
-	// ServedSourceDate is the served dataset's sourceDate (YYMMDD).
-	// +optional
-	ServedSourceDate string `json:"servedSourceDate,omitempty"`
-
-	// ServedBackendVersion is the engine version the served dataset was compiled
-	// with — the effective serving version, which can differ from
-	// spec.dataset.backendVersion (the desired build version).
-	// +optional
-	ServedBackendVersion string `json:"servedBackendVersion,omitempty"`
+	Served ServedStatus `json:"served,omitzero"`
 
 	// TargetDataset is the name of the OSRMDataset the spec currently computes
 	// as the target. It is set while the target differs from the served dataset
@@ -213,7 +224,7 @@ type OSRMDeploymentStatus struct {
 // Serving is the date actually on the wire, which differs from SourceDate whenever a
 // swap is pending, rolling out, or was given up on. Without it the desired-vs-effective
 // gap is invisible in plain `kubectl get`.
-// +kubebuilder:printcolumn:name="Serving",type=string,JSONPath=`.status.servedSourceDate`
+// +kubebuilder:printcolumn:name="Serving",type=string,JSONPath=`.status.served.sourceDate`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 53",message="metadata.name must be at most 53 characters: it feeds label values and child resource names"
 

@@ -351,8 +351,8 @@ func TestDeployReconcileCreatesDataset(t *testing.T) {
 
 	// The served* triple only updates once serving is actually Ready — a dataset
 	// that is merely created (still building) must not be reported as served.
-	if got := getDeploy(t, c, dep); got.Status.ServedDataset != "" {
-		t.Errorf("status.servedDataset = %q, want empty until serving is Ready", got.Status.ServedDataset)
+	if got := getDeploy(t, c, dep); got.Status.Served.Dataset != "" {
+		t.Errorf("status.servedDataset = %q, want empty until serving is Ready", got.Status.Served.Dataset)
 	}
 	assertDeployReadyFalse(t, c, dep, DeployReasonDatasetNotReady)
 }
@@ -452,14 +452,14 @@ func TestDeployReconcileServingAvailable(t *testing.T) {
 	}
 
 	got := getDeploy(t, c, dep)
-	if got.Status.ServedDataset != dataset.GetTargetDatasetName(dep) {
-		t.Errorf("status.servedDataset = %q, want %q", got.Status.ServedDataset, dataset.GetTargetDatasetName(dep))
+	if got.Status.Served.Dataset != dataset.GetTargetDatasetName(dep) {
+		t.Errorf("status.servedDataset = %q, want %q", got.Status.Served.Dataset, dataset.GetTargetDatasetName(dep))
 	}
-	if got.Status.ServedSourceDate != dep.Spec.Dataset.SourceDate {
-		t.Errorf("status.servedSourceDate = %q, want %q", got.Status.ServedSourceDate, dep.Spec.Dataset.SourceDate)
+	if got.Status.Served.SourceDate != dep.Spec.Dataset.SourceDate {
+		t.Errorf("status.servedSourceDate = %q, want %q", got.Status.Served.SourceDate, dep.Spec.Dataset.SourceDate)
 	}
-	if got.Status.ServedBackendVersion != testBackendVersion {
-		t.Errorf("status.servedBackendVersion = %q, want %q", got.Status.ServedBackendVersion, testBackendVersion)
+	if got.Status.Served.BackendVersion != testBackendVersion {
+		t.Errorf("status.servedBackendVersion = %q, want %q", got.Status.Served.BackendVersion, testBackendVersion)
 	}
 	if got.Status.ServiceName != serving.GetServiceName(dep) {
 		t.Errorf("status.serviceName = %q, want %q", got.Status.ServiceName, serving.GetServiceName(dep))
@@ -610,9 +610,9 @@ func retargetDatasetSpec(dep *osrmv1alpha1.OSRMDeployment) {
 // markServed seeds the status the controller would have recorded after a completed
 // rollout of ds.
 func markServed(dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset) {
-	dep.Status.ServedDataset = ds.Name
-	dep.Status.ServedSourceDate = ds.Spec.SourceDate
-	dep.Status.ServedBackendVersion = ds.Spec.BackendVersion
+	dep.Status.Served.Dataset = ds.Name
+	dep.Status.Served.SourceDate = ds.Spec.SourceDate
+	dep.Status.Served.BackendVersion = ds.Spec.BackendVersion
 	dep.Status.ServiceName = serving.GetServiceName(dep)
 }
 
@@ -767,11 +767,11 @@ func TestDeploySwapBuildWindowKeepsServing(t *testing.T) {
 	if got.Status.TargetDataset != targetName {
 		t.Errorf("status.targetDataset = %q, want %q", got.Status.TargetDataset, targetName)
 	}
-	if got.Status.ServedDataset != servedDS.Name ||
-		got.Status.ServedSourceDate != servedDS.Spec.SourceDate ||
-		got.Status.ServedBackendVersion != servedDS.Spec.BackendVersion {
+	if got.Status.Served.Dataset != servedDS.Name ||
+		got.Status.Served.SourceDate != servedDS.Spec.SourceDate ||
+		got.Status.Served.BackendVersion != servedDS.Spec.BackendVersion {
 		t.Errorf("served* = %q/%q/%q, want still %q/%q/%q (flip only on rollout completion)",
-			got.Status.ServedDataset, got.Status.ServedSourceDate, got.Status.ServedBackendVersion,
+			got.Status.Served.Dataset, got.Status.Served.SourceDate, got.Status.Served.BackendVersion,
 			servedDS.Name, servedDS.Spec.SourceDate, servedDS.Spec.BackendVersion)
 	}
 	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
@@ -817,9 +817,9 @@ func TestDeploySwapRepointsToBuiltTarget(t *testing.T) {
 
 	assertDeployReadyTrue(t, c, dep)
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
-	if got := getDeploy(t, c, dep); got.Status.ServedDataset != servedDS.Name {
+	if got := getDeploy(t, c, dep); got.Status.Served.Dataset != servedDS.Name {
 		t.Errorf("status.servedDataset = %q, want still %q while the rollout runs",
-			got.Status.ServedDataset, servedDS.Name)
+			got.Status.Served.Dataset, servedDS.Name)
 	}
 }
 
@@ -844,11 +844,11 @@ func TestDeploySwapCompletionFlipsServed(t *testing.T) {
 	assertDeployReadyTrue(t, c, dep)
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, DeployReasonUpToDate)
 	got := getDeploy(t, c, dep)
-	if got.Status.ServedDataset != targetDS.Name ||
-		got.Status.ServedSourceDate != editedSourceDate ||
-		got.Status.ServedBackendVersion != editedBackendVersion {
+	if got.Status.Served.Dataset != targetDS.Name ||
+		got.Status.Served.SourceDate != editedSourceDate ||
+		got.Status.Served.BackendVersion != editedBackendVersion {
 		t.Errorf("served* = %q/%q/%q, want the completed target %q/%q/%q",
-			got.Status.ServedDataset, got.Status.ServedSourceDate, got.Status.ServedBackendVersion,
+			got.Status.Served.Dataset, got.Status.Served.SourceDate, got.Status.Served.BackendVersion,
 			targetDS.Name, editedSourceDate, editedBackendVersion)
 	}
 	if got.Status.TargetDataset != "" {
@@ -1043,7 +1043,7 @@ func TestDeployResolutionFallsBackToStatusServed(t *testing.T) {
 func TestDeployStaleServedStatusFallsBackToInitialDeploy(t *testing.T) {
 	ctx := context.Background()
 	dep := unitOSRMDeployment()
-	dep.Status.ServedDataset = "ghost-dataset"
+	dep.Status.Served.Dataset = "ghost-dataset"
 
 	s := deployUnitScheme(t)
 	rec := events.NewFakeRecorder(10)
@@ -1090,11 +1090,11 @@ func TestDeployLiveTemplateResolvesServedWithoutStatus(t *testing.T) {
 	assertDeployReadyTrue(t, c, dep)
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
 	got := getDeploy(t, c, dep)
-	if got.Status.ServedDataset != servedDS.Name ||
-		got.Status.ServedSourceDate != servedDS.Spec.SourceDate ||
-		got.Status.ServedBackendVersion != servedDS.Spec.BackendVersion {
+	if got.Status.Served.Dataset != servedDS.Name ||
+		got.Status.Served.SourceDate != servedDS.Spec.SourceDate ||
+		got.Status.Served.BackendVersion != servedDS.Spec.BackendVersion {
 		t.Errorf("served* = %q/%q/%q, want the template-resolved %q/%q/%q",
-			got.Status.ServedDataset, got.Status.ServedSourceDate, got.Status.ServedBackendVersion,
+			got.Status.Served.Dataset, got.Status.Served.SourceDate, got.Status.Served.BackendVersion,
 			servedDS.Name, servedDS.Spec.SourceDate, servedDS.Spec.BackendVersion)
 	}
 	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
@@ -1131,9 +1131,9 @@ func TestDeployIncompleteRolloutDoesNotResolveTargetAsServed(t *testing.T) {
 	}
 
 	assertDeployReadyFalse(t, c, dep, DeployReasonDeploying)
-	if got := getDeploy(t, c, dep); got.Status.ServedDataset != "" {
+	if got := getDeploy(t, c, dep); got.Status.Served.Dataset != "" {
 		t.Errorf("status.servedDataset = %q, want empty until the rollout onto the target completes",
-			got.Status.ServedDataset)
+			got.Status.Served.Dataset)
 	}
 }
 

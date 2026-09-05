@@ -107,12 +107,12 @@ kubectl --context kind-<name> get osrmdatasets -w
 Expect, in order:
 
 1. A second `OSRMDataset` appears at a hash-suffixed name; `DATASETUPTODATE=False` (reason
-   `BuildingDataset`, visible in `kubectl describe`), `READY` stays `True`, `status.servedDataset`
+   `BuildingDataset`, visible in `kubectl describe`), `READY` stays `True`, `status.served.dataset`
    still names the old dataset, and the serving pods are untouched while the build runs.
 2. When the new dataset is Ready: the Deployment repoints (rolling update, `maxUnavailable: 0`) —
    `DATASETUPTODATE=False` (`RollingOut`). Killing a serving pod here must still work: the
    replacement provisions from the *served* snapshot while GC waits.
-3. On rollout completion: `status.servedDataset` flips, `status.targetDataset` clears,
+3. On rollout completion: `status.served.dataset` flips, `status.targetDataset` clears,
    `DATASETUPTODATE=True` — and the old `OSRMDataset` is deleted, cascading its `VolumeSnapshot`.
    Verify the `VolumeSnapshotContent` is gone too (a `deletionPolicy: Retain` snapshot class would
    leak the backing storage on every swap; `csi-hostpath-snapclass` deletes):
