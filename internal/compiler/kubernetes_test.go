@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
@@ -135,6 +136,80 @@ func TestBuildCompileJobCompileContainerResources(t *testing.T) {
 			t.Errorf("resources = %+v, want no requests or limits", got)
 		}
 	})
+}
+
+// ruleIndex returns the index of the first pod-failure-policy rule matched by
+// the predicate, or -1.
+func ruleIndex(rules []batchv1.PodFailurePolicyRule,
+	match func(batchv1.PodFailurePolicyRule) bool) int {
+	for i, rule := range rules {
+		if match(rule) {
+			return i
+		}
+	}
+	return -1
+}
+
+// isCompileOOMRule reports whether a rule is the fail-fast FailJob rule on the
+// compile container's OOM exit code (137).
+func isCompileOOMRule(rule batchv1.PodFailurePolicyRule) bool {
+	return rule.Action == batchv1.PodFailurePolicyActionFailJob &&
+		rule.OnExitCodes != nil &&
+		rule.OnExitCodes.ContainerName != nil &&
+		*rule.OnExitCodes.ContainerName == compileContainerName &&
+		len(rule.OnExitCodes.Values) == 1 &&
+		rule.OnExitCodes.Values[0] == oomKilledExitCode
+}
+
+// The OOM fail-fast rule is conditional on the spec's own memory limit: only an
+// OOM kill against the user's limit is permanent, and evicted pods (which also
+// exit 137) must keep being ignored by the DisruptionTarget rule listed first.
+func TestBuildCompileJobOOMFailFastRule(t *testing.T) {
+	t.Run("memory limit set emits the 137 rule after the eviction Ignore rule", func(t *testing.T) {
+		ds := newOSRMDataset()
+		ds.Spec.Resources = datasetResourcesBlock() // sets limits.memory
+
+		job, err := BuildCompileJob(ds, testScheme(t))
+		if err != nil {
+			t.Fatalf("BuildCompileJob: %v", err)
+		}
+
+		rules := job.Spec.PodFailurePolicy.Rules
+		oomIdx := ruleIndex(rules, isCompileOOMRule)
+		if oomIdx == -1 {
+			t.Fatalf("rules = %+v, want a FailJob rule on compile exit code %d", rules, oomKilledExitCode)
+		}
+		ignoreIdx := ruleIndex(rules, func(rule batchv1.PodFailurePolicyRule) bool {
+			return rule.Action == batchv1.PodFailurePolicyActionIgnore
+		})
+		if ignoreIdx == -1 || ignoreIdx > oomIdx {
+			t.Errorf("Ignore rule at %d, OOM rule at %d: eviction (also exit 137) must match first", ignoreIdx, oomIdx)
+		}
+	})
+
+	noRuleCases := []struct {
+		name      string
+		resources *osrmv1alpha1.ComputeResources
+	}{
+		{"no resources block", nil},
+		{"limits without memory", &osrmv1alpha1.ComputeResources{
+			Limits: &osrmv1alpha1.ComputeQuantities{CPU: ptr.To(resource.MustParse("2"))},
+		}},
+	}
+	for _, tt := range noRuleCases {
+		t.Run(tt.name+" emits no 137 rule", func(t *testing.T) {
+			ds := newOSRMDataset()
+			ds.Spec.Resources = tt.resources
+
+			job, err := BuildCompileJob(ds, testScheme(t))
+			if err != nil {
+				t.Fatalf("BuildCompileJob: %v", err)
+			}
+			if idx := ruleIndex(job.Spec.PodFailurePolicy.Rules, isCompileOOMRule); idx != -1 {
+				t.Errorf("found a compile 137 FailJob rule at %d; without a user memory limit an OOM is environmental and must keep retrying", idx)
+			}
+		})
+	}
 }
 
 // The download initContainer always carries the fixed constants — never the

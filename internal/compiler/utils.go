@@ -74,6 +74,20 @@ const (
 	// failure (5xx, network) exits non-zero without this code, so it counts
 	// against backoffLimit and is retried as transient.
 	sourceNotFoundExitCode int32 = 44
+
+	// oomKilledExitCode is the exit code of a container killed with SIGKILL
+	// (128+9) — what the kernel OOM killer delivers when the container exceeds
+	// its memory limit. The Job's podFailurePolicy fails fast on it for the
+	// compile container, but only when the dataset spec sets a memory limit:
+	// against the spec's own limit the OOM recurs on every retry, so retrying
+	// is doomed (see BuildCompileJob).
+	oomKilledExitCode int32 = 137
+
+	// oomKilledTerminationReason is the container termination reason the kubelet
+	// stamps for a memory-limit kill. Failure attribution accepts either this
+	// reason or a bare exit 137: cgroup-v1 nodes and some runtimes report
+	// reason "Error" with exit code 137 for the same kill.
+	oomKilledTerminationReason = "OOMKilled"
 )
 
 func GetCompileJobName(datasetName string) string {

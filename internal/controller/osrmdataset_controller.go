@@ -62,6 +62,7 @@ const (
 	ReasonCompileJobSyncFailed     OSRMDatasetConditionReason = "CompileJobSyncFailed"
 	ReasonCompileJobConflict       OSRMDatasetConditionReason = "CompileJobConflict"
 	ReasonCompileJobFailed         OSRMDatasetConditionReason = "CompileJobFailed"
+	ReasonCompileOOMKilled         OSRMDatasetConditionReason = "CompileOOMKilled"
 	ReasonCreatingSnapshot         OSRMDatasetConditionReason = "CreatingSnapshot"
 	ReasonSnapshotClassNotFound    OSRMDatasetConditionReason = "SnapshotClassNotFound"
 	ReasonSnapshotConflict         OSRMDatasetConditionReason = "SnapshotConflict"
@@ -84,6 +85,7 @@ const (
 	EventBuildVolumeSyncFailed     OSRMDatasetEvent = "BuildVolumeSyncFailed"
 	EventCompileJobSyncFailed      OSRMDatasetEvent = "CompileJobSyncFailed"
 	EventCompileJobFailed          OSRMDatasetEvent = "CompileJobFailed"
+	EventCompileOOMKilled          OSRMDatasetEvent = "CompileOOMKilled"
 	EventSnapshotSyncFailed        OSRMDatasetEvent = "SnapshotSyncFailed"
 	EventSnapshotFailed            OSRMDatasetEvent = "SnapshotFailed"
 	EventBuildVolumeCleanupFailed  OSRMDatasetEvent = "BuildVolumeCleanupFailed"
@@ -111,6 +113,12 @@ const terminalRequeueAfter = 5 * time.Minute
 const snapshotAPIMissingMsg = "The snapshot.storage.k8s.io API is not installed; install the " +
 	"external-snapshotter CRDs and controller"
 
+// compileOOMKilledMsg names the dataset's own field to raise — the deployment
+// controller appends its own field path when relaying this to OSRMDeployment
+// users, so each audience sees the field on the CR it edits.
+const compileOOMKilledMsg = "Compile job failed: the compile container was OOMKilled by its " +
+	"memory limit; raise spec.resources.limits.memory"
+
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/status,verbs=get;update;patch
 // osrmdatasets/finalizers (update) is required even though we run no finalizer logic:
@@ -119,6 +127,10 @@ const snapshotAPIMissingMsg = "The snapshot.storage.k8s.io API is not installed;
 // the controller can update the owner's finalizers subresource. See ADR-0006.
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create
+// pods (read-only) let the controller attribute a compile Job failure stamped with the
+// podFailurePolicy reason: every fail-fast rule shares that Job reason, so the cause is read
+// from the newest failed pod's container termination states (source extract missing vs OOMKilled).
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshotclasses,verbs=get;list;watch
@@ -207,7 +219,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	// Step 2 — Create the compile Job.
-	jobPhase, err := r.CompilerHandler.Reconcile(ctx, ds)
+	jobOutcome, err := r.CompilerHandler.Reconcile(ctx, ds)
 	if err != nil {
 		if errors.Is(err, compiler.ErrCompileJobConflict) {
 			r.setReady(ds, metav1.ConditionFalse, ReasonCompileJobConflict, err.Error())
@@ -218,13 +230,18 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, fmt.Errorf("syncing compile job: %w", err)
 	}
 
-	switch jobPhase {
+	switch jobOutcome.Phase {
 	case compiler.JobRunning:
 		r.setReady(ds, metav1.ConditionFalse, ReasonCompiling, "Compiling data")
 		return ctrl.Result{}, nil
 	case compiler.JobFailed:
-		r.setReady(ds, metav1.ConditionFalse, ReasonCompileJobFailed, "Compile job failed")
-		r.triggerWarningEvent(ds, EventCompileJobFailed, "Compile job failed")
+		msg := compileJobFailedMsg(jobOutcome.FailureDetail)
+		r.setReady(ds, metav1.ConditionFalse, ReasonCompileJobFailed, msg)
+		r.triggerWarningEvent(ds, EventCompileJobFailed, msg)
+		return ctrl.Result{}, nil
+	case compiler.JobCompileOOMKilled:
+		r.setReady(ds, metav1.ConditionFalse, ReasonCompileOOMKilled, compileOOMKilledMsg)
+		r.triggerWarningEvent(ds, EventCompileOOMKilled, compileOOMKilledMsg)
 		return ctrl.Result{}, nil
 	case compiler.JobSourceNotFound:
 		msg := fmt.Sprintf("No source extract found for region %q at date %q", ds.Spec.Region, ds.Spec.SourceDate)
@@ -327,6 +344,16 @@ func (r *OSRMDatasetReconciler) failPrereq(ds *osrmv1alpha1.OSRMDataset,
 	r.triggerWarningEvent(ds, event, msg)
 }
 
+// compileJobFailedMsg relays the failed Job's own condition ("BackoffLimitExceeded:
+// ...", "DeadlineExceeded: ...") so a generic failure stays diagnosable from the
+// dataset alone; without detail it falls back to the bare message.
+func compileJobFailedMsg(detail string) string {
+	if detail == "" {
+		return "Compile job failed"
+	}
+	return fmt.Sprintf("Compile job failed: %s", detail)
+}
+
 // snapshotClassNotFoundMsg names the missing VolumeSnapshotClass precisely: the
 // explicitly named class when set, otherwise the missing cluster default. Shared by
 // the prereq gate and the snapshot step so the condition text is identical no matter
@@ -386,7 +413,7 @@ func isTerminal(status metav1.ConditionStatus, reason OSRMDatasetConditionReason
 		return true
 	}
 	switch reason {
-	case ReasonSourceNotFound, ReasonCompileJobFailed, ReasonSnapshotFailed:
+	case ReasonSourceNotFound, ReasonCompileJobFailed, ReasonCompileOOMKilled, ReasonSnapshotFailed:
 		return true
 	default:
 		return false

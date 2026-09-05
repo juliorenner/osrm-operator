@@ -40,6 +40,19 @@ func (k *k8sHandler) getJob(ctx context.Context, key client.ObjectKey) (*batchv1
 	return job, true, err
 }
 
+// listJobPods lists the pods the compile Job created, matched by the job-name
+// label the Job controller stamps on every pod it owns.
+func (k *k8sHandler) listJobPods(ctx context.Context, job *batchv1.Job) ([]corev1.Pod, error) {
+	pods := &corev1.PodList{}
+	err := k.client.List(ctx, pods,
+		client.InNamespace(job.Namespace),
+		client.MatchingLabels{batchv1.JobNameLabel: job.Name})
+	if err != nil {
+		return nil, err
+	}
+	return pods.Items, nil
+}
+
 // createCompileJob builds and creates the compile Job for the dataset.
 func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMDataset) (*batchv1.Job, error) {
 	job, err := BuildCompileJob(ds, k.scheme)
@@ -73,32 +86,7 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 			BackoffLimit:            ptr.To(compileBackoffLimit),
 			TTLSecondsAfterFinished: ptr.To(compileTTLSeconds),
 			ActiveDeadlineSeconds:   ptr.To(compileActiveDeadlineSeconds),
-			PodFailurePolicy: &batchv1.PodFailurePolicy{
-				Rules: []batchv1.PodFailurePolicyRule{
-					{
-						// A definitive HTTP 404 on the download (the dated extract
-						// does not exist) never succeeds on retry — fail fast and
-						// terminally. Other download errors (5xx, network) use a
-						// different exit code and fall through to backoffLimit. The
-						// download runs in the initContainer, so match on its name.
-						Action: batchv1.PodFailurePolicyActionFailJob,
-						OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
-							ContainerName: ptr.To(downloadContainerName),
-							Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
-							Values:        []int32{sourceNotFoundExitCode},
-						},
-					},
-					{
-						// Involuntary disruption (preemption, drain, node
-						// pressure) is not the compile's fault — don't count it
-						// against backoffLimit.
-						Action: batchv1.PodFailurePolicyActionIgnore,
-						OnPodConditions: []batchv1.PodFailurePolicyOnPodConditionsPattern{
-							{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue},
-						},
-					},
-				},
-			},
+			PodFailurePolicy:        compilePodFailurePolicy(ds),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Annotations: map[string]string{
@@ -163,6 +151,62 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 	}
 
 	return job, nil
+}
+
+// compilePodFailurePolicy separates the compile Job's permanent failures (fail fast,
+// no doomed retries) from transient ones (fall through to backoffLimit). Rules match
+// first-wins, so order is load-bearing (see the per-rule comments).
+func compilePodFailurePolicy(ds *v1alpha1.OSRMDataset) *batchv1.PodFailurePolicy {
+	rules := []batchv1.PodFailurePolicyRule{
+		{
+			// A definitive HTTP 404 on the download (the dated extract
+			// does not exist) never succeeds on retry — fail fast and
+			// terminally. Other download errors (5xx, network) use a
+			// different exit code and fall through to backoffLimit. The
+			// download runs in the initContainer, so match on its name.
+			Action: batchv1.PodFailurePolicyActionFailJob,
+			OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
+				ContainerName: ptr.To(downloadContainerName),
+				Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
+				Values:        []int32{sourceNotFoundExitCode},
+			},
+		},
+		{
+			// Involuntary disruption (preemption, drain, node
+			// pressure) is not the compile's fault — don't count it
+			// against backoffLimit. Must stay ahead of the OOM rule
+			// below: an evicted pod also exits 137, and rules match
+			// first-wins, so eviction keeps not counting.
+			Action: batchv1.PodFailurePolicyActionIgnore,
+			OnPodConditions: []batchv1.PodFailurePolicyOnPodConditionsPattern{
+				{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+
+	// An OOM kill against the spec's own memory limit is permanent — the
+	// immutable spec (so the rule is stable for the Job's life) reimposes the
+	// same limit on every retry — so fail fast instead of burning backoffLimit.
+	// Without a user limit the rule is omitted: a node-pressure kernel OOM
+	// (which stamps no DisruptionTarget condition) is environmental and
+	// transient, and a backoffLimit retry can succeed on a quieter node.
+	if hasMemoryLimit(ds.Spec.Resources) {
+		rules = append(rules, batchv1.PodFailurePolicyRule{
+			Action: batchv1.PodFailurePolicyActionFailJob,
+			OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
+				ContainerName: ptr.To(compileContainerName),
+				Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
+				Values:        []int32{oomKilledExitCode},
+			},
+		})
+	}
+
+	return &batchv1.PodFailurePolicy{Rules: rules}
+}
+
+// hasMemoryLimit reports whether the dataset's resources block sets a memory limit.
+func hasMemoryLimit(resources *v1alpha1.ComputeResources) bool {
+	return resources != nil && resources.Limits != nil && resources.Limits.Memory != nil
 }
 
 // compileResourceRequirements converts the dataset's optional resources block to the

@@ -141,12 +141,12 @@ func TestReconcileCreatesJob(t *testing.T) {
 
 	h := setup(t, ds)
 
-	phase, err := h.Reconcile(ctx, ds)
+	outcome, err := h.Reconcile(ctx, ds)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if phase != JobRunning {
-		t.Errorf("phase = %q, want %q", phase, JobRunning)
+	if outcome.Phase != JobRunning {
+		t.Errorf("phase = %q, want %q", outcome.Phase, JobRunning)
 	}
 
 	// Fetch the created Job and inspect its shape.
@@ -300,9 +300,12 @@ func TestReconcilePhase(t *testing.T) {
 		{"failed - backoff limit reason stays generic", []batchv1.JobCondition{{
 			Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded",
 		}}, JobFailed},
-		{"source not found - pod failure policy reason", []batchv1.JobCondition{{
+		// Every fail-fast rule stamps the same PodFailurePolicy reason; with no
+		// surviving pod to attribute from, the failure must stay generic — the
+		// old unconditional SourceNotFound mapping was a misattribution.
+		{"pod failure policy without surviving pods stays generic", []batchv1.JobCondition{{
 			Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonPodFailurePolicy,
-		}}, JobSourceNotFound},
+		}}, JobFailed},
 		{"running - no conditions", nil, JobRunning},
 		{"running - complete not true", []batchv1.JobCondition{jobCond(batchv1.JobComplete, corev1.ConditionFalse)}, JobRunning},
 	}
@@ -314,12 +317,12 @@ func TestReconcilePhase(t *testing.T) {
 
 			h := setup(t, ds, job)
 
-			phase, err := h.Reconcile(ctx, ds)
+			outcome, err := h.Reconcile(ctx, ds)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if phase != tt.want {
-				t.Errorf("phase = %q, want %q", phase, tt.want)
+			if outcome.Phase != tt.want {
+				t.Errorf("phase = %q, want %q", outcome.Phase, tt.want)
 			}
 		})
 	}

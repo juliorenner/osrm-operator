@@ -175,8 +175,9 @@ func TestReconcileJobFailed(t *testing.T) {
 func TestReconcileSourceNotFound(t *testing.T) {
 	ctx := context.Background()
 	ds := unitDataset()
-	// A compile Job that failed via the podFailurePolicy FailJob rule (wget 404 on a
-	// missing dated extract) — surfaced distinctly as SourceNotFound.
+	// A compile Job that failed via the podFailurePolicy FailJob rule (curl 404 on a
+	// missing dated extract) — attributed from the failed pod's download termination
+	// and surfaced distinctly as SourceNotFound.
 	failedJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            compiler.GetCompileJobName(ds.Name),
@@ -187,13 +188,21 @@ func TestReconcileSourceNotFound(t *testing.T) {
 			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonPodFailurePolicy},
 		}},
 	}
+	failedPod := failedCompilePod(ds, func(pod *corev1.Pod) {
+		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
+			Name: compileDownloadContainerName,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				Reason: "Error", ExitCode: 44, // the download script's dedicated source-not-found code
+			}},
+		}}
+	})
 
 	s := unitScheme(t)
 	rec := events.NewFakeRecorder(10)
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, failedJob, wffcStorageClass(), defaultSnapshotClass()).
+		WithObjects(ds, failedJob, failedPod, wffcStorageClass(), defaultSnapshotClass()).
 		Build()
 
 	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
