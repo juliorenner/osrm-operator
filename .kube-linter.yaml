@@ -7,11 +7,6 @@
 #     exist as files on disk, so rendering them is how kube-linter can see them.
 checks:
   exclude:
-    # The compile Job's CPU/memory requests and limits are intentionally deferred:
-    # osrm-extract's footprint is region-dependent and will be made configurable in
-    # OSRMDataset.spec (tracked in issue #7). Re-enable these once resources land.
-    - "unset-cpu-requirements"
-    - "unset-memory-requirements"
     # The manager image in the install bundle is the kustomize placeholder
     # "controller:latest", replaced with a versioned tag at deploy time
     # (make docker-build IMG=...). The controller-generated resources are rendered with

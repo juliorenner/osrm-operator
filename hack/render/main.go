@@ -57,6 +57,18 @@ func run(outDir string) error {
 				Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "osrm-build",
 				Effect: corev1.TaintEffectNoSchedule,
 			}},
+			// Continent-plausible compile resources, so the rendered Job's compile
+			// container carries requests and limits for the scan.
+			Resources: &osrmv1alpha1.ComputeResources{
+				Requests: &osrmv1alpha1.ComputeQuantities{
+					CPU:    ptr.To(resource.MustParse("2")),
+					Memory: ptr.To(resource.MustParse("8Gi")),
+				},
+				Limits: &osrmv1alpha1.ComputeQuantities{
+					CPU:    ptr.To(resource.MustParse("4")),
+					Memory: ptr.To(resource.MustParse("16Gi")),
+				},
+			},
 			Storage: osrmv1alpha1.StorageSpec{
 				StorageClassName: "csi-hostpath-sc",
 				Size:             resource.MustParse("2Gi"),
@@ -104,6 +116,18 @@ func run(outDir string) error {
 					Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "osrm-serve",
 					Effect: corev1.TaintEffectNoSchedule,
 				}},
+				// Modest serving resources, so the rendered Deployment's pod
+				// template carries requests and limits for the scan.
+				Resources: &osrmv1alpha1.ComputeResources{
+					Requests: &osrmv1alpha1.ComputeQuantities{
+						CPU:    ptr.To(resource.MustParse("500m")),
+						Memory: ptr.To(resource.MustParse("1Gi")),
+					},
+					Limits: &osrmv1alpha1.ComputeQuantities{
+						CPU:    ptr.To(resource.MustParse("1")),
+						Memory: ptr.To(resource.MustParse("4Gi")),
+					},
+				},
 			},
 			Storage: ds.Spec.Storage,
 		},

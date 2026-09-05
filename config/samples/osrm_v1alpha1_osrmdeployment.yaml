@@ -20,16 +20,32 @@ spec:
     #   node-pool: osrm-build
     # tolerations:
     #   - {key: dedicated, value: osrm-build, operator: Equal, effect: NoSchedule}
+    # Optional build-pod compute resources. Part of the dataset identity: editing
+    # any value builds a new dataset and swaps to it. If a build fails OOMKilled,
+    # raising limits.memory here is the recovery — the edit triggers a fresh build
+    # with the bigger limit.
+    # resources:
+    #   requests: {cpu: "2", memory: 8Gi}
+    #   limits: {cpu: "4", memory: 16Gi}
   serving:
     replicas: 1
     # Optional serving-pod scheduling. Reconciles in place (rolling update, never a
     # dataset swap). A selector that no node satisfies leaves the new pod Pending
-    # while old pods keep serving — the CR stays Ready; diagnose via the child
-    # Deployment's Progressing condition.
+    # while old pods keep serving — a stalled rollout surfaces as
+    # DatasetUpToDate=False with reason SwapFailed (visible in the SwapReason
+    # printcolumn).
     # nodeSelector:
     #   node-pool: osrm-serve
     # tolerations:
     #   - {key: dedicated, value: osrm-serve, operator: Equal, effect: NoSchedule}
+    # Optional serving-pod compute resources. Edits roll out in place. Size
+    # limits.memory above the dataset's in-memory size — osrm-routed loads the
+    # whole dataset into memory, so a tight limit means OOMKilled pods. Each
+    # rolled pod also re-restores its snapshot volume before serving, so expect
+    # the rollout to take as long as a restore.
+    # resources:
+    #   requests: {cpu: 500m, memory: 1Gi}
+    #   limits: {cpu: "1", memory: 4Gi}
   storage:
     # Snapshot-capable CSI storage from `make kind-install-snapshot`. The default
     # local-path StorageClass ("standard") cannot snapshot, so the pipeline would
