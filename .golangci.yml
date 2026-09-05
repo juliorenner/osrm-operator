@@ -7,8 +7,12 @@ linters:
     - copyloopvar
     - depguard
     - dupl
+    - contextcheck
     - errcheck
+    - errorlint
+    - forcetypeassert
     - ginkgolinter
+    - gosec
     - goconst
     - gocyclo
     - govet
@@ -17,6 +21,7 @@ linters:
     - modernize
     - misspell
     - nakedret
+    - nilerr
     - prealloc
     - revive
     - staticcheck
@@ -53,6 +58,17 @@ linters:
           - dupl
           - lll
         path: internal/*
+      # gosec guards the operator's own code paths. The e2e harness shells out to
+      # kubectl with test-controlled arguments, and hack/ is developer tooling that
+      # never ships -- its only tainted input is the argv of whoever runs it. Neither
+      # has an attacker to protect against. cmd/, api/ and internal/ stay covered.
+      - linters:
+          - gosec
+        text: "G204"
+        path: test/*
+      - linters:
+          - gosec
+        path: hack/*
     paths:
       - third_party$
       - builtin$
