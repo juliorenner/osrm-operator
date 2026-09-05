@@ -104,20 +104,21 @@ func defaultSnapshotClass() *snapshotv1.VolumeSnapshotClass {
 }
 
 func newDeployReconciler(c client.Client, s *runtime.Scheme, rec events.EventRecorder) *OSRMDeploymentReconciler {
-	// The fake client serves as both the cached client and the uncached reader.
+	// The fake client serves as both the cached client and the API reader.
 	return newDeployReconcilerWithUncached(c, c, s, rec)
 }
 
-// newDeployReconcilerWithUncached wires a distinct uncached reader, letting tests
-// diverge the GC release gate's view of the serving Deployment from the cache's.
+// newDeployReconcilerWithUncached wires a distinct APIReader, letting tests diverge
+// the reconcile's fresh view of the CR from the cache's.
 func newDeployReconcilerWithUncached(c client.Client, uncached client.Reader,
 	s *runtime.Scheme, rec events.EventRecorder) *OSRMDeploymentReconciler {
 	return &OSRMDeploymentReconciler{
 		Client:         c,
+		APIReader:      uncached,
 		Scheme:         s,
 		StorageHandler: storage.New(c, s),
 		DatasetHandler: dataset.New(c, s),
-		ServingHandler: serving.New(c, uncached),
+		ServingHandler: serving.New(c),
 		Recorder:       rec,
 	}
 }
@@ -350,8 +351,8 @@ func TestDeployReconcileCreatesDataset(t *testing.T) {
 
 	// The served* triple only updates once serving is actually Ready — a dataset
 	// that is merely created (still building) must not be reported as served.
-	if got := getDeploy(t, c, dep); got.Status.ServedDataset != "" {
-		t.Errorf("status.servedDataset = %q, want empty until serving is Ready", got.Status.ServedDataset)
+	if got := getDeploy(t, c, dep); got.Status.Served.Dataset != "" {
+		t.Errorf("status.servedDataset = %q, want empty until serving is Ready", got.Status.Served.Dataset)
 	}
 	assertDeployReadyFalse(t, c, dep, DeployReasonDatasetNotReady)
 }
@@ -451,14 +452,14 @@ func TestDeployReconcileServingAvailable(t *testing.T) {
 	}
 
 	got := getDeploy(t, c, dep)
-	if got.Status.ServedDataset != dataset.GetTargetDatasetName(dep) {
-		t.Errorf("status.servedDataset = %q, want %q", got.Status.ServedDataset, dataset.GetTargetDatasetName(dep))
+	if got.Status.Served.Dataset != dataset.GetTargetDatasetName(dep) {
+		t.Errorf("status.servedDataset = %q, want %q", got.Status.Served.Dataset, dataset.GetTargetDatasetName(dep))
 	}
-	if got.Status.ServedSourceDate != dep.Spec.Dataset.SourceDate {
-		t.Errorf("status.servedSourceDate = %q, want %q", got.Status.ServedSourceDate, dep.Spec.Dataset.SourceDate)
+	if got.Status.Served.SourceDate != dep.Spec.Dataset.SourceDate {
+		t.Errorf("status.servedSourceDate = %q, want %q", got.Status.Served.SourceDate, dep.Spec.Dataset.SourceDate)
 	}
-	if got.Status.ServedBackendVersion != testBackendVersion {
-		t.Errorf("status.servedBackendVersion = %q, want %q", got.Status.ServedBackendVersion, testBackendVersion)
+	if got.Status.Served.BackendVersion != testBackendVersion {
+		t.Errorf("status.servedBackendVersion = %q, want %q", got.Status.Served.BackendVersion, testBackendVersion)
 	}
 	if got.Status.ServiceName != serving.GetServiceName(dep) {
 		t.Errorf("status.serviceName = %q, want %q", got.Status.ServiceName, serving.GetServiceName(dep))
@@ -609,9 +610,9 @@ func retargetDatasetSpec(dep *osrmv1alpha1.OSRMDeployment) {
 // markServed seeds the status the controller would have recorded after a completed
 // rollout of ds.
 func markServed(dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset) {
-	dep.Status.ServedDataset = ds.Name
-	dep.Status.ServedSourceDate = ds.Spec.SourceDate
-	dep.Status.ServedBackendVersion = ds.Spec.BackendVersion
+	dep.Status.Served.Dataset = ds.Name
+	dep.Status.Served.SourceDate = ds.Spec.SourceDate
+	dep.Status.Served.BackendVersion = ds.Spec.BackendVersion
 	dep.Status.ServiceName = serving.GetServiceName(dep)
 }
 
@@ -763,14 +764,11 @@ func TestDeploySwapBuildWindowKeepsServing(t *testing.T) {
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
 
 	got := getDeploy(t, c, dep)
-	if got.Status.TargetDataset != targetName {
-		t.Errorf("status.targetDataset = %q, want %q", got.Status.TargetDataset, targetName)
-	}
-	if got.Status.ServedDataset != servedDS.Name ||
-		got.Status.ServedSourceDate != servedDS.Spec.SourceDate ||
-		got.Status.ServedBackendVersion != servedDS.Spec.BackendVersion {
+	if got.Status.Served.Dataset != servedDS.Name ||
+		got.Status.Served.SourceDate != servedDS.Spec.SourceDate ||
+		got.Status.Served.BackendVersion != servedDS.Spec.BackendVersion {
 		t.Errorf("served* = %q/%q/%q, want still %q/%q/%q (flip only on rollout completion)",
-			got.Status.ServedDataset, got.Status.ServedSourceDate, got.Status.ServedBackendVersion,
+			got.Status.Served.Dataset, got.Status.Served.SourceDate, got.Status.Served.BackendVersion,
 			servedDS.Name, servedDS.Spec.SourceDate, servedDS.Spec.BackendVersion)
 	}
 	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
@@ -816,19 +814,18 @@ func TestDeploySwapRepointsToBuiltTarget(t *testing.T) {
 
 	assertDeployReadyTrue(t, c, dep)
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
-	if got := getDeploy(t, c, dep); got.Status.ServedDataset != servedDS.Name {
+	if got := getDeploy(t, c, dep); got.Status.Served.Dataset != servedDS.Name {
 		t.Errorf("status.servedDataset = %q, want still %q while the rollout runs",
-			got.Status.ServedDataset, servedDS.Name)
+			got.Status.Served.Dataset, servedDS.Name)
 	}
 }
 
-// Completion: the rollout onto the target converged — served* flips atomically,
-// targetDataset clears, DatasetUpToDate turns True.
+// Completion: the rollout onto the target converged — the served triple flips
+// atomically and DatasetUpToDate turns True.
 func TestDeploySwapCompletionFlipsServed(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
 	targetDS := builtDataset(dep)
 	live := liveServingDeployment(dep, targetDS, 1, rolledOutStatus())
-	dep.Status.TargetDataset = targetDS.Name // as the previous pass recorded
 
 	s := deployUnitScheme(t)
 	rec := events.NewFakeRecorder(10)
@@ -843,15 +840,12 @@ func TestDeploySwapCompletionFlipsServed(t *testing.T) {
 	assertDeployReadyTrue(t, c, dep)
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, DeployReasonUpToDate)
 	got := getDeploy(t, c, dep)
-	if got.Status.ServedDataset != targetDS.Name ||
-		got.Status.ServedSourceDate != editedSourceDate ||
-		got.Status.ServedBackendVersion != editedBackendVersion {
+	if got.Status.Served.Dataset != targetDS.Name ||
+		got.Status.Served.SourceDate != editedSourceDate ||
+		got.Status.Served.BackendVersion != editedBackendVersion {
 		t.Errorf("served* = %q/%q/%q, want the completed target %q/%q/%q",
-			got.Status.ServedDataset, got.Status.ServedSourceDate, got.Status.ServedBackendVersion,
+			got.Status.Served.Dataset, got.Status.Served.SourceDate, got.Status.Served.BackendVersion,
 			targetDS.Name, editedSourceDate, editedBackendVersion)
-	}
-	if got.Status.TargetDataset != "" {
-		t.Errorf("status.targetDataset = %q, want cleared once served == target", got.Status.TargetDataset)
 	}
 }
 
@@ -1042,7 +1036,7 @@ func TestDeployResolutionFallsBackToStatusServed(t *testing.T) {
 func TestDeployStaleServedStatusFallsBackToInitialDeploy(t *testing.T) {
 	ctx := context.Background()
 	dep := unitOSRMDeployment()
-	dep.Status.ServedDataset = "ghost-dataset"
+	dep.Status.Served.Dataset = "ghost-dataset"
 
 	s := deployUnitScheme(t)
 	rec := events.NewFakeRecorder(10)
@@ -1089,11 +1083,11 @@ func TestDeployLiveTemplateResolvesServedWithoutStatus(t *testing.T) {
 	assertDeployReadyTrue(t, c, dep)
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
 	got := getDeploy(t, c, dep)
-	if got.Status.ServedDataset != servedDS.Name ||
-		got.Status.ServedSourceDate != servedDS.Spec.SourceDate ||
-		got.Status.ServedBackendVersion != servedDS.Spec.BackendVersion {
+	if got.Status.Served.Dataset != servedDS.Name ||
+		got.Status.Served.SourceDate != servedDS.Spec.SourceDate ||
+		got.Status.Served.BackendVersion != servedDS.Spec.BackendVersion {
 		t.Errorf("served* = %q/%q/%q, want the template-resolved %q/%q/%q",
-			got.Status.ServedDataset, got.Status.ServedSourceDate, got.Status.ServedBackendVersion,
+			got.Status.Served.Dataset, got.Status.Served.SourceDate, got.Status.Served.BackendVersion,
 			servedDS.Name, servedDS.Spec.SourceDate, servedDS.Spec.BackendVersion)
 	}
 	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
@@ -1130,9 +1124,9 @@ func TestDeployIncompleteRolloutDoesNotResolveTargetAsServed(t *testing.T) {
 	}
 
 	assertDeployReadyFalse(t, c, dep, DeployReasonDeploying)
-	if got := getDeploy(t, c, dep); got.Status.ServedDataset != "" {
+	if got := getDeploy(t, c, dep); got.Status.Served.Dataset != "" {
 		t.Errorf("status.servedDataset = %q, want empty until the rollout onto the target completes",
-			got.Status.ServedDataset)
+			got.Status.Served.Dataset)
 	}
 }
 
@@ -1254,58 +1248,6 @@ func ownedDatasetWithSourceDate(dep *osrmv1alpha1.OSRMDeployment,
 	return ownedDataset(edited)
 }
 
-// Gate closed: the uncached Deployment is mid-rollout (a surge pod still draining:
-// Replicas > desired), so the orphan is retained and the pass polls with
-// gcRequeueAfter; once the rollout converges the next pass deletes it.
-func TestDeployGCWaitsForRolloutBeforeDeleting(t *testing.T) {
-	ctx := context.Background()
-	dep, oldDS, targetDS, live := postSwapFixture()
-	live.Status = appsv1.DeploymentStatus{
-		ObservedGeneration: 999,
-		Replicas:           2,
-		UpdatedReplicas:    1,
-		AvailableReplicas:  1,
-	}
-
-	s := deployUnitScheme(t)
-	rec := events.NewFakeRecorder(10)
-	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), oldDS, targetDS, live).
-		Build()
-	r := newDeployReconciler(c, s, rec)
-
-	result, err := reconcileDeploy(t, r, dep)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result.RequeueAfter != gcRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v while orphans wait on the rollout",
-			result.RequeueAfter, gcRequeueAfter)
-	}
-	assertDatasetExists(t, c, oldDS)
-
-	// The rollout converges: the retry pass releases the orphan.
-	deploy := &appsv1.Deployment{}
-	if err := c.Get(ctx, types.NamespacedName{Name: serving.GetServingName(dep), Namespace: dep.Namespace},
-		deploy); err != nil {
-		t.Fatalf("get serving Deployment: %v", err)
-	}
-	deploy.Status = rolledOutStatus()
-	if err := c.Status().Update(ctx, deploy); err != nil {
-		t.Fatalf("update serving Deployment status: %v", err)
-	}
-
-	result, err = reconcileDeploy(t, r, dep)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result != (ctrl.Result{}) {
-		t.Errorf("result = %+v, want no requeue once the orphan is collected", result)
-	}
-	assertDatasetGone(t, c, oldDS)
-	assertDatasetExists(t, c, targetDS)
-}
-
 // Abandoned target: serving A stable and complete, the current target C is
 // building, and a mid-build B from an intermediate edit sits outside the keep-set —
 // B is deleted (its compile Job and VolumeSnapshot cascade, ADR-0009), A and C are kept.
@@ -1317,7 +1259,6 @@ func TestDeployGCDeletesAbandonedMidBuildTarget(t *testing.T) {
 	abandoned := ownedDatasetWithSourceDate(dep, "260720")
 	retargetDatasetSpec(dep)
 	target := ownedDataset(dep) // still building
-	dep.Status.TargetDataset = target.Name
 
 	s := deployUnitScheme(t)
 	rec := events.NewFakeRecorder(10)
@@ -1333,149 +1274,6 @@ func TestDeployGCDeletesAbandonedMidBuildTarget(t *testing.T) {
 	assertDatasetExists(t, c, servedDS)
 	assertDatasetExists(t, c, target)
 	assertDeployReadyTrue(t, c, dep)
-}
-
-// Double-edit: the rollout toward B is still in flight when the spec moves on to C —
-// B stays in the keep-set (template + prior-target inputs) and the closed gate
-// deletes nothing.
-func TestDeployGCDoubleEditRetainsInFlightTarget(t *testing.T) {
-	ctx := context.Background()
-	dep := unitOSRMDeployment()
-	servedDS := builtDataset(dep)
-	markServed(dep, servedDS)
-	retargetDatasetSpec(dep)
-	inFlight := builtDataset(dep)
-	// Template already repointed to the in-flight dataset, no replica updated yet.
-	live := liveServingDeployment(dep, inFlight, 1, appsv1.DeploymentStatus{
-		ObservedGeneration: 999,
-		Replicas:           1,
-		UpdatedReplicas:    0,
-		AvailableReplicas:  1,
-	})
-	dep.Status.TargetDataset = inFlight.Name
-	dep.Spec.Dataset.SourceDate = secondEditSourceDate // the second edit → a third identity
-
-	s := deployUnitScheme(t)
-	rec := events.NewFakeRecorder(10)
-	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, inFlight, live).
-		Build()
-
-	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result != (ctrl.Result{}) {
-		t.Errorf("result = %+v, want no requeue (no orphans; watches drive progress)", result)
-	}
-
-	assertDatasetExists(t, c, servedDS)
-	assertDatasetExists(t, c, inFlight)
-	target := &osrmv1alpha1.OSRMDataset{}
-	if err := c.Get(ctx, types.NamespacedName{
-		Name: dataset.GetTargetDatasetName(dep), Namespace: dep.Namespace}, target); err != nil {
-		t.Errorf("the new target dataset should have been created: %v", err)
-	}
-}
-
-// Template window: the pod template was just repointed to the built target
-// (UpdatedReplicas=0) — the gate is closed and both generations survive the pass.
-func TestDeployGCTemplateWindowRetainsBothGenerations(t *testing.T) {
-	dep := unitOSRMDeployment()
-	servedDS := builtDataset(dep)
-	markServed(dep, servedDS)
-	retargetDatasetSpec(dep)
-	targetDS := builtDataset(dep)
-	live := liveServingDeployment(dep, targetDS, 1, appsv1.DeploymentStatus{
-		ObservedGeneration: 999,
-		Replicas:           1,
-		UpdatedReplicas:    0,
-		AvailableReplicas:  1,
-	})
-	dep.Status.TargetDataset = targetDS.Name
-
-	s := deployUnitScheme(t)
-	rec := events.NewFakeRecorder(10)
-	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
-		Build()
-
-	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result != (ctrl.Result{}) {
-		t.Errorf("result = %+v, want no requeue (no orphans; the rollout watch wakes us)", result)
-	}
-	assertDatasetExists(t, c, servedDS)
-	assertDatasetExists(t, c, targetDS)
-}
-
-// Prior-target retention: the previous pass persisted status.targetDataset=B and the
-// spec now names C — B is still in this pass's keep-set (read before the status
-// rewrite), while a genuinely stray dataset is collected in the same pass.
-func TestDeployGCRetainsPriorTargetAcrossPass(t *testing.T) {
-	dep := unitOSRMDeployment()
-	servedDS := builtDataset(dep)
-	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
-	markServed(dep, servedDS)
-	retargetDatasetSpec(dep)
-	priorTarget := ownedDataset(dep) // mid-build target of the first edit
-	dep.Status.TargetDataset = priorTarget.Name
-	stray := ownedDatasetWithSourceDate(dep, "250101")
-	dep.Spec.Dataset.SourceDate = secondEditSourceDate // the second edit → target C
-
-	s := deployUnitScheme(t)
-	rec := events.NewFakeRecorder(10)
-	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, priorTarget, stray, live).
-		Build()
-
-	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	assertDatasetGone(t, c, stray)
-	assertDatasetExists(t, c, priorTarget)
-	assertDatasetExists(t, c, servedDS)
-}
-
-// Retention-biased fallback: the release gate's uncached read finds no serving
-// Deployment — NotFound releases (no pods to protect) — but keep-set members like
-// the recorded served dataset are still retained; only the stray is collected.
-func TestDeployGCUncachedNotFoundReleasesButKeepsSet(t *testing.T) {
-	dep := unitOSRMDeployment()
-	servedDS := builtDataset(dep)
-	markServed(dep, servedDS)
-	retargetDatasetSpec(dep)
-	target := ownedDataset(dep) // still building
-	stray := ownedDatasetWithSourceDate(dep, "250101")
-
-	s := deployUnitScheme(t)
-	rec := events.NewFakeRecorder(10)
-	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, target, stray).
-		Build()
-	// The uncached reader answers NotFound for Deployments even though the pass's
-	// apply recreates one through the cached client — the deleted-between-apply-and-
-	// gate window.
-	uncached := interceptor.NewClient(c, interceptor.Funcs{
-		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
-			obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*appsv1.Deployment); ok {
-				return apierrors.NewNotFound(appsv1.Resource("deployments"), key.Name)
-			}
-			return cl.Get(ctx, key, obj, opts...)
-		},
-	})
-
-	if _, err := reconcileDeploy(t, newDeployReconcilerWithUncached(c, uncached, s, rec), dep); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	assertDatasetGone(t, c, stray)
-	assertDatasetExists(t, c, servedDS)
-	assertDatasetExists(t, c, target)
 }
 
 // Ownership guard: a dataset carrying the deployment's labels but controlled by a
@@ -1597,4 +1395,460 @@ func TestDeployMidSwapTargetConflictKeepsServing(t *testing.T) {
 	if e := drainEvent(rec); !strings.Contains(e, string(EventDatasetConflict)) {
 		t.Errorf("event %q should mention %q", e, EventDatasetConflict)
 	}
+}
+
+// stalledStatus is a serving Deployment the Deployment controller has given up on:
+// the timed-out Progressing condition, the current template observed, and one pod
+// object for it. AvailableReplicas stays 1 so the old ReplicaSet is still serving —
+// which is why Ready must stay True through a stalled swap.
+func stalledStatus(updatedReplicas int32) appsv1.DeploymentStatus {
+	return appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           2,
+		UpdatedReplicas:    updatedReplicas,
+		AvailableReplicas:  1,
+		Conditions: []appsv1.DeploymentCondition{{
+			Type:    appsv1.DeploymentProgressing,
+			Status:  corev1.ConditionFalse,
+			Reason:  "ProgressDeadlineExceeded",
+			Message: `ReplicaSet "osrmdeployment-sample-7d4f9c" has timed out progressing.`,
+		}},
+	}
+}
+
+// markSwapFailed seeds the persisted state a previous pass's revert leaves behind:
+// the SwapFailed reason plus the target it was recorded against. Together they are
+// the retry suppression — there is no status field.
+// markSwapFailed seeds the persisted state a previous pass's revert leaves behind: the
+// SwapFailed reason, the target it was recorded against, and the spec generation it was
+// recorded at. Together they are the retry suppression -- there is no status field.
+// verdictGeneration is the spec generation a seeded SwapFailed verdict was recorded
+// at. A test re-arms the swap by moving dep.Generation past it.
+const verdictGeneration int64 = 7
+
+func markSwapFailed(dep *osrmv1alpha1.OSRMDeployment) {
+	dep.Generation = verdictGeneration
+	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
+		Type:               string(ConditionDatasetUpToDate),
+		Status:             metav1.ConditionFalse,
+		Reason:             string(DeployReasonSwapFailed),
+		ObservedGeneration: verdictGeneration,
+		Message:            "Swap to the target dataset was given up on; serving the previous dataset",
+	})
+}
+
+// The target is built and its rollout has timed out — the pod template goes
+// back to the served dataset, Ready stays True, and the failure lands on
+// DatasetUpToDate with a warning event and a terminal poll.
+func TestDeploySwapStallRevertsToServedDataset(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	// The rollout is toward the target, and it has timed out.
+	live := liveServingDeployment(dep, targetDS, 2, stalledStatus(1))
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the served dataset's %q (the revert)",
+			ref, snapshot.GetSnapshotName(servedDS.Name))
+	}
+	assertDeployReadyTrue(t, c, dep)
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonSwapFailed)
+	for _, want := range []string{targetDS.Name, servedDS.Name, "ProgressDeadlineExceeded",
+		"any edit retries this dataset with no rebuild"} {
+		if !strings.Contains(cond.Message, want) {
+			t.Errorf("SwapFailed message %q does not mention %q", cond.Message, want)
+		}
+	}
+	if e := drainEvent(rec); !strings.Contains(e, string(EventSwapReverted)) {
+		t.Errorf("expected a %s warning event, got %q", EventSwapReverted, e)
+	}
+}
+
+// Once reverted, the swap is not retried — and the one-time revert is not
+// re-announced as an event on every later pass.
+func TestDeploySwapFailedSuppressesRetry(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	markSwapFailed(dep)
+	// The revert already landed: the template is back on the served dataset and the
+	// Deployment is no longer stalled.
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the served dataset's %q (no retry)",
+			ref, snapshot.GetSnapshotName(servedDS.Name))
+	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonSwapFailed)
+	if e := drainEvent(rec); e != "" {
+		t.Errorf("expected no event while merely suppressed, got %q", e)
+	}
+}
+
+// An unbuilt target writes its own reason through the single writer, which is what
+// releases the suppression — there is no separate reset step to forget.
+func TestDeploySwapFailedReleasedByUnbuiltTarget(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	markSwapFailed(dep)
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	// No target dataset object: the pass recreates it unbuilt, exactly as a
+	// delete-and-recreate recovery does.
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the served dataset's %q", ref,
+			snapshot.GetSnapshotName(servedDS.Name))
+	}
+}
+
+// A timeout left over from the previous attempt must not condemn a re-armed
+// target — the template still references the served dataset, so no rollout toward
+// the target has even started.
+func TestDeployStallIgnoredWhenTemplateStillOnServedDataset(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, servedDS, 2, stalledStatus(1))
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the target's %q (the swap should proceed)",
+			ref, snapshot.GetSnapshotName(targetDS.Name))
+	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+}
+
+// The zero-updated-replicas window is exactly where a latched timeout from an
+// unrelated event survives a template repoint, so the verdict must not fire there.
+func TestDeployStallIgnoredWithoutAnUpdatedReplica(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, targetDS, 2, stalledStatus(0))
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the target's %q (no verdict yet)",
+			ref, snapshot.GetSnapshotName(targetDS.Name))
+	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+}
+
+// The pass right after a revert reads the CR through the API reader, because the
+// revert's Deployment apply precedes the deferred status patch: a cached read would
+// still show RollingOut, miss the suppression, and repoint straight back at the
+// dataset that just failed.
+func TestDeploySwapSuppressionReadsThroughAPIReader(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	// The cached view lags: no SwapFailed yet.
+	cached := deployFakeClientBuilder(s).
+		WithObjects(dep.DeepCopy(), wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+	// The API server already has the revert's status patch.
+	fresh := dep.DeepCopy()
+	markSwapFailed(fresh)
+	uncached := deployFakeClientBuilder(s).WithObjects(fresh).Build()
+
+	rec := events.NewFakeRecorder(10)
+	r := newDeployReconcilerWithUncached(cached, uncached, s, rec)
+	if _, err := reconcileDeploy(t, r, dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, cached, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the served dataset's %q — the stale cached "+
+			"reason must not resurrect the failed swap", ref, snapshot.GetSnapshotName(servedDS.Name))
+	}
+}
+
+// Nothing is served yet, so there is nothing to revert to. The first rollout
+// keeps the Deploying reason, but relays why it is not progressing.
+func TestDeployInitialRolloutStallRelaysProgressReason(t *testing.T) {
+	dep := unitOSRMDeployment()
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, targetDS, 2, stalledStatus(1))
+	live.Status.AvailableReplicas = 1
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	got := getDeploy(t, c, dep)
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionReady))
+	if cond == nil {
+		t.Fatal("expected a Ready condition")
+	}
+	if cond.Reason != string(DeployReasonDeploying) {
+		t.Errorf("Ready reason = %q, want %q (no new reason for the first rollout)",
+			cond.Reason, DeployReasonDeploying)
+	}
+	if !strings.Contains(cond.Message, "ProgressDeadlineExceeded") {
+		t.Errorf("Deploying message %q should relay the Deployment's Progressing reason", cond.Message)
+	}
+}
+
+// A serving Deployment deleted while a built target is pending must not panic: the
+// template check dereferences the live Deployment, and resolution falls back to the
+// recorded served dataset, so the pass reaches that check with nothing to read.
+func TestDeploySwapWithoutLiveDeploymentRecreatesIt(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	// No live serving Deployment seeded — it was deleted out from under the operator.
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// No rollout is under way, so the swap proceeds normally.
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the target's %q", ref,
+			snapshot.GetSnapshotName(targetDS.Name))
+	}
+}
+
+// While suppressed, the reported cause must stay the timeout that actually ended the
+// swap. The reverted rollout succeeds, so the Deployment's live Progressing condition
+// goes on to describe that success — recomputing from it would name the recovery as
+// the reason the swap was abandoned.
+func TestDeploySuppressedSwapKeepsTheOriginalCause(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	markSwapFailed(dep)
+	const persisted = "Swap to dataset \"target\" was given up on (ProgressDeadlineExceeded: timed out)"
+	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
+		Type:               string(ConditionDatasetUpToDate),
+		Status:             metav1.ConditionFalse,
+		Reason:             string(DeployReasonSwapFailed),
+		ObservedGeneration: verdictGeneration,
+		Message:            persisted,
+	})
+	// The revert rolled out successfully, so Progressing now reports that success.
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+	live.Status.Conditions = []appsv1.DeploymentCondition{{
+		Type:    appsv1.DeploymentProgressing,
+		Status:  corev1.ConditionTrue,
+		Reason:  "NewReplicaSetAvailable",
+		Message: `ReplicaSet "osrmdeployment-sample-abc" has successfully progressed.`,
+	}}
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonSwapFailed)
+	if cond.Message != persisted {
+		t.Errorf("SwapFailed message = %q, want the persisted verdict %q", cond.Message, persisted)
+	}
+	if strings.Contains(cond.Message, "successfully progressed") {
+		t.Error("the suppressed message names the successful revert as the failure cause")
+	}
+}
+
+// A stall the user can fix without touching dataset identity -- an unschedulable pod
+// from a scheduling constraint that matches no node, say -- is repaired by a
+// serving-side spec edit. That edit must re-arm the swap against the dataset already
+// built, rather than leaving the deployment on the old one until someone pays a
+// recompile.
+func TestDeploySpecEditReArmsARevertedSwap(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	// The verdict was recorded against an earlier spec; the user has since edited it.
+	markSwapFailed(dep)
+	dep.Generation = verdictGeneration + 1
+	// Mid-rollout: the repoint has landed but no replica runs the new template yet, so
+	// the pass reports RollingOut rather than flipping served.
+	live := liveServingDeployment(dep, servedDS, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: 999, Replicas: 1, UpdatedReplicas: 0, AvailableReplicas: 1,
+	})
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the target's %q -- a spec edit should "+
+			"re-arm the swap", ref, snapshot.GetSnapshotName(targetDS.Name))
+	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+}
+
+// A verdict about one target never suppresses a swap to a different one. The target's
+// name is a pure function of the spec, so naming a different dataset means the spec
+// moved -- and the recorded generation no longer matches.
+func TestDeploySwapFailedDoesNotSuppressADifferentTarget(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	markSwapFailed(dep)
+	dep.Generation = verdictGeneration + 1 // the spec moved on to this target
+	live := liveServingDeployment(dep, servedDS, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: 999, Replicas: 1, UpdatedReplicas: 0, AvailableReplicas: 1,
+	})
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
+		t.Errorf("apply payload snapshot = %q, want the target's %q -- the verdict named a "+
+			"different dataset", ref, snapshot.GetSnapshotName(targetDS.Name))
+	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+}
+
+// Rule 2 holds everything back while a swap is pending: the served dataset must
+// survive until DatasetUpToDate says the rollout landed, because until then pods are
+// still restoring from it.
+func TestDeployGCRetainsServedWhileSwapPending(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	targetDS := ownedDataset(dep) // built? no -- still compiling
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, targetDS)
+}
+
+// Rule 1 does not wait for DatasetUpToDate. A build the spec has moved on from is
+// burning compute for a dataset nobody will serve, and it has never had pods, so it
+// is cancelled on the pass where the target moved rather than at the end of the swap.
+func TestDeployGCCancelsAbandonedBuildWhileSwapPending(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	abandoned := ownedDatasetWithSourceDate(dep, secondEditSourceDate) // still compiling
+	targetDS := ownedDataset(dep)                                      // the current target, also compiling
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, abandoned, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Cancelled even though the deployment is mid-swap and not up to date.
+	assertDatasetGone(t, c, abandoned)
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, targetDS)
+}
+
+// A terminally failed dataset is not "in flight": its Job is already dead, so there
+// is no compute to reclaim, and the recovery path asks the user to inspect it. Rule 1
+// must not sweep it away mid-swap.
+func TestDeployGCRetainsTerminallyFailedDatasetWhilePending(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	failed := ownedDatasetWithSourceDate(dep, secondEditSourceDate)
+	for _, c := range []struct {
+		typ    OSRMDatasetConditionName
+		status metav1.ConditionStatus
+	}{{ConditionReady, metav1.ConditionFalse}, {ConditionFinished, metav1.ConditionTrue}} {
+		meta.SetStatusCondition(&failed.Status.Conditions, metav1.Condition{
+			Type: string(c.typ), Status: c.status,
+			Reason: string(ReasonSourceNotFound), Message: "upstream 404",
+		})
+	}
+	targetDS := ownedDataset(dep)
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	cl := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, failed, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(cl, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetExists(t, cl, failed)
 }

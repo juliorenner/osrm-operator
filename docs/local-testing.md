@@ -107,12 +107,12 @@ kubectl --context kind-<name> get osrmdatasets -w
 Expect, in order:
 
 1. A second `OSRMDataset` appears at a hash-suffixed name; `DATASETUPTODATE=False` (reason
-   `BuildingDataset`, visible in `kubectl describe`), `READY` stays `True`, `status.servedDataset`
+   `BuildingDataset`, visible in `kubectl describe`), `READY` stays `True`, `status.served.dataset`
    still names the old dataset, and the serving pods are untouched while the build runs.
 2. When the new dataset is Ready: the Deployment repoints (rolling update, `maxUnavailable: 0`) —
    `DATASETUPTODATE=False` (`RollingOut`). Killing a serving pod here must still work: the
    replacement provisions from the *served* snapshot while GC waits.
-3. On rollout completion: `status.servedDataset` flips, `status.targetDataset` clears,
+3. On rollout completion: `status.served.dataset` flips,
    `DATASETUPTODATE=True` — and the old `OSRMDataset` is deleted, cascading its `VolumeSnapshot`.
    Verify the `VolumeSnapshotContent` is gone too (a `deletionPolicy: Retain` snapshot class would
    leak the backing storage on every swap; `csi-hostpath-snapclass` deletes):
@@ -131,6 +131,100 @@ again before the build finishes) is deleted the same way, cancelling its compile
 > **Rollback is a rebuild.** After a completed swap the old dataset and snapshot are gone: patching
 > back to the previous `sourceDate` starts a full rebuild, and terminally fails once that date has
 > left Geofabrik's ~90-day window — verify the date is still published before relying on it.
+
+## 4c. Exercise it — stalled swap auto-reverts (safe swap)
+
+A swap whose rollout can never finish is reverted to the dataset already being served, and reported
+as `SwapFailed`. Kubernetes supplies the verdict — it stamps `Progressing=False
+(ProgressDeadlineExceeded)` after `progressDeadlineSeconds` and then does nothing further — so this
+section is about proving the operator acts on it without losing a serving pod.
+
+Run this on a Kind cluster **dedicated to this exercise**, not a shared dev cluster: it taints every
+node, which would disrupt anything else running there.
+
+**Shorten the deadline first.** The progress deadline is derived from the startup-probe ceiling
+(`servingProgressDeadlineSeconds` in `internal/serving/utils.go`), so a real attempt takes ~35
+minutes. For a dev build only, drop `startupProbeFailureThreshold` to something like `6` (≈1 min
+ceiling) and redeploy. Patching the live Deployment instead does **not** work — the next
+server-side apply restores it. Revert the constant before committing.
+
+```bash
+# after editing internal/serving/utils.go
+make kind-deploy DEV_KIND_CLUSTER=<slice-3-cluster>
+```
+
+**The operator has to be frozen for this.** A small region compiles in seconds, so the operator
+repoints the pod template the instant the dataset goes Ready — there is no window in which to remove
+capacity by hand. Tainting *first* does not work either: with default scheduling configuration the
+compile Job cannot schedule on a tainted node, so the dataset never builds and no rollout ever
+starts. Scale the manager to zero as soon as it has created the dataset, let the Job finish without
+it, taint, and only then bring it back.
+
+```bash
+# 1. serving and up to date (per section 4b), then start the swap
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"dataset":{"sourceDate":"<newer YYMMDD>"}}}'
+
+# 2. freeze the operator the moment it has created the target dataset
+#    (matched by sourceDate -- the dataset's own name is an opaque hash)
+until TGT=$(kubectl --context kind-<name> get osrmdatasets \
+    -o jsonpath="{.items[?(@.spec.sourceDate=='<newer YYMMDD>')].metadata.name}"); \
+    [ -n "$TGT" ]; do sleep 0.2; done
+kubectl --context kind-<name> -n osrm-operator-system \
+  scale deployment/osrm-operator-controller-manager --replicas=0
+
+# 3. the compile Job keeps running without the operator; wait it out
+kubectl --context kind-<name> wait --for=condition=complete job/${TGT}-compile --timeout=300s
+
+# 4. remove serving capacity while nothing can repoint
+kubectl --context kind-<name> taint nodes --all osrm-stall=yes:NoSchedule
+
+# 5. let the manager itself tolerate the taint, then bring it back
+kubectl --context kind-<name> -n osrm-operator-system patch deployment \
+  osrm-operator-controller-manager -p '{"spec":{"template":{"spec":{"tolerations":[{"key":"osrm-stall","operator":"Equal","value":"yes","effect":"NoSchedule"}]}}}}'
+kubectl --context kind-<name> -n osrm-operator-system \
+  scale deployment/osrm-operator-controller-manager --replicas=1
+
+kubectl --context kind-<name> get osrmdeployments -w
+```
+
+Expect, in order:
+
+1. The template repoints to the new snapshot and the surge pod stays `Pending` (unschedulable).
+   `SWAPREASON=RollingOut`, `READY=True` — the old pod is still serving.
+2. After the (shortened) deadline Kubernetes stamps `ProgressDeadlineExceeded`. Confirm it before
+   expecting the revert: `kubectl describe deployment osrmdeployment-sample`.
+3. The operator reverts: the template returns to the **old** snapshot, `SWAPREASON` becomes
+   `SwapFailed`, and one `SwapReverted` warning event is emitted. **The serving pod must be the same
+   pod throughout** — same name, same `RESTARTS`, an `AGE` that just keeps growing:
+
+```bash
+kubectl --context kind-<name> get pods -l osrm.juliorenner/deployment=osrmdeployment-sample
+kubectl --context kind-<name> get events --field-selector reason=SwapReverted
+kubectl --context kind-<name> get osrmdeployments   # SWAPREASON=SwapFailed
+```
+
+4. No retry: further reconciles leave the template on the old snapshot and emit no further event.
+
+Then prove the re-arm. Fix the cause and make any spec edit — the swap retries the dataset that is
+already built, with no recompile:
+
+```bash
+kubectl --context kind-<name> taint nodes --all osrm-stall=yes:NoSchedule-
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"serving":{"replicas":2}}}'
+kubectl --context kind-<name> get osrmdeployments -w
+```
+
+`SWAPREASON` moves off `SwapFailed` to `RollingOut` and then `UpToDate`, and the dataset list drops
+from two to one as the superseded generation is collected — with no new compile Job at any point.
+Deleting the failed dataset instead also re-arms the swap, but pays a full recompile; the rebuild may
+transiently show a Job or snapshot conflict while the deleted dataset's children finish cascading,
+which self-heals and is not a defect.
+
+> **A cluster-side fix alone does not re-arm the swap.** Restoring capacity or uncordoning changes
+> neither the spec nor the dataset, so the suppression holds until you touch the spec (any field) or
+> delete the dataset. Editing the spec is the cheap path — it reuses the dataset already built.
 
 ## 5. Check for RBAC gaps
 

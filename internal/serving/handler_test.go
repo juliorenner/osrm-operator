@@ -22,15 +22,14 @@ import (
 func setup(t *testing.T, objs ...client.Object) *ServingHandler {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).Build()
-	// The fake client serves as both the cached client and the uncached reader.
-	return New(c, c)
+	return New(c)
 }
 
 func setupWithInterceptor(t *testing.T, fns interceptor.Funcs, objs ...client.Object) *ServingHandler {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).
 		WithInterceptorFuncs(fns).Build()
-	return New(c, c)
+	return New(c)
 }
 
 // reconcileServing mirrors the controller's calling convention: fetch the current
@@ -228,7 +227,7 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 	// objects unless WithReturnManagedFields is set.
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(dep, ds).
 		WithReturnManagedFields().Build()
-	h := New(c, c)
+	h := New(c)
 
 	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
 	get := func() *appsv1.Deployment {
@@ -288,7 +287,15 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 		t.Fatalf("missing %q apply managedFields entry: second=%v third=%v",
 			fieldManager, secondEntry, thirdEntry)
 	}
-	if !reflect.DeepEqual(secondEntry, thirdEntry) {
+	// Compare everything but Time: the apply timestamp legitimately advances between
+	// the two applies, so including it made this a second-boundary flake. What must
+	// not churn is the set of fields the manager owns.
+	withoutTime := func(e *metav1.ManagedFieldsEntry) metav1.ManagedFieldsEntry {
+		copied := *e
+		copied.Time = nil
+		return copied
+	}
+	if !reflect.DeepEqual(withoutTime(secondEntry), withoutTime(thirdEntry)) {
 		t.Errorf("managedFields entry churned across a no-op reconcile:\nsecond: %+v\nthird:  %+v",
 			secondEntry, thirdEntry)
 	}
@@ -450,40 +457,6 @@ func TestRolloutComplete(t *testing.T) {
 	}
 }
 
-// GetServingDeploymentUncached must hit the injected uncached reader, never the cached
-// client: the reconcile cache can report a previous rollout complete while the cluster
-// is mid-swap. Proven by giving the handler a reader that holds the Deployment while
-// the cached client holds nothing — only the uncached path can find it.
-func TestGetServingDeploymentUncachedReadsFromReader(t *testing.T) {
-	ctx := context.Background()
-	dep, ds := newDeployment(), newBuiltDataset()
-
-	cached := fake.NewClientBuilder().WithScheme(buildScheme(t)).Build()
-	reader := fake.NewClientBuilder().WithScheme(buildScheme(t)).
-		WithObjects(ownedDeployment(t, dep, ds, appsv1.DeploymentStatus{})).Build()
-	h := New(cached, reader)
-
-	deploy, found, err := h.GetServingDeploymentUncached(ctx, dep)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !found {
-		t.Fatal("deployment present in the uncached reader must be found")
-	}
-	if deploy.Name != GetServingName(dep) || deploy.Namespace != dep.Namespace {
-		t.Errorf("got %s/%s, want %s/%s", deploy.Namespace, deploy.Name, dep.Namespace, GetServingName(dep))
-	}
-
-	t.Run("not found is reported without error", func(t *testing.T) {
-		empty := fake.NewClientBuilder().WithScheme(buildScheme(t)).Build()
-		h := New(empty, empty)
-		deploy, found, err := h.GetServingDeploymentUncached(ctx, dep)
-		if err != nil || found || deploy != nil {
-			t.Errorf("got (%v, %t, %v), want (nil, false, nil)", deploy, found, err)
-		}
-	})
-}
-
 func TestReconcileErrors(t *testing.T) {
 	ctx := context.Background()
 
@@ -564,7 +537,7 @@ func TestReconcileRacedForeignDeploymentNotAdopted(t *testing.T) {
 		t.Fatalf("seeding foreign deployment: %v", err)
 	}
 
-	h := New(c, c)
+	h := New(c)
 	if _, err := reconcileServing(ctx, t, h, dep, ds); err == nil {
 		t.Fatal("reconcile must fail when a foreign object raced in; unforced apply should conflict, not adopt")
 	}
@@ -579,5 +552,84 @@ func TestReconcileRacedForeignDeploymentNotAdopted(t *testing.T) {
 	}
 	if got.Spec.Template.Spec.Containers[0].Image != "intruder:latest" {
 		t.Errorf("foreign deployment was mutated: image = %q", got.Spec.Template.Spec.Containers[0].Image)
+	}
+}
+
+// RolloutStalled must be scoped to the rollout under way, not merely to the
+// presence of a timed-out condition: the Deployment controller latches
+// ProgressDeadlineExceeded until replica counters move upward, and a template
+// repoint momentarily moves them down.
+func TestRolloutStalled(t *testing.T) {
+	deployment := func(observedGeneration int64, updatedReplicas int32,
+		cond *appsv1.DeploymentCondition) *appsv1.Deployment {
+		deploy := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Generation: 2},
+			Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(int32(2))},
+			Status: appsv1.DeploymentStatus{
+				ObservedGeneration: observedGeneration,
+				UpdatedReplicas:    updatedReplicas,
+			},
+		}
+		if cond != nil {
+			deploy.Status.Conditions = []appsv1.DeploymentCondition{*cond}
+		}
+		return deploy
+	}
+	progressing := func(status corev1.ConditionStatus, reason string) *appsv1.DeploymentCondition {
+		return &appsv1.DeploymentCondition{
+			Type:   appsv1.DeploymentProgressing,
+			Status: status,
+			Reason: reason,
+		}
+	}
+
+	tests := []struct {
+		name   string
+		deploy *appsv1.Deployment
+		want   bool
+	}{
+		{
+			"stalled: timed out, template observed, a pod object exists",
+			deployment(2, 1, progressing(corev1.ConditionFalse, progressDeadlineExceededReason)),
+			true,
+		},
+		{
+			"not stalled: zero updated replicas, so a latched timeout may predate this rollout",
+			deployment(2, 0, progressing(corev1.ConditionFalse, progressDeadlineExceededReason)),
+			false,
+		},
+		{
+			"not stalled: the Deployment has not observed the current template yet",
+			deployment(1, 1, progressing(corev1.ConditionFalse, progressDeadlineExceededReason)),
+			false,
+		},
+		{
+			"not stalled: still progressing",
+			deployment(2, 1, progressing(corev1.ConditionTrue, "ReplicaSetUpdated")),
+			false,
+		},
+		{
+			"not stalled: not progressing for an unrelated reason",
+			deployment(2, 1, progressing(corev1.ConditionFalse, "ReplicaSetCreateError")),
+			false,
+		},
+		{
+			"not stalled: no Progressing condition",
+			deployment(2, 1, nil),
+			false,
+		},
+		{
+			"not stalled: no serving Deployment at all",
+			nil,
+			false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RolloutStalled(tt.deploy); got != tt.want {
+				t.Errorf("RolloutStalled = %t, want %t", got, tt.want)
+			}
+		})
 	}
 }

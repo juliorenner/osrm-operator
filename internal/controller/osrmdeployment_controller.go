@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
@@ -44,6 +43,9 @@ import (
 // OSRMDeploymentReconciler reconciles a OSRMDeployment object
 type OSRMDeploymentReconciler struct {
 	client.Client
+	// APIReader bypasses the informer cache for the CR read at the top of every
+	// pass. See Reconcile for why the cache cannot be trusted there.
+	APIReader      client.Reader
 	Scheme         *runtime.Scheme
 	StorageHandler *storage.StorageHandler
 	DatasetHandler *dataset.Handler
@@ -83,6 +85,12 @@ const (
 	DeployReasonBuildingDataset     OSRMDeploymentConditionReason = "BuildingDataset"
 	DeployReasonRollingOut          OSRMDeploymentConditionReason = "RollingOut"
 	DeployReasonTargetDatasetFailed OSRMDeploymentConditionReason = "TargetDatasetFailed"
+
+	// DeployReasonSwapFailed marks a swap rollout the Deployment controller gave up
+	// on: the serving pods were pointed back at the dataset they were already
+	// serving. It doubles as the retry suppression — while it is the persisted
+	// reason for the current target, the swap is not attempted again.
+	DeployReasonSwapFailed OSRMDeploymentConditionReason = "SwapFailed"
 )
 
 type OSRMDeploymentEvent string
@@ -98,6 +106,11 @@ const (
 	// EventDatasetDeleteFailed reports a failed garbage-collection delete of a
 	// superseded dataset; the reconcile backs off with an error and retries.
 	EventDatasetDeleteFailed OSRMDeploymentEvent = "DatasetDeleteFailed"
+
+	// EventSwapReverted reports the one-time revert of a stalled swap. Only the pass
+	// that reverts carries it; later suppressed passes leave the blocker's event
+	// empty, so a single action is not re-announced on every terminal poll.
+	EventSwapReverted OSRMDeploymentEvent = "SwapReverted"
 )
 
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments,verbs=get;list;watch
@@ -133,8 +146,14 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	logger.Info("Reconciling OSRMDeployment")
 
+	// Read through the API reader, never the cache. The serving apply happens before
+	// the deferred status patch below, so the Deployment's watch event can wake the
+	// next pass before that patch reaches the informer. A stale CR would hide a
+	// just-written SwapFailed — the pass would repoint at the dataset that just
+	// failed — and, because the patch base is a MergeFrom of that stale object with
+	// no optimistic lock, would silently overwrite the verdict it failed to see.
 	dep := &osrmv1alpha1.OSRMDeployment{}
-	if err := r.Get(ctx, req.NamespacedName, dep); err != nil {
+	if err := r.APIReader.Get(ctx, req.NamespacedName, dep); err != nil {
 		if apierrors.IsNotFound(err) {
 			logger.Info("OSRMDeployment resource not found, ignoring since object must be deleted")
 			return ctrl.Result{}, nil
@@ -183,15 +202,10 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		view.owned = append(view.owned, *target)
 	}
 
-	// The previously recorded target must be captured before updateSwapState rewrites
-	// it below: a rollout toward it may still be in flight, so garbage collection has
-	// to retain it even when the spec already names a newer target.
-	priorTargetDataset := dep.Status.TargetDataset
-
 	if served == nil {
-		return r.reconcileInitialDeploy(ctx, dep, view, target, blocker, priorTargetDataset)
+		return r.reconcileInitialDeploy(ctx, dep, view, target, blocker)
 	}
-	return r.reconcileWhileServing(ctx, dep, view, served, target, blocker, priorTargetDataset)
+	return r.reconcileWhileServing(ctx, dep, view, served, target, blocker)
 }
 
 // passState is the cluster state a pass reads once up front and every later step
@@ -220,7 +234,7 @@ func (r *OSRMDeploymentReconciler) readPassState(ctx context.Context,
 // resolveServedDataset resolves the OSRMDataset the deployment currently serves, or
 // nil when nothing is served (initial-deploy semantics). The live serving
 // Deployment's pod-template snapshot reference is the primary source; the recorded
-// status.servedDataset is the fallback when the live reference resolves to no owned
+// status.served.dataset is the fallback when the live reference resolves to no owned
 // dataset (e.g. the Deployment was deleted). Both sources resolve against the listed
 // owned datasets, so a payload can never be built from a dataset object that no
 // longer exists.
@@ -229,7 +243,7 @@ func resolveServedDataset(dep *osrmv1alpha1.OSRMDeployment,
 	if ds := datasetServedByDeployment(dep, view.owned, view.liveDeploy); ds != nil {
 		return ds
 	}
-	return ownedDatasetNamed(view.owned, dep.Status.ServedDataset)
+	return ownedDatasetNamed(view.owned, dep.Status.Served.Dataset)
 }
 
 // datasetServedByDeployment maps the live serving Deployment's pod-template snapshot
@@ -411,12 +425,12 @@ func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *targetBlocker {
 // applied once the target dataset is built.
 func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment, view passState, target *osrmv1alpha1.OSRMDataset,
-	blocker *targetBlocker, priorTargetDataset string) (ctrl.Result, error) {
+	blocker *targetBlocker) (ctrl.Result, error) {
 	if blocker != nil {
 		r.updateSwapState(dep, blocker)
 		r.setReady(dep, metav1.ConditionFalse, blocker.readyReason, blocker.message)
 		r.emitBlockerEvent(dep, blocker)
-		return r.finishWithDatasetGC(ctx, dep, view, nil, priorTargetDataset, blockerResult(blocker))
+		return r.finishWithDatasetGC(ctx, dep, view, blockerResult(blocker))
 	}
 
 	deploy, ok, res, err := r.applyServing(ctx, dep, view, target)
@@ -425,17 +439,27 @@ func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 	}
 	if !serving.RolloutComplete(deploy) {
 		r.updateSwapState(dep, nil)
-		r.setReady(dep, metav1.ConditionFalse, DeployReasonDeploying,
-			"Waiting for the serving Deployment to become available")
+		r.setReady(dep, metav1.ConditionFalse, DeployReasonDeploying, initialDeployMessage(deploy))
 		// No requeue: the Owns(Deployment) watch wakes us on rollout progress.
-		return r.finishWithDatasetGC(ctx, dep, view, deploy, priorTargetDataset, ctrl.Result{})
+		return r.finishWithDatasetGC(ctx, dep, view, ctrl.Result{})
 	}
 
 	r.recordServed(dep, target)
 	r.updateSwapState(dep, nil)
 	r.setReady(dep, metav1.ConditionTrue, DeployReasonReady,
 		fmt.Sprintf("Serving dataset %q", target.Name))
-	return r.finishWithDatasetGC(ctx, dep, view, deploy, priorTargetDataset, ctrl.Result{})
+	return r.finishWithDatasetGC(ctx, dep, view, ctrl.Result{})
+}
+
+// initialDeployMessage describes a first rollout that has not converged. There is
+// nothing served to revert to, so a timed-out first rollout keeps the Deploying reason
+// — but relays the Deployment's own Progressing reason and message, so a rollout that
+// is going nowhere is distinguishable from one still on its way.
+func initialDeployMessage(deploy *appsv1.Deployment) string {
+	if reason, message := serving.RolloutProgress(deploy); serving.RolloutStalled(deploy) {
+		return fmt.Sprintf("The serving Deployment is not progressing (%s: %s)", reason, message)
+	}
+	return "Waiting for the serving Deployment to become available"
 }
 
 // reconcileWhileServing handles the something-is-served mode: the serving apply
@@ -444,13 +468,8 @@ func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 // land on DatasetUpToDate.
 func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment, view passState, served, target *osrmv1alpha1.OSRMDataset,
-	blocker *targetBlocker, priorTargetDataset string) (ctrl.Result, error) {
-	applyDataset := served
-	if blocker == nil {
-		// The target is built: repoint the pod template, starting the rollout. The
-		// old ReplicaSet keeps serving until it completes (maxUnavailable 0).
-		applyDataset = target
-	}
+	blocker *targetBlocker) (ctrl.Result, error) {
+	applyDataset, blocker := classifyServingPayload(dep, view, served, target, blocker)
 
 	deploy, ok, res, err := r.applyServing(ctx, dep, view, applyDataset)
 	if !ok {
@@ -469,7 +488,115 @@ func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
 	if blocker != nil {
 		result = blockerResult(blocker)
 	}
-	return r.finishWithDatasetGC(ctx, dep, view, deploy, priorTargetDataset, result)
+	return r.finishWithDatasetGC(ctx, dep, view, result)
+}
+
+// classifyServingPayload picks the dataset the serving apply is fed while something
+// is already served, and the blocker (if any) explaining why it is not the target.
+// The branch order is the contract, not an implementation detail:
+//
+//  1. A target-side blocker keeps serving what already runs. Its reason write is also
+//     what releases a previous SwapFailed suppression — deliberately no reset code,
+//     because updateSwapState is the single writer of that state (ADR-0001).
+//  2. A suppression recorded against this same target keeps serving, silently: the
+//     swap was already given up on and retrying it would restart a doomed rollout.
+//  3. A rollout toward the target that the Deployment controller gave up on reverts
+//     the pod template to the served dataset, once, with a warning event.
+//  4. Otherwise the built target is applied and the rollout proceeds.
+func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
+	served, target *osrmv1alpha1.OSRMDataset,
+	blocker *targetBlocker) (*osrmv1alpha1.OSRMDataset, *targetBlocker) {
+	if blocker != nil {
+		return served, blocker
+	}
+	if cond := revertedSwapCondition(dep); cond != nil {
+		return served, suppressedSwapBlocker(cond)
+	}
+	if servingTemplateTargets(view.liveDeploy, target) && serving.RolloutStalled(view.liveDeploy) {
+		return served, revertingSwapBlocker(view.liveDeploy, served, target)
+	}
+	// The target is built: repoint the pod template, starting the rollout. The old
+	// ReplicaSet keeps serving until it completes (maxUnavailable 0).
+	return target, nil
+}
+
+// revertedSwapCondition returns the persisted DatasetUpToDate condition when it
+// records a swap to this pass's target that a previous pass already gave up on and
+// that nothing has since invited us to retry, and nil otherwise. Three clauses:
+//
+//   - the reason carries the verdict;
+//   - the condition's observedGeneration still matches the spec, so any spec edit
+//     re-arms the swap.
+//
+// The generation check also scopes the verdict to the dataset it was about, with no
+// separate comparison: the target's name is a pure function of the spec, so it cannot
+// name a different dataset without the generation having moved.
+//
+// The generation clause is what makes a stall the user can actually fix recoverable.
+// A rollout can be given up on for reasons that have nothing to do with the dataset —
+// unschedulable pods, a scheduling constraint that matches no node — and the repair is
+// a spec edit that leaves dataset identity untouched, so nothing else here would
+// release the suppression. Without it the user fixes the real cause and the operator
+// keeps serving the old dataset until someone pays a full recompile.
+func revertedSwapCondition(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
+	cond := meta.FindStatusCondition(dep.Status.Conditions, string(ConditionDatasetUpToDate))
+	if cond != nil &&
+		cond.Reason == string(DeployReasonSwapFailed) &&
+		cond.ObservedGeneration == dep.Generation {
+		return cond
+	}
+	return nil
+}
+
+// servingTemplateTargets reports whether the live pod template already restores from
+// the target's snapshot — i.e. a rollout toward the target is what is under way. Without
+// it, a timeout belonging to some earlier rollout would condemn a swap that has not
+// started.
+func servingTemplateTargets(liveDeploy *appsv1.Deployment, target *osrmv1alpha1.OSRMDataset) bool {
+	// No serving Deployment means no rollout toward the target is under way — and
+	// ServedSnapshotName dereferences its argument.
+	if liveDeploy == nil {
+		return false
+	}
+	name, ok := serving.ServedSnapshotName(liveDeploy)
+	return ok && name == snapshot.GetSnapshotName(target.Name)
+}
+
+// revertingSwapBlocker builds the SwapFailed state on the pass that performs the
+// revert. It is the only pass that carries the event, so a one-time action is not
+// re-announced on every terminal poll, and the only one that reads the Deployment's
+// Progressing condition — by the next pass the reverted rollout has succeeded and that
+// condition no longer describes the failure.
+func revertingSwapBlocker(liveDeploy *appsv1.Deployment,
+	served, target *osrmv1alpha1.OSRMDataset) *targetBlocker {
+	cause := "the rollout timed out"
+	if reason, message := serving.RolloutProgress(liveDeploy); reason != "" {
+		cause = fmt.Sprintf("%s: %s", reason, message)
+	}
+	return &targetBlocker{
+		upToDateReason: DeployReasonSwapFailed,
+		event:          EventSwapReverted,
+		message: fmt.Sprintf(
+			"Swap to dataset %q was given up on (%s); serving dataset %q instead. "+
+				"Inspect the serving Deployment's pods for the cause, then fix it and edit "+
+				"the spec: any edit retries this dataset with no rebuild. Deleting dataset "+
+				"%q also retries it, at the cost of a full recompile.",
+			target.Name, cause, served.Name, target.Name),
+		poll: true,
+	}
+}
+
+// suppressedSwapBlocker restates the verdict a previous pass already persisted, rather
+// than recomputing it. Recomputing would rewrite the message from the Deployment's
+// current Progressing condition, which after the revert reports the *successful*
+// rollout back to the served dataset — naming the recovery as the reason the swap was
+// abandoned and discarding the evidence.
+func suppressedSwapBlocker(persisted *metav1.Condition) *targetBlocker {
+	return &targetBlocker{
+		upToDateReason: DeployReasonSwapFailed,
+		message:        persisted.Message,
+		poll:           true,
+	}
 }
 
 // applyServing runs the serving apply both modes share: reconcile the serving
@@ -505,7 +632,7 @@ func (r *OSRMDeploymentReconciler) setReadyFromServing(dep *osrmv1alpha1.OSRMDep
 	// Name what is served right now: the recorded served dataset (just flipped on a
 	// completed rollout), falling back to the resolved one when the status was never
 	// recorded.
-	servedName := dep.Status.ServedDataset
+	servedName := dep.Status.Served.Dataset
 	if servedName == "" {
 		servedName = served.Name
 	}
@@ -527,28 +654,25 @@ func (r *OSRMDeploymentReconciler) setReadyFromServing(dep *osrmv1alpha1.OSRMDep
 // while a retargeted dataset is still building or rolling out.
 func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) {
-	dep.Status.ServedDataset = ds.Name
-	dep.Status.ServedSourceDate = ds.Spec.SourceDate
-	dep.Status.ServedBackendVersion = ds.Spec.BackendVersion
+	dep.Status.Served.Dataset = ds.Name
+	dep.Status.Served.SourceDate = ds.Spec.SourceDate
+	dep.Status.Served.BackendVersion = ds.Spec.BackendVersion
 	dep.Status.ServiceName = serving.GetServiceName(dep)
 }
 
-// updateSwapState is the single writer of the DatasetUpToDate condition and the
-// status.targetDataset field: up to date when the recorded served dataset is the
+// updateSwapState is the single writer of the DatasetUpToDate condition: up to date when the recorded served dataset is the
 // computed target, otherwise the blocker's reason — or RollingOut when nothing
 // blocks the swap but the rollout has not completed. Callers invoke it after any
 // served* flip so a completed swap reads as up to date in the same pass.
 func (r *OSRMDeploymentReconciler) updateSwapState(dep *osrmv1alpha1.OSRMDeployment,
 	blocker *targetBlocker) {
 	targetName := dataset.GetTargetDatasetName(dep)
-	if dep.Status.ServedDataset == targetName {
-		dep.Status.TargetDataset = ""
+	if dep.Status.Served.Dataset == targetName {
 		r.setDatasetUpToDate(dep, metav1.ConditionTrue, DeployReasonUpToDate,
 			fmt.Sprintf("Serving the target dataset %q", targetName))
 		return
 	}
 
-	dep.Status.TargetDataset = targetName
 	if blocker != nil {
 		r.setDatasetUpToDate(dep, metav1.ConditionFalse, blocker.upToDateReason, blocker.message)
 		return
@@ -590,152 +714,67 @@ func blockerResult(blocker *targetBlocker) ctrl.Result {
 	return ctrl.Result{}
 }
 
-// finishWithDatasetGC ends a serving pass: it garbage-collects superseded owned
-// datasets and folds GC's retry interval into the pass result. Every branch of both
-// serving modes ends here except serving-side conflicts, which skip GC entirely.
-// servingDeploy is the apply response when the serving step ran this pass, nil on
-// blocked passes. A GC failure backs off with an error without touching Ready — the
-// pass's conditions are already set and the deferred status patch still persists them.
+// finishWithDatasetGC ends a serving pass by collecting the owned datasets this
+// deployment no longer needs. A collection failure backs off with an error without
+// touching the conditions — the pass already set them and the deferred status patch
+// still persists them.
 func (r *OSRMDeploymentReconciler) finishWithDatasetGC(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, view passState, servingDeploy *appsv1.Deployment,
-	priorTargetDataset string, result ctrl.Result) (ctrl.Result, error) {
-	gcResult, err := r.collectDatasetGarbage(ctx, dep, view, servingDeploy, priorTargetDataset)
-	if err != nil {
+	dep *osrmv1alpha1.OSRMDeployment, view passState,
+	result ctrl.Result) (ctrl.Result, error) {
+	if err := r.collectDatasetGarbage(ctx, dep, view); err != nil {
 		return ctrl.Result{}, err
 	}
-	return earlierRequeue(result, gcResult), nil
+	return result, nil
 }
 
-// earlierRequeue merges two pass results into whichever re-checks sooner: a pending
-// GC retry must not be postponed behind a longer blocker poll, and vice versa.
-func earlierRequeue(a, b ctrl.Result) ctrl.Result {
-	switch {
-	case a.RequeueAfter == 0:
-		return b
-	case b.RequeueAfter == 0 || a.RequeueAfter < b.RequeueAfter:
-		return a
-	}
-	return b
-}
-
-// gcRequeueAfter is the retry interval while dataset garbage collection holds orphans
-// pending a serving rollout still in flight. The GC release gate reads the API server
-// directly (never the informer cache), so a watch-triggered pass can observe the gate
-// still closed moments before the rollout converges; a short poll guarantees the
-// pending deletes run soon after it does.
-const gcRequeueAfter = 30 * time.Second
-
-// collectDatasetGarbage deletes every owned dataset outside the keep-set — at most
-// the served and target generations (plus the transient rollout inputs, see
-// datasetGCKeepSet) survive; superseded and abandoned mid-build datasets are removed,
-// cascading their compile Job and VolumeSnapshot through owner references (ADR-0009).
-// Deletion is gated on the serving rollout being observed complete on a fresh
-// uncached read (datasetGCReleased); while the gate is closed the orphans are
-// retained and re-checked after gcRequeueAfter. The keep-set inputs may be stale —
-// staleness only ever enlarges the set — but the release gate never trusts the
-// informer cache.
+// collectDatasetGarbage deletes the owned datasets this deployment no longer needs,
+// under two rules. Each delete cascades the dataset's compile Job and VolumeSnapshot
+// through owner references (ADR-0009).
+//
+// The computed target is never deleted. Beyond that:
+//
+//  1. An unfinished dataset that is not the target is a superseded build. Its compile
+//     Job is still burning compute for a dataset nobody will serve, and the pod template
+//     only ever repoints to a dataset once it is built — so this one has never had pods
+//     and is always safe to delete. Deleting it cancels the Job. This upholds the
+//     invariant that a deployment has at most one dataset in flight, and it fires on the
+//     pass where the target moved, which is the moment the build became pointless.
+//  2. Everything else waits for DatasetUpToDate. That condition is only True once
+//     recordServed observed a complete rollout, which means every replica runs the
+//     current template and the previous ReplicaSets are drained — so no pod can still
+//     restore from any other dataset. Until then the served dataset, a failed swap's
+//     target, and a terminal tombstone the user may want to inspect all stay put.
+//
+// Terminally failed datasets are deliberately not caught by rule 1: their Job is
+// already dead, so there is no compute to reclaim, and the recovery path asks the user
+// to look at them.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, view passState, servingDeploy *appsv1.Deployment,
-	priorTargetDataset string) (ctrl.Result, error) {
-	templateSnapshot := servingTemplateSnapshot(servingDeploy, view.liveDeploy)
-	orphans := datasetGCOrphans(view.owned,
-		datasetGCKeepSet(dep, view.owned, templateSnapshot, priorTargetDataset))
-	if len(orphans) == 0 {
-		return ctrl.Result{}, nil
-	}
-
-	released, err := r.datasetGCReleased(ctx, dep)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !released {
-		return ctrl.Result{RequeueAfter: gcRequeueAfter}, nil
-	}
+	dep *osrmv1alpha1.OSRMDeployment, view passState) error {
+	targetName := dataset.GetTargetDatasetName(dep)
+	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(ConditionDatasetUpToDate))
 
 	logger := logf.FromContext(ctx)
-	for i := range orphans {
-		if err := r.DatasetHandler.Delete(ctx, dep, &orphans[i]); err != nil {
-			wrapped := fmt.Errorf("garbage-collecting dataset %q: %w", orphans[i].Name, err)
+	for i := range view.owned {
+		ds := &view.owned[i]
+		if ds.Name == targetName {
+			continue
+		}
+		superseded := !meta.IsStatusConditionTrue(ds.Status.Conditions, string(ConditionFinished))
+		if !superseded && !upToDate {
+			continue
+		}
+		if err := r.DatasetHandler.Delete(ctx, dep, ds); err != nil {
+			wrapped := fmt.Errorf("garbage-collecting dataset %q: %w", ds.Name, err)
 			r.triggerWarningEvent(dep, EventDatasetDeleteFailed, wrapped.Error())
-			return ctrl.Result{}, wrapped
+			return wrapped
 		}
-		logger.Info("Deleted superseded OSRMDataset", "dataset", orphans[i].Name)
-	}
-	return ctrl.Result{}, nil
-}
-
-// datasetGCKeepSet names the owned datasets a pass must retain: the computed target,
-// the recorded served dataset, the dataset whose snapshot the serving pod template
-// currently references (pods mid-rollout may still be restoring from it), and the
-// previous pass's recorded target — captured before this pass rewrote it, covering
-// the window where a rollout toward it is still in flight while the spec already
-// names a newer target. Members that no longer exist are harmless: retention never
-// requires the object.
-func datasetGCKeepSet(dep *osrmv1alpha1.OSRMDeployment, owned []osrmv1alpha1.OSRMDataset,
-	templateSnapshot, priorTargetDataset string) map[string]struct{} {
-	keep := make(map[string]struct{}, 4)
-	insert := func(name string) {
-		if name != "" {
-			keep[name] = struct{}{}
+		if superseded {
+			logger.Info("Cancelled superseded OSRMDataset build", "dataset", ds.Name)
+			continue
 		}
+		logger.Info("Deleted superseded OSRMDataset", "dataset", ds.Name)
 	}
-	insert(dataset.GetTargetDatasetName(dep))
-	insert(dep.Status.ServedDataset)
-	insert(priorTargetDataset)
-	if ds := ownedDatasetForSnapshot(owned, templateSnapshot); ds != nil {
-		insert(ds.Name)
-	}
-	return keep
-}
-
-// datasetGCOrphans returns the owned datasets outside the keep-set — the deletion
-// candidates.
-func datasetGCOrphans(owned []osrmv1alpha1.OSRMDataset,
-	keep map[string]struct{}) []osrmv1alpha1.OSRMDataset {
-	var orphans []osrmv1alpha1.OSRMDataset
-	for _, ds := range owned {
-		if _, kept := keep[ds.Name]; !kept {
-			orphans = append(orphans, ds)
-		}
-	}
-	return orphans
-}
-
-// servingTemplateSnapshot returns the VolumeSnapshot name the serving Deployment's
-// pod template restores from — read off the apply response when the serving step ran
-// this pass, off the pass's earlier cached read otherwise (a blocked pass applies
-// nothing). Empty when the Deployment or its snapshot reference is absent, which is
-// fine for the keep-set: an absent input only leaves more datasets protected by the
-// other members.
-func servingTemplateSnapshot(servingDeploy, liveDeploy *appsv1.Deployment) string {
-	deploy := servingDeploy
-	if deploy == nil {
-		deploy = liveDeploy
-	}
-	if deploy == nil {
-		return ""
-	}
-	name, _ := serving.ServedSnapshotName(deploy)
-	return name
-}
-
-// datasetGCReleased is the deletion release gate: a fresh uncached read of the
-// serving Deployment shows a complete rollout — Replicas == UpdatedReplicas ==
-// desired implies every old ReplicaSet is drained, and with revisionHistoryLimit 0 a
-// retained zero-replica ReplicaSet cannot mint pods against an old snapshot. An
-// uncached NotFound also releases: no Deployment, no pods to protect. The informer
-// cache never decides here — a stale cached Deployment can report a previous rollout
-// complete while the cluster is mid-swap.
-func (r *OSRMDeploymentReconciler) datasetGCReleased(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment) (bool, error) {
-	deploy, found, err := r.ServingHandler.GetServingDeploymentUncached(ctx, dep)
-	if err != nil {
-		return false, fmt.Errorf("reading serving Deployment for the GC release gate: %w", err)
-	}
-	if !found {
-		return true, nil
-	}
-	return serving.RolloutComplete(deploy), nil
+	return nil
 }
 
 // failTerminal records a terminal-until-corrected failure: Ready=False with the named

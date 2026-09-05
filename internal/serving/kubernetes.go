@@ -20,24 +20,14 @@ import (
 
 type k8sHandler struct {
 	client client.Client
-	// uncached reads straight from the API server (the manager's APIReader). Release
-	// decisions that gate snapshot garbage collection must never trust the informer
-	// cache: a stale cached Deployment can still report a previous rollout complete
-	// while the cluster is mid-swap.
-	uncached client.Reader
 }
 
-func newK8sHandler(c client.Client, uncached client.Reader) *k8sHandler {
-	return &k8sHandler{client: c, uncached: uncached}
+func newK8sHandler(c client.Client) *k8sHandler {
+	return &k8sHandler{client: c}
 }
 
 func (k *k8sHandler) getDeployment(ctx context.Context, key client.ObjectKey) (*appsv1.Deployment, bool, error) {
 	return getDeploymentFrom(ctx, k.client, key)
-}
-
-func (k *k8sHandler) getDeploymentUncached(ctx context.Context,
-	key client.ObjectKey) (*appsv1.Deployment, bool, error) {
-	return getDeploymentFrom(ctx, k.uncached, key)
 }
 
 func getDeploymentFrom(ctx context.Context, r client.Reader,

@@ -24,6 +24,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].reason
       name: Reason
       type: string
+    - jsonPath: .status.conditions[?(@.type=="DatasetUpToDate")].reason
+      name: SwapReason
+      type: string
     - jsonPath: .spec.dataset.region
       name: Region
       type: string
@@ -32,6 +35,9 @@ spec:
       type: string
     - jsonPath: .spec.dataset.sourceDate
       name: SourceDate
+      type: string
+    - jsonPath: .status.served.sourceDate
+      name: Serving
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -69,7 +75,7 @@ spec:
                       BackendVersion is the OSRM backend version the operator should compile the
                       next dataset with — desired BUILD policy, not the serving image tag. The
                       serving pod always runs the engine version of the built dataset it serves
-                      (surfaced as status.servedBackendVersion), because compiled OSRM data only
+                      (surfaced as status.served.backendVersion), because compiled OSRM data only
                       loads with the OSRM version that produced it. "latest" is rejected: a moving
                       tag lets the compile Job and a later serving pod pull different binaries
                       behind the same tag, silently breaking the data/engine coupling.
@@ -318,6 +324,9 @@ spec:
                     build before anything is served as well as during a later dataset swap —
                     with a reason naming the phase (e.g. "BuildingDataset", "RollingOut") or
                     the blocking failure (e.g. "TargetDatasetFailed", "DatasetConflict").
+                    "SwapFailed" means a swap rollout was given up on and the serving pods were
+                    pointed back at the dataset they were already serving; it persists until the
+                    target dataset is rebuilt or spec.dataset names a different one.
 
                   There is no "Finished" condition: the OSRMDeployment is a long-lived resource
                   that keeps reconciling for as long as it exists, unlike the one-shot
@@ -386,28 +395,28 @@ spec:
                   It lets clients tell whether the current status reflects the latest spec.
                 format: int64
                 type: integer
-              servedBackendVersion:
+              served:
                 description: |-
-                  ServedBackendVersion is the engine version the served dataset was compiled
-                  with — the effective serving version, which can differ from
-                  spec.dataset.backendVersion (the desired build version).
-                type: string
-              servedDataset:
-                description: ServedDataset is the name of the concrete OSRMDataset
-                  currently targeted/served.
-                type: string
-              servedSourceDate:
-                description: ServedSourceDate is the served dataset's sourceDate (YYMMDD).
-                type: string
+                  Served describes the dataset actually on the wire. Grouped for the same reason
+                  spec is: the three fields are one concept, and a flat triple invites them to be
+                  read or written apart.
+                properties:
+                  backendVersion:
+                    description: |-
+                      BackendVersion is the engine version the served dataset was compiled with — the
+                      effective serving version, which can differ from spec.dataset.backendVersion
+                      (the desired build version).
+                    type: string
+                  dataset:
+                    description: Dataset is the name of the concrete OSRMDataset currently
+                      served.
+                    type: string
+                  sourceDate:
+                    description: SourceDate is the served dataset's sourceDate (YYMMDD).
+                    type: string
+                type: object
               serviceName:
                 description: ServiceName is the name of the Service exposing the deployment.
-                type: string
-              targetDataset:
-                description: |-
-                  TargetDataset is the name of the OSRMDataset the spec currently computes
-                  as the target. It is set while the target differs from the served dataset
-                  (a dataset swap is pending or in progress) and cleared once the served
-                  dataset matches the target.
                 type: string
             type: object
         required:

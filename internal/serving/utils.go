@@ -72,6 +72,12 @@ const (
 	// defaultReplicas is the fallback when spec.serving.replicas is nil (the CRD
 	// defaults it to 1, but a pure builder cannot rely on API-server defaulting).
 	defaultReplicas int32 = 1
+
+	// progressDeadlineExceededReason is the reason the Deployment controller stamps
+	// on Progressing once progressDeadlineSeconds elapses without progress. The
+	// upstream constant lives in an internal package, so it is mirrored here rather
+	// than imported.
+	progressDeadlineExceededReason = "ProgressDeadlineExceeded"
 )
 
 // GetServingName returns the name of the OSRMDeployment's serving Deployment.

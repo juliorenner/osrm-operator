@@ -7,6 +7,7 @@ import (
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,34 +26,19 @@ type ServingHandler struct {
 	k8s *k8sHandler
 }
 
-// New builds a ServingHandler. c is the manager's cached client for reconcile
-// reads/writes; uncached is the manager's APIReader for the release decision that
-// gates snapshot garbage collection (see GetServingDeploymentUncached).
-func New(c client.Client, uncached client.Reader) *ServingHandler {
-	return &ServingHandler{newK8sHandler(c, uncached)}
+// New builds a ServingHandler over the manager's cached client.
+func New(c client.Client) *ServingHandler {
+	return &ServingHandler{newK8sHandler(c)}
 }
 
 // GetServingDeployment fetches the OSRMDeployment's serving Deployment through the
 // cached client — the reconcile-path read that feeds served-dataset resolution
 // (matching the live pod template's snapshot reference against the owned datasets).
-// found is false when the Deployment does not exist. The snapshot-GC release
-// decision must use GetServingDeploymentUncached instead: the informer cache can
-// lag mid-swap.
+// found is false when the Deployment does not exist.
 func (h *ServingHandler) GetServingDeployment(ctx context.Context,
 	osrmDeployment *v1alpha1.OSRMDeployment) (deploy *appsv1.Deployment, found bool, err error) {
 	key := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
 	return h.k8s.getDeployment(ctx, key)
-}
-
-// GetServingDeploymentUncached fetches the OSRMDeployment's serving Deployment
-// straight from the API server, bypassing the informer cache: a stale cached
-// Deployment can report a previous rollout complete (and reference the previous
-// snapshot) while the cluster is mid-swap, so snapshot garbage collection must never
-// decide from the cache. found is false when the Deployment does not exist.
-func (h *ServingHandler) GetServingDeploymentUncached(ctx context.Context,
-	osrmDeployment *v1alpha1.OSRMDeployment) (deploy *appsv1.Deployment, found bool, err error) {
-	key := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
-	return h.k8s.getDeploymentUncached(ctx, key)
 }
 
 // Reconcile ensures the serving Deployment and Service exist and match the desired
@@ -113,6 +99,61 @@ func RolloutComplete(deploy *appsv1.Deployment) bool {
 		deploy.Status.UpdatedReplicas >= desired &&
 		deploy.Status.Replicas == desired &&
 		deploy.Status.AvailableReplicas >= desired
+}
+
+// RolloutStalled reports whether the Deployment's *current* rollout has been given
+// up on by the Deployment controller. Reading the ProgressDeadlineExceeded condition
+// alone is not enough, because the condition belongs to the Deployment rather than to
+// a rollout: upstream latches it (DeploymentTimedOut short-circuits on its own reason)
+// and only clears it once replica counters move upward, which a pod-template repoint
+// momentarily prevents — the new ReplicaSet reports zero replicas until its first pod
+// object exists. A timeout from an earlier, unrelated event therefore survives into
+// the next swap, and the very status write that latches it is what wakes this
+// controller's Deployment watch. Two further clauses scope the verdict: the Deployment
+// must have observed the current template, and at least one pod object must exist for
+// it — once one does, upstream has re-evaluated and cleared any stale timeout, so a
+// timeout still standing belongs to this rollout. Available replicas are deliberately
+// not consulted: a stalled rollout still has the previous ReplicaSet's replicas
+// available, which is precisely why the deployment stays Ready. Nil-safe: the caller's
+// serving Deployment is absent until the first apply.
+func RolloutStalled(deploy *appsv1.Deployment) bool {
+	if deploy == nil {
+		return false
+	}
+	if deploy.Status.ObservedGeneration < deploy.Generation || deploy.Status.UpdatedReplicas == 0 {
+		return false
+	}
+	cond := progressingCondition(deploy)
+	return cond != nil &&
+		cond.Status == corev1.ConditionFalse &&
+		cond.Reason == progressDeadlineExceededReason
+}
+
+// progressingCondition returns the Deployment's Progressing condition, or nil. One
+// owner for the lookup, so the stall predicate and the message explaining it can never
+// end up matching different conditions.
+func progressingCondition(deploy *appsv1.Deployment) *appsv1.DeploymentCondition {
+	for i := range deploy.Status.Conditions {
+		if deploy.Status.Conditions[i].Type == appsv1.DeploymentProgressing {
+			return &deploy.Status.Conditions[i]
+		}
+	}
+	return nil
+}
+
+// RolloutProgress returns the Deployment's own Progressing reason and message, so a
+// caller can relay why a rollout is not advancing instead of inventing a cause. Both
+// are empty when the Deployment or the condition is absent. The Deployment controller
+// only ever reports a timeout notice here (e.g. `ReplicaSet "x" has timed out
+// progressing.`), never a root cause — the pod events carry that.
+func RolloutProgress(deploy *appsv1.Deployment) (reason, message string) {
+	if deploy == nil {
+		return "", ""
+	}
+	if cond := progressingCondition(deploy); cond != nil {
+		return cond.Reason, cond.Message
+	}
+	return "", ""
 }
 
 // DesiredReplicas returns the Deployment's desired replica count, defaulting a nil

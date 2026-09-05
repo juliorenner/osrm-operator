@@ -89,12 +89,12 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			By("Reconciling the created resource")
 			controllerReconciler := &OSRMDeploymentReconciler{
 				Client:         k8sClient,
+				APIReader:      k8sClient,
 				Scheme:         k8sClient.Scheme(),
 				StorageHandler: storage.New(k8sClient, k8sClient.Scheme()),
 				DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
-				// envtest has no informer cache in play: the direct client
-				// doubles as the uncached reader.
-				ServingHandler: serving.New(k8sClient, k8sClient),
+				// envtest has no informer cache in play.
+				ServingHandler: serving.New(k8sClient),
 				Recorder:       events.NewFakeRecorder(10),
 			}
 
@@ -311,22 +311,5 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(fetched.Spec.Serving.Tolerations).To(Equal(deployment.Spec.Serving.Tolerations))
 		})
 
-		It("should round-trip status.targetDataset through the status subresource", func() {
-			deployment := newDeployment("target-dataset-roundtrip")
-			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
-			DeferCleanup(func() {
-				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
-			})
-
-			deployment.Status.TargetDataset = "target-dataset-roundtrip-260801"
-			Expect(k8sClient.Status().Update(ctx, deployment)).To(Succeed())
-
-			fetched := &osrmv1alpha1.OSRMDeployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name:      deployment.Name,
-				Namespace: deployment.Namespace,
-			}, fetched)).To(Succeed())
-			Expect(fetched.Status.TargetDataset).To(Equal("target-dataset-roundtrip-260801"))
-		})
 	})
 })
