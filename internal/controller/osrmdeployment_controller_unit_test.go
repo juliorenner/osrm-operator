@@ -1953,13 +1953,17 @@ func TestDeploySpecEditReArmsARevertedSwap(t *testing.T) {
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
 }
 
-// The suppression is scoped to the dataset it was recorded against, so a verdict about
-// one target never silently suppresses a swap to a different, already-built one.
+// A verdict about one target never suppresses a swap to a different one. The target's
+// name is a pure function of the spec, so naming a different dataset means the spec
+// moved -- and the recorded generation no longer matches.
 func TestDeploySwapFailedDoesNotSuppressADifferentTarget(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
 	targetDS := builtDataset(dep)
 	markSwapFailed(dep, "osrmdeployment-sample-someotherdataset")
-	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+	dep.Generation = verdictGeneration + 1 // the spec moved on to this target
+	live := liveServingDeployment(dep, servedDS, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: 999, Replicas: 1, UpdatedReplicas: 0, AvailableReplicas: 1,
+	})
 
 	s := deployUnitScheme(t)
 	rec := events.NewFakeRecorder(10)
@@ -1975,4 +1979,5 @@ func TestDeploySwapFailedDoesNotSuppressADifferentTarget(t *testing.T) {
 		t.Errorf("apply payload snapshot = %q, want the target's %q -- the verdict named a "+
 			"different dataset", ref, snapshot.GetSnapshotName(targetDS.Name))
 	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
 }

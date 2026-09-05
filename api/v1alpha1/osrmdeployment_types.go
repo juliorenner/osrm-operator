@@ -210,6 +210,10 @@ type OSRMDeploymentStatus struct {
 // +kubebuilder:printcolumn:name="Region",type=string,JSONPath=`.spec.dataset.region`
 // +kubebuilder:printcolumn:name="Profile",type=string,JSONPath=`.spec.dataset.profile`
 // +kubebuilder:printcolumn:name="SourceDate",type=string,JSONPath=`.spec.dataset.sourceDate`
+// Serving is the date actually on the wire, which differs from SourceDate whenever a
+// swap is pending, rolling out, or was given up on. Without it the desired-vs-effective
+// gap is invisible in plain `kubectl get`.
+// +kubebuilder:printcolumn:name="Serving",type=string,JSONPath=`.status.servedSourceDate`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 53",message="metadata.name must be at most 53 characters: it feeds label values and child resource names"
 

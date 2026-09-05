@@ -36,6 +36,9 @@ spec:
     - jsonPath: .spec.dataset.sourceDate
       name: SourceDate
       type: string
+    - jsonPath: .status.servedSourceDate
+      name: Serving
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date

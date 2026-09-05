@@ -515,7 +515,7 @@ func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
 	if blocker != nil {
 		return served, blocker
 	}
-	if cond := revertedSwapCondition(dep, target); cond != nil {
+	if cond := revertedSwapCondition(dep); cond != nil {
 		return served, suppressedSwapBlocker(cond)
 	}
 	if servingTemplateTargets(view.liveDeploy, target) && serving.RolloutStalled(view.liveDeploy) {
@@ -531,10 +531,12 @@ func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
 // that nothing has since invited us to retry, and nil otherwise. Three clauses:
 //
 //   - the reason carries the verdict;
-//   - status.targetDataset records which dataset it was about, so a stale verdict
-//     cannot suppress a swap to some other dataset;
 //   - the condition's observedGeneration still matches the spec, so any spec edit
 //     re-arms the swap.
+//
+// The generation check also scopes the verdict to the dataset it was about, with no
+// separate comparison: the target's name is a pure function of the spec, so it cannot
+// name a different dataset without the generation having moved.
 //
 // The generation clause is what makes a stall the user can actually fix recoverable.
 // A rollout can be given up on for reasons that have nothing to do with the dataset —
@@ -542,12 +544,10 @@ func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
 // a spec edit that leaves dataset identity untouched, so nothing else here would
 // release the suppression. Without it the user fixes the real cause and the operator
 // keeps serving the old dataset until someone pays a full recompile.
-func revertedSwapCondition(dep *osrmv1alpha1.OSRMDeployment,
-	target *osrmv1alpha1.OSRMDataset) *metav1.Condition {
+func revertedSwapCondition(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
 	cond := meta.FindStatusCondition(dep.Status.Conditions, string(ConditionDatasetUpToDate))
 	if cond != nil &&
 		cond.Reason == string(DeployReasonSwapFailed) &&
-		dep.Status.TargetDataset == target.Name &&
 		cond.ObservedGeneration == dep.Generation {
 		return cond
 	}
