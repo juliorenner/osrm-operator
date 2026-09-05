@@ -114,11 +114,6 @@ render-manifests: ## Render the controller-generated resources (Job/PVC/Snapshot
 govulncheck: govulncheck-bin ## Scan for vulnerabilities Go code actually reaches, stdlib included.
 	"$(GOVULNCHECK)" ./...
 
-.PHONY: govulncheck-bin
-govulncheck-bin: $(GOVULNCHECK) ## Download govulncheck locally if necessary.
-$(GOVULNCHECK): $(LOCALBIN)
-	$(call go-install-tool,$(GOVULNCHECK),golang.org/x/vuln/cmd/govulncheck,$(GOVULNCHECK_VERSION))
-
 .PHONY: kube-linter
 kube-linter: kube-linter-bin kustomize manifests generate render-manifests ## Static-scan the install bundle + generated resources with kube-linter.
 	mkdir -p dist
@@ -331,6 +326,11 @@ $(GOLANGCI_LINT): $(LOCALBIN)
 		$(GOLANGCI_LINT) custom --destination $(LOCALBIN) --name golangci-lint-custom && \
 		mv -f $(LOCALBIN)/golangci-lint-custom $(GOLANGCI_LINT); \
 	} || true
+
+.PHONY: govulncheck-bin
+govulncheck-bin: $(GOVULNCHECK) ## Download govulncheck locally if necessary.
+$(GOVULNCHECK): $(LOCALBIN)
+	$(call go-install-tool,$(GOVULNCHECK),golang.org/x/vuln/cmd/govulncheck,$(GOVULNCHECK_VERSION))
 
 .PHONY: kube-linter-bin
 kube-linter-bin: $(KUBE_LINTER) ## Download kube-linter locally if necessary.
