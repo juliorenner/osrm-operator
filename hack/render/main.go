@@ -114,7 +114,7 @@ func run(outDir string) error {
 	deploy := serving.BuildServingDeployment(dep, ds)
 	svc := serving.BuildServingService(dep)
 
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	if err := os.MkdirAll(outDir, 0o750); err != nil {
 		return err
 	}
 	manifests := map[string]any{
@@ -129,7 +129,7 @@ func run(outDir string) error {
 		if err != nil {
 			return fmt.Errorf("marshal %s: %w", name, err)
 		}
-		if err := os.WriteFile(filepath.Join(outDir, name), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(outDir, name), b, 0o600); err != nil {
 			return err
 		}
 	}

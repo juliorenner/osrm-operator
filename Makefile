@@ -110,6 +110,15 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 render-manifests: ## Render the controller-generated resources (Job/PVC/Snapshot) to dist/generated for static scanning.
 	go run ./hack/render dist/generated
 
+.PHONY: govulncheck
+govulncheck: govulncheck-bin ## Scan for vulnerabilities Go code actually reaches, stdlib included.
+	"$(GOVULNCHECK)" ./...
+
+.PHONY: govulncheck-bin
+govulncheck-bin: $(GOVULNCHECK) ## Download govulncheck locally if necessary.
+$(GOVULNCHECK): $(LOCALBIN)
+	$(call go-install-tool,$(GOVULNCHECK),golang.org/x/vuln/cmd/govulncheck,$(GOVULNCHECK_VERSION))
+
 .PHONY: kube-linter
 kube-linter: kube-linter-bin kustomize manifests generate render-manifests ## Static-scan the install bundle + generated resources with kube-linter.
 	mkdir -p dist
@@ -269,6 +278,7 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 KUBE_LINTER ?= $(LOCALBIN)/kube-linter
+GOVULNCHECK ?= $(LOCALBIN)/govulncheck
 # Trivy is expected on PATH (like kubectl/kind); CI installs a pinned version (see security.yml).
 TRIVY ?= trivy
 
@@ -288,6 +298,7 @@ ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
 
 GOLANGCI_LINT_VERSION ?= v2.12.2
 KUBE_LINTER_VERSION ?= v0.8.3
+GOVULNCHECK_VERSION ?= v1.7.0
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
 $(KUSTOMIZE): $(LOCALBIN)
