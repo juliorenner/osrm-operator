@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/juliorenner/osrm-operator/internal/testutil"
+
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -22,24 +24,6 @@ func servingResourcesBlock() *osrmv1alpha1.ComputeResources {
 		Limits: &osrmv1alpha1.ComputeQuantities{
 			Memory: ptr.To(resource.MustParse("2Gi")),
 		},
-	}
-}
-
-// assertResourceList checks that a container ResourceList carries exactly the
-// wanted name->quantity entries — an unset leaf must be absent from the map,
-// not present as a zero quantity that would cap the container at nothing.
-func assertResourceList(t *testing.T, field string, got corev1.ResourceList,
-	want map[corev1.ResourceName]string) {
-	t.Helper()
-	if len(got) != len(want) {
-		t.Errorf("%s = %v, want exactly %v", field, got, want)
-		return
-	}
-	for name, wantValue := range want {
-		quantity, ok := got[name]
-		if !ok || quantity.Cmp(resource.MustParse(wantValue)) != 0 {
-			t.Errorf("%s[%s] = %s, want %s", field, name, quantity.String(), wantValue)
-		}
 	}
 }
 
@@ -78,11 +62,11 @@ func TestBuildServingDeploymentResources(t *testing.T) {
 		dep.Spec.Serving.Resources = servingResourcesBlock()
 
 		got := servingContainerOf(t, buildDeployment(t, dep, newBuiltDataset())).Resources
-		assertResourceList(t, "requests", got.Requests, map[corev1.ResourceName]string{
+		testutil.AssertResourceList(t, "requests", got.Requests, map[corev1.ResourceName]string{
 			corev1.ResourceCPU:    "500m",
 			corev1.ResourceMemory: "1Gi",
 		})
-		assertResourceList(t, "limits", got.Limits, map[corev1.ResourceName]string{
+		testutil.AssertResourceList(t, "limits", got.Limits, map[corev1.ResourceName]string{
 			corev1.ResourceMemory: "2Gi",
 		})
 	})

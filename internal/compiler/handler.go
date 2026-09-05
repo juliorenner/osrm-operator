@@ -114,23 +114,27 @@ func (c *CompilerHandler) attributePolicyFailure(ctx context.Context, job *batch
 		return "", fmt.Errorf("listing compile job pods: %w", err)
 	}
 
-	pod := newestFailedPod(pods)
+	pod := newestFailedPod(job, pods)
 	if pod == nil {
 		return JobFailed, nil
 	}
 	return classifyFailedPod(pod), nil
 }
 
-// newestFailedPod returns the most recently created pod in the Failed phase, or
-// nil when none is.
-func newestFailedPod(pods []corev1.Pod) *corev1.Pod {
+// newestFailedPod returns the most recently created pod in the Failed phase that
+// this Job controller-owns, or nil when none is. Ownership is verified because
+// the job-name label alone is client-forgeable (ADR-0008's verify-before-adopt
+// rule): a labeled pod the Job does not control — forged, or left behind by an
+// earlier same-name Job incarnation — must never drive failure attribution.
+func newestFailedPod(job *batchv1.Job, pods []corev1.Pod) *corev1.Pod {
 	var newest *corev1.Pod
-	for i, pod := range pods {
-		if pod.Status.Phase != corev1.PodFailed {
+	for i := range pods {
+		pod := &pods[i]
+		if pod.Status.Phase != corev1.PodFailed || !metav1.IsControlledBy(pod, job) {
 			continue
 		}
 		if newest == nil || newest.CreationTimestamp.Before(&pod.CreationTimestamp) {
-			newest = &pods[i]
+			newest = pod
 		}
 	}
 	return newest

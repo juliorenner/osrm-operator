@@ -119,6 +119,11 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                     type: object
+                    x-kubernetes-validations:
+                    - message: cpu must not be negative
+                      rule: '!has(self.cpu) || !quantity(string(self.cpu)).isLessThan(quantity("0"))'
+                    - message: memory must not be negative
+                      rule: '!has(self.memory) || !quantity(string(self.memory)).isLessThan(quantity("0"))'
                   requests:
                     description: |-
                       Requests is the amount of compute reserved for the container; the
@@ -141,6 +146,11 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                     type: object
+                    x-kubernetes-validations:
+                    - message: cpu must not be negative
+                      rule: '!has(self.cpu) || !quantity(string(self.cpu)).isLessThan(quantity("0"))'
+                    - message: memory must not be negative
+                      rule: '!has(self.memory) || !quantity(string(self.memory)).isLessThan(quantity("0"))'
                 type: object
                 x-kubernetes-validations:
                 - message: cpu request must not exceed cpu limit

@@ -49,6 +49,7 @@ func failedDatasetCompileJob(ds *osrmv1alpha1.OSRMDataset) *batchv1.Job {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            compiler.GetCompileJobName(ds.Name),
 			Namespace:       ds.Namespace,
+			UID:             types.UID("compile-job-uid-" + ds.Name),
 			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
 		},
 		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
@@ -58,13 +59,24 @@ func failedDatasetCompileJob(ds *osrmv1alpha1.OSRMDataset) *batchv1.Job {
 }
 
 // failedCompilePod is a Failed pod of the dataset's compile Job (job-name
-// labeled), shaped further by mutate.
+// labeled and Job-controlled — attribution verifies ownership, so the fixture
+// must carry the controller ref a real Job-created pod has), shaped further by
+// mutate.
 func failedCompilePod(ds *osrmv1alpha1.OSRMDataset, mutate func(*corev1.Pod)) *corev1.Pod {
+	job := failedDatasetCompileJob(ds)
+	controller := true
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      compiler.GetCompileJobName(ds.Name) + "-abc12",
 			Namespace: ds.Namespace,
 			Labels:    map[string]string{batchv1.JobNameLabel: compiler.GetCompileJobName(ds.Name)},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "Job",
+				Name:       job.Name,
+				UID:        job.UID,
+				Controller: &controller,
+			}},
 		},
 		Status: corev1.PodStatus{Phase: corev1.PodFailed},
 	}

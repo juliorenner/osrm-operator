@@ -178,16 +178,7 @@ func TestReconcileSourceNotFound(t *testing.T) {
 	// A compile Job that failed via the podFailurePolicy FailJob rule (curl 404 on a
 	// missing dated extract) — attributed from the failed pod's download termination
 	// and surfaced distinctly as SourceNotFound.
-	failedJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            compiler.GetCompileJobName(ds.Name),
-			Namespace:       ds.Namespace,
-			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
-		},
-		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
-			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonPodFailurePolicy},
-		}},
-	}
+	failedJob := failedDatasetCompileJob(ds)
 	failedPod := failedCompilePod(ds, func(pod *corev1.Pod) {
 		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
 			Name: compileDownloadContainerName,

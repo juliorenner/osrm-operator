@@ -23,8 +23,8 @@ func policyFailedJob(ds *osrmv1alpha1.OSRMDataset) *batchv1.Job {
 	})
 }
 
-// failedJobPod is a Failed pod labeled as one of the compile Job's pods,
-// created at the given time so tests can order retries.
+// failedJobPod is a Failed pod labeled and controller-owned as one of the compile
+// Job's pods, created at the given time so tests can order retries.
 func failedJobPod(ds *osrmv1alpha1.OSRMDataset, name string, created time.Time) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -32,9 +32,30 @@ func failedJobPod(ds *osrmv1alpha1.OSRMDataset, name string, created time.Time) 
 			Namespace:         ds.Namespace,
 			Labels:            map[string]string{batchv1.JobNameLabel: GetCompileJobName(ds.Name)},
 			CreationTimestamp: metav1.NewTime(created),
+			OwnerReferences:   []metav1.OwnerReference{compileJobOwnerRef(ds)},
 		},
 		Status: corev1.PodStatus{Phase: corev1.PodFailed},
 	}
+}
+
+// compileJobOwnerRef is a controller owner reference to the compile Job built by
+// existingJob, so IsControlledBy(pod, job) is true.
+func compileJobOwnerRef(ds *osrmv1alpha1.OSRMDataset) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: "batch/v1",
+		Kind:       "Job",
+		Name:       GetCompileJobName(ds.Name),
+		UID:        compileJobUID,
+		Controller: new(true),
+	}
+}
+
+// withoutJobOwner strips the pod's owner references: a pod carrying the job-name
+// label but no controller reference to the Job — forged, or left behind by an
+// earlier same-name Job incarnation.
+func withoutJobOwner(pod *corev1.Pod) *corev1.Pod {
+	pod.OwnerReferences = nil
+	return pod
 }
 
 // withCompileTermination records the compile container as terminated with the
@@ -95,6 +116,18 @@ func TestReconcilePolicyFailureAttribution(t *testing.T) {
 			"compile failed with a non-OOM exit code": {
 				withCompileTermination(failedJobPod(ds, "pod-a", base), "Error", 1),
 			},
+			// The job-name label is client-forgeable: a labeled pod the Job does
+			// not control must never drive attribution, even when it is newer
+			// than the owned pod that actually tripped the rule.
+			"unowned labeled pod loses to an owned pod": {
+				withDownloadTermination(failedJobPod(ds, "pod-owned", base.Add(-10*time.Minute)), sourceNotFoundExitCode),
+				withoutJobOwner(withCompileTermination(failedJobPod(ds, "pod-forged", base), oomKilledTerminationReason, oomKilledExitCode)),
+			},
+			// With only an unowned labeled pod there is nothing trustworthy to
+			// attribute from — the failure must stay generic.
+			"unowned labeled pod alone stays generic": {
+				withoutJobOwner(withCompileTermination(failedJobPod(ds, "pod-forged", base), oomKilledTerminationReason, oomKilledExitCode)),
+			},
 			// A pod that is not Failed (e.g. the running retry of an ignored
 			// eviction) must not be attributed from.
 			"non-failed pods are skipped": {
@@ -113,6 +146,8 @@ func TestReconcilePolicyFailureAttribution(t *testing.T) {
 		"download dedicated source-not-found exit code":          JobSourceNotFound,
 		"newest failed pod wins over an older transient failure": JobCompileOOMKilled,
 		"no surviving pods":                                      JobFailed,
+		"unowned labeled pod loses to an owned pod":              JobSourceNotFound,
+		"unowned labeled pod alone stays generic":                JobFailed,
 		"failed pod without a classifiable termination":          JobFailed,
 		"compile failed with a non-OOM exit code":                JobFailed,
 		"non-failed pods are skipped":                            JobFailed,

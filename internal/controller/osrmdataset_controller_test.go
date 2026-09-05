@@ -257,6 +257,32 @@ var _ = Describe("OSRMDataset Controller", func() {
 			Expect(err.Error()).To(ContainSubstring("cpu request must not exceed cpu limit"))
 		})
 
+		It("rejects negative resource quantities and accepts zero", func() {
+			ds := newDataset("resources-negative-quantity")
+			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+				Limits: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("-8Gi")},
+			}
+			err := k8sClient.Create(ctx, ds)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("memory must not be negative"))
+
+			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("-1")},
+			}
+			err = k8sClient.Create(ctx, ds)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("cpu must not be negative"))
+
+			// Zero stays allowed because core Kubernetes permits zero requests.
+			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("0"), Memory: quantityPtr("0")},
+			}
+			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
+			})
+		})
+
 		It("accepts valid resources blocks and round-trips the values", func() {
 			// The one-sided cases prove the cross-field rules guard for an
 			// absent requests/limits parent instead of erroring on it.

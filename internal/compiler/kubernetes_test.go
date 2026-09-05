@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/juliorenner/osrm-operator/internal/testutil"
+
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -51,24 +53,6 @@ func TestBuildCompileJobScheduling(t *testing.T) {
 				t.Errorf("tolerations = %v, want %v", pod.Tolerations, tt.tolerations)
 			}
 		})
-	}
-}
-
-// assertResourceList checks that a container ResourceList carries exactly the
-// wanted name->quantity entries — an unset leaf must be absent from the map,
-// not present as a zero quantity that would cap the container at nothing.
-func assertResourceList(t *testing.T, field string, got corev1.ResourceList,
-	want map[corev1.ResourceName]string) {
-	t.Helper()
-	if len(got) != len(want) {
-		t.Errorf("%s = %v, want exactly %v", field, got, want)
-		return
-	}
-	for name, wantValue := range want {
-		quantity, ok := got[name]
-		if !ok || quantity.Cmp(resource.MustParse(wantValue)) != 0 {
-			t.Errorf("%s[%s] = %s, want %s", field, name, quantity.String(), wantValue)
-		}
 	}
 }
 
@@ -122,11 +106,11 @@ func TestBuildCompileJobCompileContainerResources(t *testing.T) {
 		ds.Spec.Resources = datasetResourcesBlock()
 
 		got := compileContainerOf(t, ds).Resources
-		assertResourceList(t, "requests", got.Requests, map[corev1.ResourceName]string{
+		testutil.AssertResourceList(t, "requests", got.Requests, map[corev1.ResourceName]string{
 			corev1.ResourceCPU:    "2",
 			corev1.ResourceMemory: "4Gi",
 		})
-		assertResourceList(t, "limits", got.Limits, map[corev1.ResourceName]string{
+		testutil.AssertResourceList(t, "limits", got.Limits, map[corev1.ResourceName]string{
 			corev1.ResourceMemory: "8Gi",
 		})
 	})
@@ -219,11 +203,11 @@ func TestBuildCompileJobDownloadContainerResources(t *testing.T) {
 			ds.Spec.Resources = tt.resources
 
 			got := downloadContainerOf(t, ds).Resources
-			assertResourceList(t, "requests", got.Requests, map[corev1.ResourceName]string{
+			testutil.AssertResourceList(t, "requests", got.Requests, map[corev1.ResourceName]string{
 				corev1.ResourceCPU:    "50m",
 				corev1.ResourceMemory: "64Mi",
 			})
-			assertResourceList(t, "limits", got.Limits, map[corev1.ResourceName]string{
+			testutil.AssertResourceList(t, "limits", got.Limits, map[corev1.ResourceName]string{
 				corev1.ResourceCPU:    "200m",
 				corev1.ResourceMemory: "256Mi",
 			})

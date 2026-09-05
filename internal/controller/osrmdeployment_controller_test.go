@@ -299,6 +299,16 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(err.Error()).To(ContainSubstring("cpu request must not exceed cpu limit"))
 		})
 
+		It("should reject negative resource quantities", func() {
+			deployment := newDeployment("resources-negative-quantity")
+			deployment.Spec.Serving.Resources = &osrmv1alpha1.ComputeResources{
+				Limits: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("-8Gi")},
+			}
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("memory must not be negative"))
+		})
+
 		It("should accept valid resources blocks and round-trip the values", func() {
 			// Requests-only on the dataset side and limits-only on the serving
 			// side also prove the cross-field rules guard for an absent

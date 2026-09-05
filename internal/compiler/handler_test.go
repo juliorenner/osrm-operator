@@ -70,6 +70,10 @@ func newOSRMDataset() *osrmv1alpha1.OSRMDataset {
 	}
 }
 
+// compileJobUID is the fixed UID existingJob stamps on the compile Job, so pod
+// fixtures can carry a controller reference that IsControlledBy accepts.
+const compileJobUID = "test-job-uid"
+
 // existingJob builds a Job named after the dataset, controller-owned by it, carrying the
 // given conditions.
 func existingJob(ds *osrmv1alpha1.OSRMDataset, conds ...batchv1.JobCondition) *batchv1.Job {
@@ -77,6 +81,7 @@ func existingJob(ds *osrmv1alpha1.OSRMDataset, conds ...batchv1.JobCondition) *b
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            GetCompileJobName(ds.Name),
 			Namespace:       ds.Namespace,
+			UID:             compileJobUID,
 			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
 		},
 		Status: batchv1.JobStatus{Conditions: conds},
@@ -365,6 +370,28 @@ func TestReconcileErrors(t *testing.T) {
 		}
 		if !apierrors.IsInternalError(err) {
 			t.Errorf("expected an InternalError underneath, got %T: %v", err, err)
+		}
+	})
+
+	t.Run("wraps pod List failure during failure attribution", func(t *testing.T) {
+		ds := newOSRMDataset()
+
+		h := setupWithInterceptor(t, interceptor.Funcs{
+			List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList,
+				opts ...client.ListOption) error {
+				if _, ok := list.(*corev1.PodList); ok {
+					return apierrors.NewInternalError(errors.New("boom"))
+				}
+				return cl.List(ctx, list, opts...)
+			},
+		}, ds, policyFailedJob(ds))
+
+		_, err := h.Reconcile(ctx, ds)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !strings.Contains(err.Error(), "listing compile job pods") {
+			t.Errorf("error %q should wrap the pod List failure", err.Error())
 		}
 	})
 

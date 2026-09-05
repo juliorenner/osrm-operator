@@ -48,6 +48,12 @@ type ComputeResources struct {
 
 // ComputeQuantities holds the cpu and memory amounts for one side
 // (requests or limits) of a ComputeResources block.
+//
+// The non-negativity rules below reuse the has()-guard / string() coercion /
+// isLessThan() machinery explained on ComputeResources. Zero stays allowed
+// because core Kubernetes permits zero requests.
+// +kubebuilder:validation:XValidation:rule="!has(self.cpu) || !quantity(string(self.cpu)).isLessThan(quantity(\"0\"))",message="cpu must not be negative"
+// +kubebuilder:validation:XValidation:rule="!has(self.memory) || !quantity(string(self.memory)).isLessThan(quantity(\"0\"))",message="memory must not be negative"
 type ComputeQuantities struct {
 	// CPU amount, in Kubernetes quantity form (e.g. "500m", "2").
 	// +optional
