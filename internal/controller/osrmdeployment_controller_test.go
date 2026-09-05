@@ -279,6 +279,69 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			})
 		})
 
+		It("should reject resources where a request exceeds its limit, on both specs", func() {
+			deployment := newDeployment("resources-request-over-limit")
+			deployment.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+				Requests: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("2Gi")},
+				Limits:   &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("1Gi")},
+			}
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("memory request must not exceed memory limit"))
+
+			deployment.Spec.Dataset.Resources = nil
+			deployment.Spec.Serving.Resources = &osrmv1alpha1.ComputeResources{
+				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("2")},
+				Limits:   &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("500m")},
+			}
+			err = k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("cpu request must not exceed cpu limit"))
+		})
+
+		It("should accept valid resources blocks and round-trip the values", func() {
+			// Requests-only on the dataset side and limits-only on the serving
+			// side also prove the cross-field rules guard for an absent
+			// requests/limits parent instead of erroring on it.
+			deployment := newDeployment("resources-roundtrip")
+			deployment.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("500m"), Memory: quantityPtr("8Gi")},
+			}
+			deployment.Spec.Serving.Resources = &osrmv1alpha1.ComputeResources{
+				Limits: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("1"), Memory: quantityPtr("2Gi")},
+			}
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			fetched := &osrmv1alpha1.OSRMDeployment{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name:      deployment.Name,
+				Namespace: deployment.Namespace,
+			}, fetched)).To(Succeed())
+			Expect(fetched.Spec.Dataset.Resources).To(Equal(deployment.Spec.Dataset.Resources))
+			Expect(fetched.Spec.Serving.Resources).To(Equal(deployment.Spec.Serving.Resources))
+		})
+
+		It("should accept updating spec.dataset.resources and spec.serving.resources", func() {
+			// Both are mutable on the deployment: a dataset-side edit mints a
+			// new dataset and swaps; a serving-side edit rolls in place.
+			deployment := newDeployment("mutable-resources")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+				Limits: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("16Gi")},
+			}
+			deployment.Spec.Serving.Resources = &osrmv1alpha1.ComputeResources{
+				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("250m")},
+			}
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
 		It("should round-trip the build and serving scheduling pairs", func() {
 			deployment := newDeployment("scheduling-roundtrip")
 			deployment.Spec.Dataset.NodeSelector = map[string]string{testPoolLabelKey: testBuildPool}

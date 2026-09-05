@@ -89,6 +89,66 @@ spec:
                   the OSRMDataset.
                 pattern: ^[a-z-]+(/[a-z-]+)*$
                 type: string
+              resources:
+                description: |-
+                  Resources sets CPU and memory requests and limits for the compile
+                  Job's build container. Immutable like the rest of the spec: to change
+                  it, create a new OSRMDataset. When unset, the build container runs
+                  without requests or limits.
+                properties:
+                  limits:
+                    description: |-
+                      Limits is the maximum compute the container may use: cpu beyond the
+                      limit is throttled, and memory beyond the limit gets the container
+                      killed (OOMKilled).
+                    properties:
+                      cpu:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: CPU amount, in Kubernetes quantity form (e.g.
+                          "500m", "2").
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      memory:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: Memory amount, in Kubernetes quantity form (e.g.
+                          "512Mi", "8Gi").
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                    type: object
+                  requests:
+                    description: |-
+                      Requests is the amount of compute reserved for the container; the
+                      scheduler only places the pod on a node with that much available.
+                    properties:
+                      cpu:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: CPU amount, in Kubernetes quantity form (e.g.
+                          "500m", "2").
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      memory:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: Memory amount, in Kubernetes quantity form (e.g.
+                          "512Mi", "8Gi").
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: cpu request must not exceed cpu limit
+                  rule: '!has(self.requests) || !has(self.limits) || !has(self.requests.cpu)
+                    || !has(self.limits.cpu) || !quantity(string(self.limits.cpu)).isLessThan(quantity(string(self.requests.cpu)))'
+                - message: memory request must not exceed memory limit
+                  rule: '!has(self.requests) || !has(self.limits) || !has(self.requests.memory)
+                    || !has(self.limits.memory) || !quantity(string(self.limits.memory)).isLessThan(quantity(string(self.requests.memory)))'
               sourceDate:
                 description: |-
                   SourceDate is the Geofabrik snapshot date the dataset is built from, in

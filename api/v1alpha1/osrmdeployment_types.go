@@ -88,6 +88,14 @@ type DatasetSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// Resources sets CPU and memory requests and limits for the dataset's
+	// compile Job build container. Part of the dataset identity, like
+	// nodeSelector: editing it mints a new OSRMDataset — an immediate
+	// rebuild with the new resources — and swaps to it once ready. When
+	// unset, the build container runs without requests or limits.
+	// +optional
+	Resources *ComputeResources `json:"resources,omitempty"`
 }
 
 // ServingSpec defines how the dataset is served. Editing it reconciles the
@@ -118,6 +126,13 @@ type ServingSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// Resources sets CPU and memory requests and limits for the serving
+	// pods. Serving config, like nodeSelector: an edit rolls the serving
+	// Deployment in place, never a rebuild or dataset swap. When unset,
+	// the serving containers run without requests or limits.
+	// +optional
+	Resources *ComputeResources `json:"resources,omitempty"`
 }
 
 // OSRMDeploymentSpec defines the desired state of OSRMDeployment

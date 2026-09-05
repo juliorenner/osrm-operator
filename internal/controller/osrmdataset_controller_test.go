@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/tools/events"
@@ -235,6 +236,121 @@ var _ = Describe("OSRMDataset Controller", func() {
 			DeferCleanup(func() {
 				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
 			})
+		})
+
+		It("rejects resources where a request exceeds its limit", func() {
+			ds := newDataset("resources-request-over-limit")
+			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+				Requests: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("2Gi")},
+				Limits:   &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("1Gi")},
+			}
+			err := k8sClient.Create(ctx, ds)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("memory request must not exceed memory limit"))
+
+			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("2")},
+				Limits:   &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("500m")},
+			}
+			err = k8sClient.Create(ctx, ds)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("cpu request must not exceed cpu limit"))
+		})
+
+		It("accepts valid resources blocks and round-trips the values", func() {
+			// The one-sided cases prove the cross-field rules guard for an
+			// absent requests/limits parent instead of erroring on it.
+			cases := []struct {
+				name      string
+				resources *osrmv1alpha1.ComputeResources
+			}{
+				{"resources-requests-only", &osrmv1alpha1.ComputeResources{
+					Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("500m"), Memory: quantityPtr("1Gi")},
+				}},
+				{"resources-limits-only", &osrmv1alpha1.ComputeResources{
+					Limits: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("2"), Memory: quantityPtr("4Gi")},
+				}},
+				{"resources-both", &osrmv1alpha1.ComputeResources{
+					Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("500m"), Memory: quantityPtr("1Gi")},
+					Limits:   &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("2"), Memory: quantityPtr("4Gi")},
+				}},
+				{"resources-empty", &osrmv1alpha1.ComputeResources{}},
+			}
+			for _, tc := range cases {
+				ds := newDataset(tc.name)
+				ds.Spec.Resources = tc.resources
+				Expect(k8sClient.Create(ctx, ds)).To(Succeed(), tc.name)
+				DeferCleanup(func() {
+					Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
+				})
+
+				fetched := &osrmv1alpha1.OSRMDataset{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      ds.Name,
+					Namespace: ds.Namespace,
+				}, fetched)).To(Succeed())
+				Expect(fetched.Spec.Resources).To(Equal(tc.resources), tc.name)
+			}
+		})
+
+		It("rejects updating resources via the whole-spec immutability rule", func() {
+			ds := newDataset("immutable-resources")
+			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+				Limits: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("4Gi")},
+			}
+			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
+			})
+
+			ds.Spec.Resources.Limits.Memory = quantityPtr("8Gi")
+			err := k8sClient.Update(ctx, ds)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec is immutable"))
+		})
+
+		It("validates integer-form quantities, not just string-form", func() {
+			// The typed client always serializes quantities as strings, so an
+			// unstructured object is the only way to exercise the integer arm
+			// of the int-or-string quantity schema against the cross-field rule.
+			newUnstructuredDataset := func(name string, resources map[string]any) *unstructured.Unstructured {
+				return &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": osrmv1alpha1.SchemeGroupVersion.String(),
+					"kind":       "OSRMDataset",
+					"metadata":   map[string]any{"name": name, "namespace": resourceNamespace},
+					"spec": map[string]any{
+						"region":     testRegionMonaco,
+						"profile":    testProfileCar,
+						"sourceDate": "260713",
+						"storage": map[string]any{
+							"storageClassName": testStorageClassName,
+							"size":             "10Gi",
+						},
+						"resources": resources,
+					},
+				}}
+			}
+
+			memory := string(corev1.ResourceMemory)
+
+			By("accepting an integer-form request equal to a string-form limit")
+			ds := newUnstructuredDataset("resources-integer-form-ok", map[string]any{
+				"requests": map[string]any{memory: int64(1073741824)}, // = 1Gi
+				"limits":   map[string]any{memory: "1Gi"},
+			})
+			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
+			})
+
+			By("rejecting an integer-form request above a string-form limit")
+			bad := newUnstructuredDataset("resources-integer-form-bad", map[string]any{
+				"requests": map[string]any{memory: int64(2147483648)}, // = 2Gi
+				"limits":   map[string]any{memory: "1Gi"},
+			})
+			err := k8sClient.Create(ctx, bad)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("memory request must not exceed memory limit"))
 		})
 
 		It("round-trips nodeSelector and tolerations", func() {

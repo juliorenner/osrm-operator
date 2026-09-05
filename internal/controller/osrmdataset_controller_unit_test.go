@@ -59,6 +59,13 @@ const (
 	testServePool          = "osrm-serve"
 )
 
+// quantityPtr parses a quantity literal into the pointer form the
+// ComputeResources leaves take; panics on a bad literal like MustParse.
+func quantityPtr(value string) *resource.Quantity {
+	q := resource.MustParse(value)
+	return &q
+}
+
 func unitScheme(t *testing.T) *runtime.Scheme {
 	s := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{

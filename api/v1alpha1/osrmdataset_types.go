@@ -76,6 +76,13 @@ type OSRMDatasetSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// Resources sets CPU and memory requests and limits for the compile
+	// Job's build container. Immutable like the rest of the spec: to change
+	// it, create a new OSRMDataset. When unset, the build container runs
+	// without requests or limits.
+	// +optional
+	Resources *ComputeResources `json:"resources,omitempty"`
 }
 
 // OSRMDatasetStatus defines the observed state of OSRMDataset.

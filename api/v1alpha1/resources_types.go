@@ -1,0 +1,56 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import "k8s.io/apimachinery/pkg/api/resource"
+
+// ComputeResources sets CPU and memory requests and limits for a container,
+// with standard pod resource semantics. Only cpu and memory are supported.
+// Every field is optional and there are no defaults: an unset field leaves
+// that dimension unconstrained.
+//
+// The rules guard each has() behind its parent's presence because CEL errors
+// on has() against a child of an absent parent; they coerce through string()
+// because the quantity schema is int-or-string, so a bare-integer quantity
+// would otherwise fail quantity()'s overload resolution; and they compare via
+// isLessThan() because CEL quantity values carry no ordering operators.
+// +kubebuilder:validation:XValidation:rule="!has(self.requests) || !has(self.limits) || !has(self.requests.cpu) || !has(self.limits.cpu) || !quantity(string(self.limits.cpu)).isLessThan(quantity(string(self.requests.cpu)))",message="cpu request must not exceed cpu limit"
+// +kubebuilder:validation:XValidation:rule="!has(self.requests) || !has(self.limits) || !has(self.requests.memory) || !has(self.limits.memory) || !quantity(string(self.limits.memory)).isLessThan(quantity(string(self.requests.memory)))",message="memory request must not exceed memory limit"
+type ComputeResources struct {
+	// Requests is the amount of compute reserved for the container; the
+	// scheduler only places the pod on a node with that much available.
+	// +optional
+	Requests *ComputeQuantities `json:"requests,omitempty"`
+
+	// Limits is the maximum compute the container may use: cpu beyond the
+	// limit is throttled, and memory beyond the limit gets the container
+	// killed (OOMKilled).
+	// +optional
+	Limits *ComputeQuantities `json:"limits,omitempty"`
+}
+
+// ComputeQuantities holds the cpu and memory amounts for one side
+// (requests or limits) of a ComputeResources block.
+type ComputeQuantities struct {
+	// CPU amount, in Kubernetes quantity form (e.g. "500m", "2").
+	// +optional
+	CPU *resource.Quantity `json:"cpu,omitempty"`
+
+	// Memory amount, in Kubernetes quantity form (e.g. "512Mi", "8Gi").
+	// +optional
+	Memory *resource.Quantity `json:"memory,omitempty"`
+}
