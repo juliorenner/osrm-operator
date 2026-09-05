@@ -99,7 +99,7 @@ func newFakeReconciler(c client.Client, s *runtime.Scheme, rec events.EventRecor
 		Client:          c,
 		Scheme:          s,
 		StorageHandler:  storage.New(c, s),
-		CompilerHandler: compiler.New(c, s),
+		CompilerHandler: compiler.New(c, c, s),
 		SnapshotHandler: snapshot.New(c, s),
 		Recorder:        rec,
 	}

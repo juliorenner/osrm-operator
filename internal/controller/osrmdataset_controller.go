@@ -130,7 +130,7 @@ const compileOOMKilledMsg = "Compile job failed: the compile container was OOMKi
 // pods (read-only) let the controller attribute a compile Job failure stamped with the
 // podFailurePolicy reason: every fail-fast rule shares that Job reason, so the cause is read
 // from the newest failed pod's container termination states (source extract missing vs OOMKilled).
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshotclasses,verbs=get;list;watch

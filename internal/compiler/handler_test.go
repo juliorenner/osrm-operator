@@ -37,7 +37,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 func setup(t *testing.T, initialObjs ...client.Object) *CompilerHandler {
 	s := testScheme(t)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(initialObjs...).Build()
-	return New(c, s)
+	return New(c, c, s)
 }
 
 func setupWithInterceptor(t *testing.T, interceptorFns interceptor.Funcs, initialObjs ...client.Object) *CompilerHandler {
@@ -47,7 +47,7 @@ func setupWithInterceptor(t *testing.T, interceptorFns interceptor.Funcs, initia
 		WithObjects(initialObjs...).
 		WithInterceptorFuncs(interceptorFns).
 		Build()
-	return New(c, s)
+	return New(c, c, s)
 }
 
 func newOSRMDataset() *osrmv1alpha1.OSRMDataset {

@@ -186,7 +186,7 @@ func main() {
 	}
 
 	storageHandler := storage.New(mgr.GetClient(), mgr.GetScheme())
-	compilerHandler := compiler.New(mgr.GetClient(), mgr.GetScheme())
+	compilerHandler := compiler.New(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme())
 	snapshotHandler := snapshot.New(mgr.GetClient(), mgr.GetScheme())
 
 	if err := (&controller.OSRMDatasetReconciler{

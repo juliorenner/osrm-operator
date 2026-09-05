@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -138,18 +139,6 @@ func TestBuildCompileJobCompileContainerResources(t *testing.T) {
 	})
 }
 
-// ruleIndex returns the index of the first pod-failure-policy rule matched by
-// the predicate, or -1.
-func ruleIndex(rules []batchv1.PodFailurePolicyRule,
-	match func(batchv1.PodFailurePolicyRule) bool) int {
-	for i, rule := range rules {
-		if match(rule) {
-			return i
-		}
-	}
-	return -1
-}
-
 // isCompileOOMRule reports whether a rule is the fail-fast FailJob rule on the
 // compile container's OOM exit code (137).
 func isCompileOOMRule(rule batchv1.PodFailurePolicyRule) bool {
@@ -175,11 +164,11 @@ func TestBuildCompileJobOOMFailFastRule(t *testing.T) {
 		}
 
 		rules := job.Spec.PodFailurePolicy.Rules
-		oomIdx := ruleIndex(rules, isCompileOOMRule)
+		oomIdx := slices.IndexFunc(rules, isCompileOOMRule)
 		if oomIdx == -1 {
 			t.Fatalf("rules = %+v, want a FailJob rule on compile exit code %d", rules, oomKilledExitCode)
 		}
-		ignoreIdx := ruleIndex(rules, func(rule batchv1.PodFailurePolicyRule) bool {
+		ignoreIdx := slices.IndexFunc(rules, func(rule batchv1.PodFailurePolicyRule) bool {
 			return rule.Action == batchv1.PodFailurePolicyActionIgnore
 		})
 		if ignoreIdx == -1 || ignoreIdx > oomIdx {
@@ -205,7 +194,7 @@ func TestBuildCompileJobOOMFailFastRule(t *testing.T) {
 			if err != nil {
 				t.Fatalf("BuildCompileJob: %v", err)
 			}
-			if idx := ruleIndex(job.Spec.PodFailurePolicy.Rules, isCompileOOMRule); idx != -1 {
+			if idx := slices.IndexFunc(job.Spec.PodFailurePolicy.Rules, isCompileOOMRule); idx != -1 {
 				t.Errorf("found a compile 137 FailJob rule at %d; without a user memory limit an OOM is environmental and must keep retrying", idx)
 			}
 		})

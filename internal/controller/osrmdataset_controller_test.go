@@ -61,7 +61,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 				Client:          k8sClient,
 				Scheme:          k8sClient.Scheme(),
 				StorageHandler:  storage.New(k8sClient, k8sClient.Scheme()),
-				CompilerHandler: compiler.New(k8sClient, k8sClient.Scheme()),
+				CompilerHandler: compiler.New(k8sClient, k8sClient, k8sClient.Scheme()),
 				SnapshotHandler: snapshot.New(k8sClient, k8sClient.Scheme()),
 				Recorder:        events.NewFakeRecorder(10),
 			}

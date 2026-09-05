@@ -47,8 +47,8 @@ type CompilerHandler struct {
 	k8s *k8sHandler
 }
 
-func New(c client.Client, s *runtime.Scheme) *CompilerHandler {
-	return &CompilerHandler{newK8sHandler(c, s)}
+func New(c client.Client, uncached client.Reader, s *runtime.Scheme) *CompilerHandler {
+	return &CompilerHandler{newK8sHandler(c, uncached, s)}
 }
 
 // Reconcile ensures the compile Job exists and reports its outcome. When the Job is

@@ -19,11 +19,18 @@ import (
 
 type k8sHandler struct {
 	client client.Client
-	scheme *runtime.Scheme
+	// uncached reads straight from the API server (the manager's APIReader).
+	// listJobPods must not go through the cached client: pods are not watched by
+	// this controller, so a cached List would lazily start a cluster-wide pod
+	// informer whose watch the deliberately narrow pods RBAC (list only) forbids,
+	// leaving the reflector in a permanent retry loop. The read is a rare one-shot
+	// diagnostic on Job failure, exactly what a direct read is for.
+	uncached client.Reader
+	scheme   *runtime.Scheme
 }
 
-func newK8sHandler(c client.Client, s *runtime.Scheme) *k8sHandler {
-	return &k8sHandler{c, s}
+func newK8sHandler(c client.Client, uncached client.Reader, s *runtime.Scheme) *k8sHandler {
+	return &k8sHandler{c, uncached, s}
 }
 
 func (k *k8sHandler) getJob(ctx context.Context, key client.ObjectKey) (*batchv1.Job, bool, error) {
@@ -44,7 +51,7 @@ func (k *k8sHandler) getJob(ctx context.Context, key client.ObjectKey) (*batchv1
 // label the Job controller stamps on every pod it owns.
 func (k *k8sHandler) listJobPods(ctx context.Context, job *batchv1.Job) ([]corev1.Pod, error) {
 	pods := &corev1.PodList{}
-	err := k.client.List(ctx, pods,
+	err := k.uncached.List(ctx, pods,
 		client.InNamespace(job.Namespace),
 		client.MatchingLabels{batchv1.JobNameLabel: job.Name})
 	if err != nil {
