@@ -112,7 +112,7 @@ Expect, in order:
 2. When the new dataset is Ready: the Deployment repoints (rolling update, `maxUnavailable: 0`) —
    `DATASETUPTODATE=False` (`RollingOut`). Killing a serving pod here must still work: the
    replacement provisions from the *served* snapshot while GC waits.
-3. On rollout completion: `status.served.dataset` flips, `status.targetDataset` clears,
+3. On rollout completion: `status.served.dataset` flips,
    `DATASETUPTODATE=True` — and the old `OSRMDataset` is deleted, cascading its `VolumeSnapshot`.
    Verify the `VolumeSnapshotContent` is gone too (a `deletionPolicy: Retain` snapshot class would
    leak the backing storage on every swap; `csi-hostpath-snapclass` deletes):
@@ -166,8 +166,10 @@ kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type 
   -p '{"spec":{"dataset":{"sourceDate":"<newer YYMMDD>"}}}'
 
 # 2. freeze the operator the moment it has created the target dataset
-until TGT=$(kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample \
-    -o jsonpath='{.status.targetDataset}'); [ -n "$TGT" ]; do sleep 0.2; done
+#    (matched by sourceDate -- the dataset's own name is an opaque hash)
+until TGT=$(kubectl --context kind-<name> get osrmdatasets \
+    -o jsonpath="{.items[?(@.spec.sourceDate=='<newer YYMMDD>')].metadata.name}"); \
+    [ -n "$TGT" ]; do sleep 0.2; done
 kubectl --context kind-<name> -n osrm-operator-system \
   scale deployment/osrm-operator-controller-manager --replicas=0
 

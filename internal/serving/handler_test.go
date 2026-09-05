@@ -22,15 +22,14 @@ import (
 func setup(t *testing.T, objs ...client.Object) *ServingHandler {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).Build()
-	// The fake client serves as both the cached client and the uncached reader.
-	return New(c, c)
+	return New(c)
 }
 
 func setupWithInterceptor(t *testing.T, fns interceptor.Funcs, objs ...client.Object) *ServingHandler {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).
 		WithInterceptorFuncs(fns).Build()
-	return New(c, c)
+	return New(c)
 }
 
 // reconcileServing mirrors the controller's calling convention: fetch the current
@@ -228,7 +227,7 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 	// objects unless WithReturnManagedFields is set.
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(dep, ds).
 		WithReturnManagedFields().Build()
-	h := New(c, c)
+	h := New(c)
 
 	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
 	get := func() *appsv1.Deployment {
@@ -458,40 +457,6 @@ func TestRolloutComplete(t *testing.T) {
 	}
 }
 
-// GetServingDeploymentUncached must hit the injected uncached reader, never the cached
-// client: the reconcile cache can report a previous rollout complete while the cluster
-// is mid-swap. Proven by giving the handler a reader that holds the Deployment while
-// the cached client holds nothing — only the uncached path can find it.
-func TestGetServingDeploymentUncachedReadsFromReader(t *testing.T) {
-	ctx := context.Background()
-	dep, ds := newDeployment(), newBuiltDataset()
-
-	cached := fake.NewClientBuilder().WithScheme(buildScheme(t)).Build()
-	reader := fake.NewClientBuilder().WithScheme(buildScheme(t)).
-		WithObjects(ownedDeployment(t, dep, ds, appsv1.DeploymentStatus{})).Build()
-	h := New(cached, reader)
-
-	deploy, found, err := h.GetServingDeploymentUncached(ctx, dep)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !found {
-		t.Fatal("deployment present in the uncached reader must be found")
-	}
-	if deploy.Name != GetServingName(dep) || deploy.Namespace != dep.Namespace {
-		t.Errorf("got %s/%s, want %s/%s", deploy.Namespace, deploy.Name, dep.Namespace, GetServingName(dep))
-	}
-
-	t.Run("not found is reported without error", func(t *testing.T) {
-		empty := fake.NewClientBuilder().WithScheme(buildScheme(t)).Build()
-		h := New(empty, empty)
-		deploy, found, err := h.GetServingDeploymentUncached(ctx, dep)
-		if err != nil || found || deploy != nil {
-			t.Errorf("got (%v, %t, %v), want (nil, false, nil)", deploy, found, err)
-		}
-	})
-}
-
 func TestReconcileErrors(t *testing.T) {
 	ctx := context.Background()
 
@@ -572,7 +537,7 @@ func TestReconcileRacedForeignDeploymentNotAdopted(t *testing.T) {
 		t.Fatalf("seeding foreign deployment: %v", err)
 	}
 
-	h := New(c, c)
+	h := New(c)
 	if _, err := reconcileServing(ctx, t, h, dep, ds); err == nil {
 		t.Fatal("reconcile must fail when a foreign object raced in; unforced apply should conflict, not adopt")
 	}

@@ -26,34 +26,19 @@ type ServingHandler struct {
 	k8s *k8sHandler
 }
 
-// New builds a ServingHandler. c is the manager's cached client for reconcile
-// reads/writes; uncached is the manager's APIReader for the release decision that
-// gates snapshot garbage collection (see GetServingDeploymentUncached).
-func New(c client.Client, uncached client.Reader) *ServingHandler {
-	return &ServingHandler{newK8sHandler(c, uncached)}
+// New builds a ServingHandler over the manager's cached client.
+func New(c client.Client) *ServingHandler {
+	return &ServingHandler{newK8sHandler(c)}
 }
 
 // GetServingDeployment fetches the OSRMDeployment's serving Deployment through the
 // cached client — the reconcile-path read that feeds served-dataset resolution
 // (matching the live pod template's snapshot reference against the owned datasets).
-// found is false when the Deployment does not exist. The snapshot-GC release
-// decision must use GetServingDeploymentUncached instead: the informer cache can
-// lag mid-swap.
+// found is false when the Deployment does not exist.
 func (h *ServingHandler) GetServingDeployment(ctx context.Context,
 	osrmDeployment *v1alpha1.OSRMDeployment) (deploy *appsv1.Deployment, found bool, err error) {
 	key := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
 	return h.k8s.getDeployment(ctx, key)
-}
-
-// GetServingDeploymentUncached fetches the OSRMDeployment's serving Deployment
-// straight from the API server, bypassing the informer cache: a stale cached
-// Deployment can report a previous rollout complete (and reference the previous
-// snapshot) while the cluster is mid-swap, so snapshot garbage collection must never
-// decide from the cache. found is false when the Deployment does not exist.
-func (h *ServingHandler) GetServingDeploymentUncached(ctx context.Context,
-	osrmDeployment *v1alpha1.OSRMDeployment) (deploy *appsv1.Deployment, found bool, err error) {
-	key := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
-	return h.k8s.getDeploymentUncached(ctx, key)
 }
 
 // Reconcile ensures the serving Deployment and Service exist and match the desired

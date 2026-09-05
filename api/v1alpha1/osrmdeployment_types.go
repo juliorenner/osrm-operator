@@ -197,13 +197,6 @@ type OSRMDeploymentStatus struct {
 	// +optional
 	Served ServedStatus `json:"served,omitzero"`
 
-	// TargetDataset is the name of the OSRMDataset the spec currently computes
-	// as the target. It is set while the target differs from the served dataset
-	// (a dataset swap is pending or in progress) and cleared once the served
-	// dataset matches the target.
-	// +optional
-	TargetDataset string `json:"targetDataset,omitempty"`
-
 	// ServiceName is the name of the Service exposing the deployment.
 	// +optional
 	ServiceName string `json:"serviceName,omitempty"`
