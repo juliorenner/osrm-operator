@@ -16,7 +16,10 @@ limitations under the License.
 
 package v1alpha1
 
-import "k8s.io/apimachinery/pkg/api/resource"
+import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+)
 
 // ComputeResources sets CPU and memory requests and limits for a container,
 // with standard pod resource semantics. Only cpu and memory are supported.
@@ -53,4 +56,24 @@ type ComputeQuantities struct {
 	// Memory amount, in Kubernetes quantity form (e.g. "512Mi", "8Gi").
 	// +optional
 	Memory *resource.Quantity `json:"memory,omitempty"`
+}
+
+// ResourceList maps one side (requests or limits) of a ComputeResources block to
+// a ResourceList carrying only the set leaves; a side asserting nothing maps to
+// nil so callers can omit the field entirely.
+func (q *ComputeQuantities) ResourceList() corev1.ResourceList {
+	if q == nil {
+		return nil
+	}
+	list := corev1.ResourceList{}
+	if q.CPU != nil {
+		list[corev1.ResourceCPU] = *q.CPU
+	}
+	if q.Memory != nil {
+		list[corev1.ResourceMemory] = *q.Memory
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	return list
 }

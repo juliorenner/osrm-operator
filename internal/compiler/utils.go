@@ -56,6 +56,16 @@ const (
 	// default; large continents can compile for hours. Tunable later.
 	compileActiveDeadlineSeconds int64 = 86400
 
+	// The download initContainer's fixed compute envelope. curl's footprint is
+	// workload-independent — it streams the .pbf straight to the PVC — so the
+	// dataset's user-set compile resources never apply to it; fixed values also
+	// satisfy kube-linter's per-container checks, which demand a CPU request and
+	// a memory limit on every container, initContainers included.
+	downloadCPURequest    = "50m"
+	downloadMemoryRequest = "64Mi"
+	downloadCPULimit      = "200m"
+	downloadMemoryLimit   = "256Mi"
+
 	// sourceNotFoundExitCode is the exit code the download script uses for a
 	// definitive HTTP 404 on the download — the dated Geofabrik extract does not
 	// exist and never will. It is chosen distinct from curl's own exit codes (the
