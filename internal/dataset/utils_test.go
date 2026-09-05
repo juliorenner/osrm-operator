@@ -8,6 +8,7 @@ import (
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
@@ -141,6 +142,120 @@ func TestGetTargetDatasetNameSchedulingInjective(t *testing.T) {
 	})
 }
 
+// quantityPtr parses s into a *resource.Quantity for test literals.
+func quantityPtr(t *testing.T, s string) *resource.Quantity {
+	t.Helper()
+	q, err := resource.ParseQuantity(s)
+	if err != nil {
+		t.Fatalf("bad quantity literal %q: %v", s, err)
+	}
+	return &q
+}
+
+// The spec.dataset resources block is part of the dataset identity: an edit to
+// any of its four leaves must mint a new name (rebuild + swap), while equal
+// content spelled differently within one format family ("0.5" vs "500m") must
+// mint the same name, and an unset/empty block must append nothing so existing
+// deployments keep their pre-resources names on operator upgrade.
+func TestGetTargetDatasetNameResourcesSensitivity(t *testing.T) {
+	base := newDeployment()
+	baseName := GetTargetDatasetName(base)
+
+	leaves := []struct {
+		name string
+		res  *osrmv1alpha1.ComputeResources
+	}{
+		{"requests.cpu", &osrmv1alpha1.ComputeResources{
+			Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr(t, "500m")},
+		}},
+		{"requests.memory", &osrmv1alpha1.ComputeResources{
+			Requests: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr(t, "1Gi")},
+		}},
+		{"limits.cpu", &osrmv1alpha1.ComputeResources{
+			Limits: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr(t, "2")},
+		}},
+		{"limits.memory", &osrmv1alpha1.ComputeResources{
+			Limits: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr(t, "8Gi")},
+		}},
+	}
+	for _, tc := range leaves {
+		t.Run("setting "+tc.name+" changes the name", func(t *testing.T) {
+			dep := newDeployment()
+			dep.Spec.Dataset.Resources = tc.res
+			if GetTargetDatasetName(dep) == baseName {
+				t.Errorf("setting %s must change the dataset name", tc.name)
+			}
+		})
+	}
+
+	t.Run("empty block appends nothing", func(t *testing.T) {
+		dep := newDeployment()
+		dep.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{}
+		if got := GetTargetDatasetName(dep); got != baseName {
+			t.Errorf("an empty resources block must not change the dataset name: %q vs %q", got, baseName)
+		}
+	})
+
+	t.Run("equal quantities in different spellings hash identically", func(t *testing.T) {
+		fractional := newDeployment()
+		fractional.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+			Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr(t, "0.5")},
+		}
+		milli := newDeployment()
+		milli.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+			Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr(t, "500m")},
+		}
+		if got, want := GetTargetDatasetName(fractional), GetTargetDatasetName(milli); got != want {
+			t.Errorf("0.5 and 500m are the same quantity and must mint the same name: %q vs %q", got, want)
+		}
+	})
+}
+
+// The resources encoding must be injective: distinct resources content must
+// never collide into one dataset name. The pair below spans the requests/limits
+// boundary — naively concatenating just the set leaf values (no labels, no
+// delimiters) renders both blocks as "12" ("1"+"2" vs "12"), so the encoder's
+// labeled, quoted leaves are what keep the names distinct.
+func TestGetTargetDatasetNameResourcesInjective(t *testing.T) {
+	one := newDeployment()
+	one.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+		Requests: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr(t, "1")},
+		Limits:   &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr(t, "2")},
+	}
+	two := newDeployment()
+	two.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+		Requests: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr(t, "12")},
+	}
+	if GetTargetDatasetName(one) == GetTargetDatasetName(two) {
+		t.Error("distinct resources content must not mint the same dataset name")
+	}
+}
+
+// Editing spec.serving.resources is a serving-config change (in-place rollout),
+// never a dataset-definition change: it must not move the dataset name, while
+// the same block on spec.dataset must.
+func TestGetTargetDatasetNameIgnoresServingResources(t *testing.T) {
+	block := &osrmv1alpha1.ComputeResources{
+		Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr(t, "500m")},
+		Limits:   &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr(t, "8Gi")},
+	}
+
+	base := newDeployment()
+	baseName := GetTargetDatasetName(base)
+
+	servingEdit := newDeployment()
+	servingEdit.Spec.Serving.Resources = block
+	if got := GetTargetDatasetName(servingEdit); got != baseName {
+		t.Errorf("a spec.serving resources edit must not change the dataset name: %q vs %q", got, baseName)
+	}
+
+	datasetEdit := newDeployment()
+	datasetEdit.Spec.Dataset.Resources = block
+	if got := GetTargetDatasetName(datasetEdit); got == baseName {
+		t.Error("a spec.dataset resources edit must change the dataset name")
+	}
+}
+
 // Editing the serving pair is a serving-config change (in-place rollout), never a
 // dataset-definition change: it must not move the dataset name, while the same
 // edit on spec.dataset must.
@@ -226,6 +341,39 @@ func TestBuildTargetDatasetCopiesScheduling(t *testing.T) {
 		}
 		if ds.Spec.Tolerations != nil {
 			t.Errorf("tolerations = %v, want nil", ds.Spec.Tolerations)
+		}
+	})
+}
+
+// The spec.dataset resources block must land verbatim on the minted dataset —
+// that copy is what actually sizes the compile Job's container — and an unset
+// block must stay nil, not materialize as an empty struct.
+func TestBuildTargetDatasetCopiesResources(t *testing.T) {
+	dep := newDeployment()
+	dep.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+		Requests: &osrmv1alpha1.ComputeQuantities{
+			CPU: quantityPtr(t, "500m"), Memory: quantityPtr(t, "1Gi"),
+		},
+		Limits: &osrmv1alpha1.ComputeQuantities{
+			CPU: quantityPtr(t, "2"), Memory: quantityPtr(t, "8Gi"),
+		},
+	}
+
+	ds, err := BuildTargetDataset(dep, GetTargetDatasetName(dep), buildScheme(t))
+	if err != nil {
+		t.Fatalf("BuildTargetDataset: %v", err)
+	}
+	if !reflect.DeepEqual(ds.Spec.Resources, dep.Spec.Dataset.Resources) {
+		t.Errorf("resources = %v, want %v", ds.Spec.Resources, dep.Spec.Dataset.Resources)
+	}
+
+	t.Run("nil stays nil", func(t *testing.T) {
+		ds, err := BuildTargetDataset(newDeployment(), GetTargetDatasetName(newDeployment()), buildScheme(t))
+		if err != nil {
+			t.Fatalf("BuildTargetDataset: %v", err)
+		}
+		if ds.Spec.Resources != nil {
+			t.Errorf("resources = %v, want nil", ds.Spec.Resources)
 		}
 	})
 }
