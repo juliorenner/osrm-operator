@@ -19,23 +19,37 @@ terminal failure after the Job's TTL deletes it.
 - **The script distinguishes the cases by exit code.** The download step (an initContainer, see ADR-0005)
   reads the real HTTP status: a definitive **404 → a dedicated exit code (`sourceNotFoundExitCode`, 44)**; any
   other failure exits non-zero *without* that code.
-- **`PodFailurePolicy` fails fast on the permanent case.** A `FailJob` rule matches exactly the dedicated exit
-  code (on the download container), so a 404 fails the Job immediately. Everything else falls through to
-  `backoffLimit` and is **retried as transient**. An `Ignore` rule keeps involuntary disruption
-  (preemption/drain) from counting against `backoffLimit`.
-- **The controller detects it via the Job condition.** `jobPhase` maps a `Failed` condition with
-  `Reason == batchv1.JobReasonPodFailurePolicy` to a distinct `JobSourceNotFound` phase → `Ready=False /
-  Reason=SourceNotFound`; a generic failure (`BackoffLimitExceeded`) maps to `CompileJobFailed`.
-- **Terminal failures set `Finished=True`.** `SourceNotFound`, `CompileJobFailed`, and `SnapshotFailed` are
-  terminal (ADR-0001), so the short-circuit prevents a TTL-expired Job from re-triggering a recompile. No
-  automatic controller-level retry of a terminal failure — recovery is delete + recreate (ADR-0003).
+- **`PodFailurePolicy` fails fast on the permanent cases.** Rules, in order (first match wins):
+  1. `FailJob` on the download container's dedicated exit code — a 404 fails the Job immediately.
+  2. `Ignore` on `DisruptionTarget` — involuntary disruption (preemption/drain) doesn't count against
+     `backoffLimit`. Must precede the OOM rule: an evicted pod also exits 137.
+  3. `FailJob` on the compile container's exit code 137 (OOMKilled) — **emitted only when the dataset spec
+     sets `resources.limits.memory`**. Against the spec's own limit the OOM recurs on every retry (the spec
+     is immutable, ADR-0003, so the rule is stable for the Job's life). Without a user limit the rule is
+     deliberately omitted — do not "simplify" it to unconditional: a node-pressure kernel OOM stamps no
+     `DisruptionTarget` condition, is environmental/transient, and a `backoffLimit` retry can succeed on a
+     quieter node.
+
+  Everything else falls through to `backoffLimit` and is **retried as transient**.
+- **The controller attributes the failure from the newest failed pod.** Every fail-fast rule stamps the same
+  `Reason == batchv1.JobReasonPodFailurePolicy` on the Job's `Failed` condition, so the handler lists the
+  Job's pods (`job-name` label) and reads the most recently created failed pod's container termination
+  states (retries leave older failed pods behind; the rule-triggering pod is always newest): download
+  container at the dedicated exit code → `SourceNotFound`; compile container OOMKilled or exit 137 →
+  `CompileOOMKilled` (message names `spec.job.resources.limits.memory`); no surviving/classifiable pod →
+  generic `CompileJobFailed`. Generic failures relay the Job's own condition (e.g. `BackoffLimitExceeded`,
+  `DeadlineExceeded`) into the dataset message.
+- **Terminal failures set `Finished=True`.** `SourceNotFound`, `CompileJobFailed`, `CompileOOMKilled`, and
+  `SnapshotFailed` are terminal (ADR-0001), so the short-circuit prevents a TTL-expired Job from
+  re-triggering a recompile. No automatic controller-level retry of a terminal failure — recovery is
+  delete + recreate (ADR-0003).
 - **Compile-Job tuning knobs** (`internal/compiler/utils.go`), chosen for a long, one-shot batch build:
   `backoffLimit=3` (bounded pod retries for the transient case); `TTLSecondsAfterFinished=604800` (keep a
   finished Job ~7 days for post-mortem before GC — note the interaction with terminal short-circuit in
   ADR-0001); `activeDeadlineSeconds=86400` (24h cap; a continent-scale compile can run for hours);
   and the pod annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` so the autoscaler won't
-  evict a multi-hour compile. `resources` requests/limits are deliberately unset for now (baselined in
-  kube-linter, ADR-0007).
+  evict a multi-hour compile. The compile container's `resources` come from the dataset's own
+  `spec.job.resources` (unset leaves it unbounded); the download initContainer carries small fixed constants.
 
 ## Consequences
 
@@ -48,6 +62,7 @@ terminal failure after the Job's TTL deletes it.
 
 ## References
 
-- `internal/compiler/kubernetes.go` (`PodFailurePolicy`), `internal/compiler/utils.go`
-  (`sourceNotFoundExitCode`, download script), `internal/compiler/handler.go` (`jobPhase`).
+- `internal/compiler/kubernetes.go` (`compilePodFailurePolicy`), `internal/compiler/utils.go`
+  (`sourceNotFoundExitCode`, `oomKilledExitCode`, download script), `internal/compiler/handler.go`
+  (`jobOutcome`, `attributePolicyFailure`).
 - PRs #8 (SourceNotFound), #10 (precise 404 detection).

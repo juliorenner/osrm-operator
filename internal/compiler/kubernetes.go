@@ -9,6 +9,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -18,11 +19,18 @@ import (
 
 type k8sHandler struct {
 	client client.Client
-	scheme *runtime.Scheme
+	// uncached reads straight from the API server (the manager's APIReader).
+	// listJobPods must not go through the cached client: pods are not watched by
+	// this controller, so a cached List would lazily start a cluster-wide pod
+	// informer whose watch the deliberately narrow pods RBAC (list only) forbids,
+	// leaving the reflector in a permanent retry loop. The read is a rare one-shot
+	// diagnostic on Job failure, exactly what a direct read is for.
+	uncached client.Reader
+	scheme   *runtime.Scheme
 }
 
-func newK8sHandler(c client.Client, s *runtime.Scheme) *k8sHandler {
-	return &k8sHandler{c, s}
+func newK8sHandler(c client.Client, uncached client.Reader, s *runtime.Scheme) *k8sHandler {
+	return &k8sHandler{c, uncached, s}
 }
 
 func (k *k8sHandler) getJob(ctx context.Context, key client.ObjectKey) (*batchv1.Job, bool, error) {
@@ -37,6 +45,19 @@ func (k *k8sHandler) getJob(ctx context.Context, key client.ObjectKey) (*batchv1
 	}
 
 	return job, true, err
+}
+
+// listJobPods lists the pods the compile Job created, matched by the job-name
+// label the Job controller stamps on every pod it owns.
+func (k *k8sHandler) listJobPods(ctx context.Context, job *batchv1.Job) ([]corev1.Pod, error) {
+	pods := &corev1.PodList{}
+	err := k.uncached.List(ctx, pods,
+		client.InNamespace(job.Namespace),
+		client.MatchingLabels{batchv1.JobNameLabel: job.Name})
+	if err != nil {
+		return nil, err
+	}
+	return pods.Items, nil
 }
 
 // createCompileJob builds and creates the compile Job for the dataset.
@@ -61,6 +82,7 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 	// filesystem and write only there; if a future/larger extract needs scratch space,
 	// add an emptyDir at /tmp then.
 	volumeMounts := []corev1.VolumeMount{{Name: buildVolumeName, MountPath: dataMountPath}}
+	jobCfg := buildJobConfig(ds)
 
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -72,32 +94,7 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 			BackoffLimit:            ptr.To(compileBackoffLimit),
 			TTLSecondsAfterFinished: ptr.To(compileTTLSeconds),
 			ActiveDeadlineSeconds:   ptr.To(compileActiveDeadlineSeconds),
-			PodFailurePolicy: &batchv1.PodFailurePolicy{
-				Rules: []batchv1.PodFailurePolicyRule{
-					{
-						// A definitive HTTP 404 on the download (the dated extract
-						// does not exist) never succeeds on retry — fail fast and
-						// terminally. Other download errors (5xx, network) use a
-						// different exit code and fall through to backoffLimit. The
-						// download runs in the initContainer, so match on its name.
-						Action: batchv1.PodFailurePolicyActionFailJob,
-						OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
-							ContainerName: ptr.To(downloadContainerName),
-							Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
-							Values:        []int32{sourceNotFoundExitCode},
-						},
-					},
-					{
-						// Involuntary disruption (preemption, drain, node
-						// pressure) is not the compile's fault — don't count it
-						// against backoffLimit.
-						Action: batchv1.PodFailurePolicyActionIgnore,
-						OnPodConditions: []batchv1.PodFailurePolicyOnPodConditionsPattern{
-							{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue},
-						},
-					},
-				},
-			},
+			PodFailurePolicy:        compilePodFailurePolicy(ds),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Annotations: map[string]string{
@@ -108,11 +105,11 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
 					SecurityContext: podSecurityContext(),
-					// Optional scheduling copied verbatim from the dataset spec:
-					// nil stays nil, so an unset pair never appears in the
-					// created Job's pod template.
-					NodeSelector: ds.Spec.NodeSelector,
-					Tolerations:  ds.Spec.Tolerations,
+					// Optional scheduling copied verbatim from the dataset's
+					// job block: nil stays nil, so an unset pair never appears
+					// in the created Job's pod template.
+					NodeSelector: jobCfg.NodeSelector,
+					Tolerations:  jobCfg.Tolerations,
 					Volumes: []corev1.Volume{
 						{
 							Name: buildVolumeName,
@@ -133,6 +130,7 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 								{Name: envRegion, Value: ds.Spec.Region},
 								{Name: envSourceDate, Value: ds.Spec.SourceDate},
 							},
+							Resources:    downloadResourceRequirements(),
 							VolumeMounts: volumeMounts,
 						},
 					},
@@ -147,6 +145,7 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 								{Name: envProfile, Value: ds.Spec.Profile},
 								{Name: envSourceDate, Value: ds.Spec.SourceDate},
 							},
+							Resources:    compileResourceRequirements(jobCfg.Resources),
 							VolumeMounts: volumeMounts,
 						},
 					},
@@ -160,6 +159,103 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 	}
 
 	return job, nil
+}
+
+// compilePodFailurePolicy separates the compile Job's permanent failures (fail fast,
+// no doomed retries) from transient ones (fall through to backoffLimit). Rules match
+// first-wins, so order is load-bearing (see the per-rule comments).
+func compilePodFailurePolicy(ds *v1alpha1.OSRMDataset) *batchv1.PodFailurePolicy {
+	rules := []batchv1.PodFailurePolicyRule{
+		{
+			// A definitive HTTP 404 on the download (the dated extract
+			// does not exist) never succeeds on retry — fail fast and
+			// terminally. Other download errors (5xx, network) use a
+			// different exit code and fall through to backoffLimit. The
+			// download runs in the initContainer, so match on its name.
+			Action: batchv1.PodFailurePolicyActionFailJob,
+			OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
+				ContainerName: ptr.To(downloadContainerName),
+				Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
+				Values:        []int32{sourceNotFoundExitCode},
+			},
+		},
+		{
+			// Involuntary disruption (preemption, drain, node
+			// pressure) is not the compile's fault — don't count it
+			// against backoffLimit. Must stay ahead of the OOM rule
+			// below: an evicted pod also exits 137, and rules match
+			// first-wins, so eviction keeps not counting.
+			Action: batchv1.PodFailurePolicyActionIgnore,
+			OnPodConditions: []batchv1.PodFailurePolicyOnPodConditionsPattern{
+				{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+
+	// An OOM kill against the spec's own memory limit is permanent — the
+	// immutable spec (so the rule is stable for the Job's life) reimposes the
+	// same limit on every retry — so fail fast instead of burning backoffLimit.
+	// Without a user limit the rule is omitted: a node-pressure kernel OOM
+	// (which stamps no DisruptionTarget condition) is environmental and
+	// transient, and a backoffLimit retry can succeed on a quieter node.
+	if hasMemoryLimit(buildJobConfig(ds).Resources) {
+		rules = append(rules, batchv1.PodFailurePolicyRule{
+			Action: batchv1.PodFailurePolicyActionFailJob,
+			OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
+				ContainerName: ptr.To(compileContainerName),
+				Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
+				Values:        []int32{oomKilledExitCode},
+			},
+		})
+	}
+
+	return &batchv1.PodFailurePolicy{Rules: rules}
+}
+
+// buildJobConfig returns the dataset's optional spec.job block by value, an
+// empty block when unset, so callers read its fields without per-site nil
+// guards.
+func buildJobConfig(ds *v1alpha1.OSRMDataset) v1alpha1.BuildJobSpec {
+	if ds.Spec.Job == nil {
+		return v1alpha1.BuildJobSpec{}
+	}
+	return *ds.Spec.Job
+}
+
+// hasMemoryLimit reports whether the dataset's resources block sets a memory limit.
+func hasMemoryLimit(resources *v1alpha1.ComputeResources) bool {
+	return resources != nil && resources.Limits != nil && resources.Limits.Memory != nil
+}
+
+// compileResourceRequirements converts the dataset's optional resources block to the
+// compile container's requirements. Only set leaves appear in the maps — an unset
+// leaf must stay absent, not become a zero quantity that would cap the container at
+// nothing — and a nil block yields the zero value, leaving the container unbounded.
+func compileResourceRequirements(resources *v1alpha1.ComputeResources) corev1.ResourceRequirements {
+	if resources == nil {
+		return corev1.ResourceRequirements{}
+	}
+	return corev1.ResourceRequirements{
+		Requests: resources.Requests.ResourceList(),
+		Limits:   resources.Limits.ResourceList(),
+	}
+}
+
+// downloadResourceRequirements returns the download initContainer's fixed compute
+// envelope. Always set, never the dataset's user values: curl's footprint is
+// workload-independent, and static per-container checks require a CPU request and
+// a memory limit on every container (see the constants' comment in utils.go).
+func downloadResourceRequirements() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse(downloadCPURequest),
+			corev1.ResourceMemory: resource.MustParse(downloadMemoryRequest),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse(downloadCPULimit),
+			corev1.ResourceMemory: resource.MustParse(downloadMemoryLimit),
+		},
+	}
 }
 
 // podSecurityContext runs the compile Job's pods as a fixed non-root identity and sets

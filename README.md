@@ -114,8 +114,8 @@ The **snapshot stack is a hard prerequisite.** The controller sets up a watch on
 installed the watch informer can't sync and the manager exits — the operator will crash-loop until the
 snapshot stack is present. Install it with `make kind-install-snapshot` (step 2 above) before deploying.
 
-Both pod flavors also take optional `nodeSelector`/`tolerations` (build pods under `spec.dataset`,
-serving pods under `spec.serving`) for tainted or dedicated node pools — see
+Both pod flavors also take optional `nodeSelector`/`tolerations` and CPU/memory
+`resources` (build pods under `spec.dataset.job`, serving pods under `spec.serving`) — see
 [the sample](./config/samples/osrm_v1alpha1_osrmdeployment.yaml).
 
 ### Development

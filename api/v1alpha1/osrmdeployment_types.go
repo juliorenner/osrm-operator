@@ -65,29 +65,15 @@ type DatasetSpec struct {
 	// +required
 	SourceDate string `json:"sourceDate"`
 
-	// NodeSelector constrains which nodes the dataset's compile Job pod can
-	// schedule onto, with standard pod nodeSelector semantics. Part of the
-	// dataset identity: editing it mints a new OSRMDataset — an immediate
-	// rebuild on the corrected nodes — and swaps to it once ready, through
-	// the same create-and-swap path as any dataset-definition edit. Bounded
-	// so the copy into OSRMDataset.spec stays within that spec's whole-spec
-	// immutability CEL cost budget.
-	// +kubebuilder:validation:MaxProperties=16
+	// Job configures the pod of the dataset's compile Job: scheduling
+	// (nodeSelector, tolerations) and compute resources. Part of the
+	// dataset identity: editing any of it mints a new OSRMDataset — an
+	// immediate rebuild with the new settings — and swaps to it once
+	// ready, through the same create-and-swap path as any
+	// dataset-definition edit. When unset, the build pod schedules
+	// unconstrained and runs without requests or limits.
 	// +optional
-	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
-
-	// Tolerations lets the dataset's compile Job pod schedule onto matching
-	// tainted nodes, with standard pod toleration semantics. Part of the
-	// dataset identity, like nodeSelector: an edit rebuilds and swaps.
-	// Bounded so the copy into OSRMDataset.spec stays within that spec's
-	// whole-spec immutability CEL cost budget. Operator and effect are
-	// validated against the core enum values here because the imported
-	// Toleration type carries no enum markers of its own.
-	// +kubebuilder:validation:MaxItems=16
-	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.operator) || t.operator in ['Exists', 'Equal'])",message="toleration operator must be Exists or Equal"
-	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
-	// +optional
-	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+	Job *BuildJobSpec `json:"job,omitempty"`
 }
 
 // ServingSpec defines how the dataset is served. Editing it reconciles the
@@ -118,6 +104,13 @@ type ServingSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// Resources sets CPU and memory requests and limits for the serving
+	// pods. Serving config, like nodeSelector: an edit rolls the serving
+	// Deployment in place, never a rebuild or dataset swap. When unset,
+	// the serving containers run without requests or limits.
+	// +optional
+	Resources *ComputeResources `json:"resources,omitempty"`
 }
 
 // OSRMDeploymentSpec defines the desired state of OSRMDeployment

@@ -64,16 +64,148 @@ spec:
                   BackendVersion is the OSRM backend image tag used to compile and serve the
                   dataset. Defaults to "latest".
                 type: string
-              nodeSelector:
-                additionalProperties:
-                  type: string
+              job:
                 description: |-
-                  NodeSelector constrains which nodes the compile Job's pod can schedule
-                  onto, with standard pod nodeSelector semantics. Immutable like the rest
-                  of the spec: to change it, create a new OSRMDataset.
-                  Bounded so the whole-spec immutability rule on OSRMDataset.spec stays
-                  within the API server's CEL cost budget.
-                maxProperties: 16
+                  Job configures the pod of the compile Job that builds the dataset:
+                  scheduling (nodeSelector, tolerations) and compute resources.
+                  Immutable like the rest of the spec: to change it, create a new
+                  OSRMDataset. When unset, the build pod schedules unconstrained and
+                  runs without requests or limits.
+                properties:
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      NodeSelector constrains which nodes the compile Job's pod can schedule
+                      onto, with standard pod nodeSelector semantics.
+                      Bounded so the validation rules on the containing spec stay within the
+                      API server's CEL cost budget.
+                    maxProperties: 16
+                    type: object
+                  resources:
+                    description: |-
+                      Resources sets CPU and memory requests and limits for the compile
+                      Job's build container. When unset, the build container runs without
+                      requests or limits.
+                    properties:
+                      limits:
+                        description: |-
+                          Limits is the maximum compute the container may use: cpu beyond the
+                          limit is throttled, and memory beyond the limit gets the container
+                          killed (OOMKilled).
+                        properties:
+                          cpu:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: CPU amount, in Kubernetes quantity form (e.g.
+                              "500m", "2").
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memory:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: Memory amount, in Kubernetes quantity form
+                              (e.g. "512Mi", "8Gi").
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        type: object
+                        x-kubernetes-validations:
+                        - message: cpu must not be negative
+                          rule: '!has(self.cpu) || !quantity(string(self.cpu)).isLessThan(quantity("0"))'
+                        - message: memory must not be negative
+                          rule: '!has(self.memory) || !quantity(string(self.memory)).isLessThan(quantity("0"))'
+                      requests:
+                        description: |-
+                          Requests is the amount of compute reserved for the container; the
+                          scheduler only places the pod on a node with that much available.
+                        properties:
+                          cpu:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: CPU amount, in Kubernetes quantity form (e.g.
+                              "500m", "2").
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memory:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: Memory amount, in Kubernetes quantity form
+                              (e.g. "512Mi", "8Gi").
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        type: object
+                        x-kubernetes-validations:
+                        - message: cpu must not be negative
+                          rule: '!has(self.cpu) || !quantity(string(self.cpu)).isLessThan(quantity("0"))'
+                        - message: memory must not be negative
+                          rule: '!has(self.memory) || !quantity(string(self.memory)).isLessThan(quantity("0"))'
+                    type: object
+                    x-kubernetes-validations:
+                    - message: cpu request must not exceed cpu limit
+                      rule: '!has(self.requests) || !has(self.limits) || !has(self.requests.cpu)
+                        || !has(self.limits.cpu) || !quantity(string(self.limits.cpu)).isLessThan(quantity(string(self.requests.cpu)))'
+                    - message: memory request must not exceed memory limit
+                      rule: '!has(self.requests) || !has(self.limits) || !has(self.requests.memory)
+                        || !has(self.limits.memory) || !quantity(string(self.limits.memory)).isLessThan(quantity(string(self.requests.memory)))'
+                  tolerations:
+                    description: |-
+                      Tolerations lets the compile Job's pod schedule onto matching tainted
+                      nodes, with standard pod toleration semantics. Bounded so the
+                      validation rules on the containing spec stay within the API server's
+                      CEL cost budget. Operator and effect are validated against the core
+                      enum values here because the imported Toleration type carries no enum
+                      markers of its own.
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                            Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-validations:
+                    - message: toleration operator must be Exists or Equal
+                      rule: self.all(t, !has(t.operator) || t.operator in ['Exists',
+                        'Equal'])
+                    - message: toleration effect must be NoSchedule, PreferNoSchedule
+                        or NoExecute
+                      rule: self.all(t, !has(t.effect) || t.effect in ['NoSchedule',
+                        'PreferNoSchedule', 'NoExecute'])
                 type: object
               profile:
                 default: car
@@ -123,60 +255,6 @@ spec:
                 - size
                 - storageClassName
                 type: object
-              tolerations:
-                description: |-
-                  Tolerations lets the compile Job's pod schedule onto matching tainted
-                  nodes, with standard pod toleration semantics. Immutable like the rest
-                  of the spec. Bounded so the whole-spec immutability rule on
-                  OSRMDataset.spec stays within the API server's CEL cost budget.
-                  Operator and effect are validated against the core enum values here
-                  because the imported Toleration type carries no enum markers of its own.
-                items:
-                  description: |-
-                    The pod this Toleration is attached to tolerates any taint that matches
-                    the triple <key,value,effect> using the matching operator <operator>.
-                  properties:
-                    effect:
-                      description: |-
-                        Effect indicates the taint effect to match. Empty means match all taint effects.
-                        When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
-                      type: string
-                    key:
-                      description: |-
-                        Key is the taint key that the toleration applies to. Empty means match all taint keys.
-                        If the key is empty, operator must be Exists; this combination means to match all values and all keys.
-                      type: string
-                    operator:
-                      description: |-
-                        Operator represents a key's relationship to the value.
-                        Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
-                        Exists is equivalent to wildcard for value, so that a pod can
-                        tolerate all taints of a particular category.
-                        Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
-                      type: string
-                    tolerationSeconds:
-                      description: |-
-                        TolerationSeconds represents the period of time the toleration (which must be
-                        of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
-                        it is not set, which means tolerate the taint forever (do not evict). Zero and
-                        negative values will be treated as 0 (evict immediately) by the system.
-                      format: int64
-                      type: integer
-                    value:
-                      description: |-
-                        Value is the taint value the toleration matches to.
-                        If the operator is Exists, the value should be empty, otherwise just a regular string.
-                      type: string
-                  type: object
-                maxItems: 16
-                type: array
-                x-kubernetes-validations:
-                - message: toleration operator must be Exists or Equal
-                  rule: self.all(t, !has(t.operator) || t.operator in ['Exists', 'Equal'])
-                - message: toleration effect must be NoSchedule, PreferNoSchedule
-                    or NoExecute
-                  rule: self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule',
-                    'NoExecute'])
             required:
             - region
             - sourceDate

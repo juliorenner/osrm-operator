@@ -56,6 +56,16 @@ const (
 	// default; large continents can compile for hours. Tunable later.
 	compileActiveDeadlineSeconds int64 = 86400
 
+	// The download initContainer's fixed compute envelope. curl's footprint is
+	// workload-independent — it streams the .pbf straight to the PVC — so the
+	// dataset's user-set compile resources never apply to it; fixed values also
+	// satisfy kube-linter's per-container checks, which demand a CPU request and
+	// a memory limit on every container, initContainers included.
+	downloadCPURequest    = "50m"
+	downloadMemoryRequest = "64Mi"
+	downloadCPULimit      = "200m"
+	downloadMemoryLimit   = "256Mi"
+
 	// sourceNotFoundExitCode is the exit code the download script uses for a
 	// definitive HTTP 404 on the download — the dated Geofabrik extract does not
 	// exist and never will. It is chosen distinct from curl's own exit codes (the
@@ -64,6 +74,20 @@ const (
 	// failure (5xx, network) exits non-zero without this code, so it counts
 	// against backoffLimit and is retried as transient.
 	sourceNotFoundExitCode int32 = 44
+
+	// oomKilledExitCode is the exit code of a container killed with SIGKILL
+	// (128+9) — what the kernel OOM killer delivers when the container exceeds
+	// its memory limit. The Job's podFailurePolicy fails fast on it for the
+	// compile container, but only when the dataset spec sets a memory limit:
+	// against the spec's own limit the OOM recurs on every retry, so retrying
+	// is doomed (see BuildCompileJob).
+	oomKilledExitCode int32 = 137
+
+	// oomKilledTerminationReason is the container termination reason the kubelet
+	// stamps for a memory-limit kill. Failure attribution accepts either this
+	// reason or a bare exit 137: cgroup-v1 nodes and some runtimes report
+	// reason "Error" with exit code 137 for the same kill.
+	oomKilledTerminationReason = "OOMKilled"
 )
 
 func GetCompileJobName(datasetName string) string {

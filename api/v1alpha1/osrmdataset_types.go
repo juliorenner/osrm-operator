@@ -17,7 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -56,26 +55,13 @@ type OSRMDatasetSpec struct {
 	// +required
 	Storage StorageSpec `json:"storage"`
 
-	// NodeSelector constrains which nodes the compile Job's pod can schedule
-	// onto, with standard pod nodeSelector semantics. Immutable like the rest
-	// of the spec: to change it, create a new OSRMDataset.
-	// Bounded so the whole-spec immutability rule on OSRMDataset.spec stays
-	// within the API server's CEL cost budget.
-	// +kubebuilder:validation:MaxProperties=16
+	// Job configures the pod of the compile Job that builds the dataset:
+	// scheduling (nodeSelector, tolerations) and compute resources.
+	// Immutable like the rest of the spec: to change it, create a new
+	// OSRMDataset. When unset, the build pod schedules unconstrained and
+	// runs without requests or limits.
 	// +optional
-	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
-
-	// Tolerations lets the compile Job's pod schedule onto matching tainted
-	// nodes, with standard pod toleration semantics. Immutable like the rest
-	// of the spec. Bounded so the whole-spec immutability rule on
-	// OSRMDataset.spec stays within the API server's CEL cost budget.
-	// Operator and effect are validated against the core enum values here
-	// because the imported Toleration type carries no enum markers of its own.
-	// +kubebuilder:validation:MaxItems=16
-	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.operator) || t.operator in ['Exists', 'Equal'])",message="toleration operator must be Exists or Equal"
-	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
-	// +optional
-	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+	Job *BuildJobSpec `json:"job,omitempty"`
 }
 
 // OSRMDatasetStatus defines the observed state of OSRMDataset.

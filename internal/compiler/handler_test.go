@@ -37,7 +37,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 func setup(t *testing.T, initialObjs ...client.Object) *CompilerHandler {
 	s := testScheme(t)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(initialObjs...).Build()
-	return New(c, s)
+	return New(c, c, s)
 }
 
 func setupWithInterceptor(t *testing.T, interceptorFns interceptor.Funcs, initialObjs ...client.Object) *CompilerHandler {
@@ -47,7 +47,7 @@ func setupWithInterceptor(t *testing.T, interceptorFns interceptor.Funcs, initia
 		WithObjects(initialObjs...).
 		WithInterceptorFuncs(interceptorFns).
 		Build()
-	return New(c, s)
+	return New(c, c, s)
 }
 
 func newOSRMDataset() *osrmv1alpha1.OSRMDataset {
@@ -70,6 +70,10 @@ func newOSRMDataset() *osrmv1alpha1.OSRMDataset {
 	}
 }
 
+// compileJobUID is the fixed UID existingJob stamps on the compile Job, so pod
+// fixtures can carry a controller reference that IsControlledBy accepts.
+const compileJobUID = "test-job-uid"
+
 // existingJob builds a Job named after the dataset, controller-owned by it, carrying the
 // given conditions.
 func existingJob(ds *osrmv1alpha1.OSRMDataset, conds ...batchv1.JobCondition) *batchv1.Job {
@@ -77,6 +81,7 @@ func existingJob(ds *osrmv1alpha1.OSRMDataset, conds ...batchv1.JobCondition) *b
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            GetCompileJobName(ds.Name),
 			Namespace:       ds.Namespace,
+			UID:             compileJobUID,
 			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
 		},
 		Status: batchv1.JobStatus{Conditions: conds},
@@ -141,12 +146,12 @@ func TestReconcileCreatesJob(t *testing.T) {
 
 	h := setup(t, ds)
 
-	phase, err := h.Reconcile(ctx, ds)
+	outcome, err := h.Reconcile(ctx, ds)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if phase != JobRunning {
-		t.Errorf("phase = %q, want %q", phase, JobRunning)
+	if outcome.Phase != JobRunning {
+		t.Errorf("phase = %q, want %q", outcome.Phase, JobRunning)
 	}
 
 	// Fetch the created Job and inspect its shape.
@@ -300,9 +305,12 @@ func TestReconcilePhase(t *testing.T) {
 		{"failed - backoff limit reason stays generic", []batchv1.JobCondition{{
 			Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded",
 		}}, JobFailed},
-		{"source not found - pod failure policy reason", []batchv1.JobCondition{{
+		// Every fail-fast rule stamps the same PodFailurePolicy reason; with no
+		// surviving pod to attribute from, the failure must stay generic — the
+		// old unconditional SourceNotFound mapping was a misattribution.
+		{"pod failure policy without surviving pods stays generic", []batchv1.JobCondition{{
 			Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonPodFailurePolicy,
-		}}, JobSourceNotFound},
+		}}, JobFailed},
 		{"running - no conditions", nil, JobRunning},
 		{"running - complete not true", []batchv1.JobCondition{jobCond(batchv1.JobComplete, corev1.ConditionFalse)}, JobRunning},
 	}
@@ -314,12 +322,12 @@ func TestReconcilePhase(t *testing.T) {
 
 			h := setup(t, ds, job)
 
-			phase, err := h.Reconcile(ctx, ds)
+			outcome, err := h.Reconcile(ctx, ds)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if phase != tt.want {
-				t.Errorf("phase = %q, want %q", phase, tt.want)
+			if outcome.Phase != tt.want {
+				t.Errorf("phase = %q, want %q", outcome.Phase, tt.want)
 			}
 		})
 	}
@@ -362,6 +370,28 @@ func TestReconcileErrors(t *testing.T) {
 		}
 		if !apierrors.IsInternalError(err) {
 			t.Errorf("expected an InternalError underneath, got %T: %v", err, err)
+		}
+	})
+
+	t.Run("wraps pod List failure during failure attribution", func(t *testing.T) {
+		ds := newOSRMDataset()
+
+		h := setupWithInterceptor(t, interceptor.Funcs{
+			List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList,
+				opts ...client.ListOption) error {
+				if _, ok := list.(*corev1.PodList); ok {
+					return apierrors.NewInternalError(errors.New("boom"))
+				}
+				return cl.List(ctx, list, opts...)
+			},
+		}, ds, policyFailedJob(ds))
+
+		_, err := h.Reconcile(ctx, ds)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !strings.Contains(err.Error(), "listing compile job pods") {
+			t.Errorf("error %q should wrap the pod List failure", err.Error())
 		}
 	})
 

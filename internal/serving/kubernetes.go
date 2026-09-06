@@ -163,18 +163,24 @@ func BuildServingDeployment(osrmDeployment *v1alpha1.OSRMDeployment,
 				WithSpec(servingPodSpec(osrmDeployment, ds, labels))))
 }
 
-// servingPodSpec builds the serving pod spec. The spec.serving scheduling pair is
-// emitted only when set: an asserted-but-empty collection would still be an
-// operator-owned field in the SSA payload, whereas omitting it lets a cleared pair
-// actually drop off the live object and unpin the pods.
+// servingPodSpec builds the serving pod spec. The spec.serving scheduling pair and
+// resources block are emitted only when set: an asserted-but-empty field would still
+// be operator-owned in the SSA payload, whereas omitting it lets a cleared field
+// actually drop off the live object — unpinning the pods, unbounding the container.
 func servingPodSpec(osrmDeployment *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
 	labels map[string]string) *corev1ac.PodSpecApplyConfiguration {
+	serving := osrmDeployment.Spec.Serving
+
+	container := servingContainer(ds)
+	if requirements := resourceRequirementsApplyConfiguration(serving.Resources); requirements != nil {
+		container.WithResources(requirements)
+	}
+
 	spec := corev1ac.PodSpec().
 		WithSecurityContext(podSecurityContext()).
 		WithVolumes(datasetVolume(osrmDeployment, ds, labels)).
-		WithContainers(servingContainer(ds))
+		WithContainers(container)
 
-	serving := osrmDeployment.Spec.Serving
 	if len(serving.NodeSelector) > 0 {
 		spec.WithNodeSelector(serving.NodeSelector)
 	}
@@ -182,6 +188,31 @@ func servingPodSpec(osrmDeployment *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDa
 		spec.WithTolerations(tolerationApplyConfigurations(serving.Tolerations)...)
 	}
 	return spec
+}
+
+// resourceRequirementsApplyConfiguration converts the optional serving resources
+// block to its apply-configuration counterpart, field by field like
+// tolerationApplyConfigurations. Only set leaves appear in the lists, and a block
+// asserting nothing converts to nil so the caller emits no resources field at all.
+func resourceRequirementsApplyConfiguration(
+	resources *v1alpha1.ComputeResources) *corev1ac.ResourceRequirementsApplyConfiguration {
+	if resources == nil {
+		return nil
+	}
+	requests := resources.Requests.ResourceList()
+	limits := resources.Limits.ResourceList()
+	if requests == nil && limits == nil {
+		return nil
+	}
+
+	requirements := corev1ac.ResourceRequirements()
+	if requests != nil {
+		requirements.WithRequests(requests)
+	}
+	if limits != nil {
+		requirements.WithLimits(limits)
+	}
+	return requirements
 }
 
 // tolerationApplyConfigurations converts API tolerations to their

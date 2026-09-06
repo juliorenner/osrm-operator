@@ -9,6 +9,13 @@ spec:
   region: "europe/monaco"
   profile: "car"
   sourceDate: "260815"
+  # Optional build-pod settings (scheduling and compute resources), grouped
+  # under `job`. The whole spec is immutable, so if the build fails OOMKilled,
+  # delete the dataset and recreate it with a bigger limits.memory.
+  # job:
+  #   resources:
+  #     requests: {cpu: "2", memory: 8Gi}
+  #     limits: {cpu: "4", memory: 16Gi}
   storage:
     # Snapshot-capable CSI storage from `make kind-install-snapshot`. The default
     # local-path StorageClass ("standard") cannot snapshot, so the pipeline would
