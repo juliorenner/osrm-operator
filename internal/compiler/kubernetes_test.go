@@ -37,8 +37,10 @@ func TestBuildCompileJobScheduling(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ds := newOSRMDataset()
-			ds.Spec.NodeSelector = tt.nodeSelector
-			ds.Spec.Tolerations = tt.tolerations
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{
+				NodeSelector: tt.nodeSelector,
+				Tolerations:  tt.tolerations,
+			}
 
 			job, err := BuildCompileJob(ds, testScheme(t))
 			if err != nil {
@@ -103,7 +105,7 @@ func datasetResourcesBlock() *osrmv1alpha1.ComputeResources {
 func TestBuildCompileJobCompileContainerResources(t *testing.T) {
 	t.Run("set leaves land verbatim, unset leaves stay absent", func(t *testing.T) {
 		ds := newOSRMDataset()
-		ds.Spec.Resources = datasetResourcesBlock()
+		ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Resources: datasetResourcesBlock()}
 
 		got := compileContainerOf(t, ds).Resources
 		testutil.AssertResourceList(t, "requests", got.Requests, map[corev1.ResourceName]string{
@@ -140,7 +142,7 @@ func isCompileOOMRule(rule batchv1.PodFailurePolicyRule) bool {
 func TestBuildCompileJobOOMFailFastRule(t *testing.T) {
 	t.Run("memory limit set emits the 137 rule after the eviction Ignore rule", func(t *testing.T) {
 		ds := newOSRMDataset()
-		ds.Spec.Resources = datasetResourcesBlock() // sets limits.memory
+		ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Resources: datasetResourcesBlock()} // sets limits.memory
 
 		job, err := BuildCompileJob(ds, testScheme(t))
 		if err != nil {
@@ -172,7 +174,7 @@ func TestBuildCompileJobOOMFailFastRule(t *testing.T) {
 	for _, tt := range noRuleCases {
 		t.Run(tt.name+" emits no 137 rule", func(t *testing.T) {
 			ds := newOSRMDataset()
-			ds.Spec.Resources = tt.resources
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Resources: tt.resources}
 
 			job, err := BuildCompileJob(ds, testScheme(t))
 			if err != nil {
@@ -200,7 +202,7 @@ func TestBuildCompileJobDownloadContainerResources(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ds := newOSRMDataset()
-			ds.Spec.Resources = tt.resources
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Resources: tt.resources}
 
 			got := downloadContainerOf(t, ds).Resources
 			testutil.AssertResourceList(t, "requests", got.Requests, map[corev1.ResourceName]string{

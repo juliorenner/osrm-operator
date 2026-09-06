@@ -28,7 +28,7 @@ const (
 	JobSourceNotFound JobPhase = "SourceNotFound"
 	// JobCompileOOMKilled means the compile container was killed for exceeding
 	// the memory limit the dataset spec itself sets — permanent until the user
-	// raises spec.resources.limits.memory on a new dataset.
+	// raises spec.job.resources.limits.memory on a new dataset.
 	JobCompileOOMKilled JobPhase = "CompileOOMKilled"
 )
 

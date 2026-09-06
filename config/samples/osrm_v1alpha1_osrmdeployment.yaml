@@ -13,20 +13,20 @@ spec:
     # the data/engine coupling (see proposal 0003).
     backendVersion: "v6.0.0"
     sourceDate: "260815"
-    # Optional build-pod scheduling. Part of the dataset identity: editing either
-    # field builds a new dataset and swaps to it. Tainted pools need the matching
-    # toleration — a selector alone leaves the compile pod Pending.
-    # nodeSelector:
-    #   node-pool: osrm-build
-    # tolerations:
-    #   - {key: dedicated, value: osrm-build, operator: Equal, effect: NoSchedule}
-    # Optional build-pod compute resources. Part of the dataset identity: editing
-    # any value builds a new dataset and swaps to it. If a build fails OOMKilled,
-    # raising limits.memory here is the recovery — the edit triggers a fresh build
-    # with the bigger limit.
-    # resources:
-    #   requests: {cpu: "2", memory: 8Gi}
-    #   limits: {cpu: "4", memory: 16Gi}
+    # Optional build-pod settings, grouped under `job`. Part of the dataset
+    # identity: editing any of it builds a new dataset and swaps to it.
+    # Scheduling: tainted pools need the matching toleration — a selector alone
+    # leaves the compile pod Pending. Resources: if a build fails OOMKilled,
+    # raising limits.memory here is the recovery — the edit triggers a fresh
+    # build with the bigger limit.
+    # job:
+    #   nodeSelector:
+    #     node-pool: osrm-build
+    #   tolerations:
+    #     - {key: dedicated, value: osrm-build, operator: Equal, effect: NoSchedule}
+    #   resources:
+    #     requests: {cpu: "2", memory: 8Gi}
+    #     limits: {cpu: "4", memory: 16Gi}
   serving:
     replicas: 1
     # Optional serving-pod scheduling. Reconciles in place (rolling update, never a

@@ -26,6 +26,10 @@ import (
 // Every field is optional and there are no defaults: an unset field leaves
 // that dimension unconstrained.
 //
+// The request-not-above-limit rules mirror the check core Kubernetes runs
+// when a pod is admitted; enforcing them here surfaces the mistake when this
+// resource is applied instead of later, when the generated pod is rejected.
+//
 // The rules guard each has() behind its parent's presence because CEL errors
 // on has() against a child of an absent parent; they coerce through string()
 // because the quantity schema is int-or-string, so a bare-integer quantity

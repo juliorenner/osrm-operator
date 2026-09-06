@@ -117,7 +117,7 @@ const snapshotAPIMissingMsg = "The snapshot.storage.k8s.io API is not installed;
 // controller appends its own field path when relaying this to OSRMDeployment
 // users, so each audience sees the field on the CR it edits.
 const compileOOMKilledMsg = "Compile job failed: the compile container was OOMKilled by its " +
-	"memory limit; raise spec.resources.limits.memory"
+	"memory limit; raise spec.job.resources.limits.memory"
 
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/status,verbs=get;update;patch

@@ -217,7 +217,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
 		})
 
-		It("should accept updating spec.dataset.nodeSelector", func() {
+		It("should accept updating spec.dataset.job.nodeSelector", func() {
 			// Mutable on the deployment: the pair is dataset intent, so an edit
 			// mints a new dataset and swaps to it — it must pass admission.
 			deployment := newDeployment("mutable-dataset-node-selector")
@@ -226,7 +226,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
 			})
 
-			deployment.Spec.Dataset.NodeSelector = map[string]string{testPoolLabelKey: testBuildPool}
+			deployment.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{NodeSelector: map[string]string{testPoolLabelKey: testBuildPool}}
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
 		})
 
@@ -252,17 +252,17 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			// item-level CEL rules on both toleration arrays are what reject
 			// bad enums.
 			deployment := newDeployment("toleration-enum")
-			deployment.Spec.Dataset.Tolerations = []corev1.Toleration{{
+			deployment.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Tolerations: []corev1.Toleration{{
 				Key:      testSchedulingTaintKey,
 				Operator: corev1.TolerationOpEqual,
 				Value:    testBuildPool,
 				Effect:   corev1.TaintEffect("BadEffect"),
-			}}
+			}}}
 			err := k8sClient.Create(ctx, deployment)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"))
 
-			deployment.Spec.Dataset.Tolerations[0].Effect = corev1.TaintEffectNoSchedule
+			deployment.Spec.Dataset.Job.Tolerations[0].Effect = corev1.TaintEffectNoSchedule
 			deployment.Spec.Serving.Tolerations = []corev1.Toleration{{
 				Key:      testSchedulingTaintKey,
 				Operator: corev1.TolerationOperator("BadOperator"),
@@ -281,15 +281,15 @@ var _ = Describe("OSRMDeployment Controller", func() {
 
 		It("should reject resources where a request exceeds its limit, on both specs", func() {
 			deployment := newDeployment("resources-request-over-limit")
-			deployment.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+			deployment.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 				Requests: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("2Gi")},
 				Limits:   &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("1Gi")},
-			}
+			}}
 			err := k8sClient.Create(ctx, deployment)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("memory request must not exceed memory limit"))
 
-			deployment.Spec.Dataset.Resources = nil
+			deployment.Spec.Dataset.Job = nil
 			deployment.Spec.Serving.Resources = &osrmv1alpha1.ComputeResources{
 				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("2")},
 				Limits:   &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("500m")},
@@ -314,9 +314,9 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			// side also prove the cross-field rules guard for an absent
 			// requests/limits parent instead of erroring on it.
 			deployment := newDeployment("resources-roundtrip")
-			deployment.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+			deployment.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("500m"), Memory: quantityPtr("8Gi")},
-			}
+			}}
 			deployment.Spec.Serving.Resources = &osrmv1alpha1.ComputeResources{
 				Limits: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("1"), Memory: quantityPtr("2Gi")},
 			}
@@ -330,11 +330,11 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				Name:      deployment.Name,
 				Namespace: deployment.Namespace,
 			}, fetched)).To(Succeed())
-			Expect(fetched.Spec.Dataset.Resources).To(Equal(deployment.Spec.Dataset.Resources))
+			Expect(fetched.Spec.Dataset.Job.Resources).To(Equal(deployment.Spec.Dataset.Job.Resources))
 			Expect(fetched.Spec.Serving.Resources).To(Equal(deployment.Spec.Serving.Resources))
 		})
 
-		It("should accept updating spec.dataset.resources and spec.serving.resources", func() {
+		It("should accept updating spec.dataset.job.resources and spec.serving.resources", func() {
 			// Both are mutable on the deployment: a dataset-side edit mints a
 			// new dataset and swaps; a serving-side edit rolls in place.
 			deployment := newDeployment("mutable-resources")
@@ -343,9 +343,9 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
 			})
 
-			deployment.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+			deployment.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 				Limits: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("16Gi")},
-			}
+			}}
 			deployment.Spec.Serving.Resources = &osrmv1alpha1.ComputeResources{
 				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("250m")},
 			}
@@ -354,13 +354,15 @@ var _ = Describe("OSRMDeployment Controller", func() {
 
 		It("should round-trip the build and serving scheduling pairs", func() {
 			deployment := newDeployment("scheduling-roundtrip")
-			deployment.Spec.Dataset.NodeSelector = map[string]string{testPoolLabelKey: testBuildPool}
-			deployment.Spec.Dataset.Tolerations = []corev1.Toleration{{
-				Key:      testSchedulingTaintKey,
-				Operator: corev1.TolerationOpEqual,
-				Value:    testBuildPool,
-				Effect:   corev1.TaintEffectNoSchedule,
-			}}
+			deployment.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{
+				NodeSelector: map[string]string{testPoolLabelKey: testBuildPool},
+				Tolerations: []corev1.Toleration{{
+					Key:      testSchedulingTaintKey,
+					Operator: corev1.TolerationOpEqual,
+					Value:    testBuildPool,
+					Effect:   corev1.TaintEffectNoSchedule,
+				}},
+			}
 			deployment.Spec.Serving.NodeSelector = map[string]string{testPoolLabelKey: testServePool}
 			deployment.Spec.Serving.Tolerations = []corev1.Toleration{{
 				Key:      testSchedulingTaintKey,
@@ -378,8 +380,8 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				Name:      deployment.Name,
 				Namespace: deployment.Namespace,
 			}, fetched)).To(Succeed())
-			Expect(fetched.Spec.Dataset.NodeSelector).To(Equal(deployment.Spec.Dataset.NodeSelector))
-			Expect(fetched.Spec.Dataset.Tolerations).To(Equal(deployment.Spec.Dataset.Tolerations))
+			Expect(fetched.Spec.Dataset.Job.NodeSelector).To(Equal(deployment.Spec.Dataset.Job.NodeSelector))
+			Expect(fetched.Spec.Dataset.Job.Tolerations).To(Equal(deployment.Spec.Dataset.Job.Tolerations))
 			Expect(fetched.Spec.Serving.NodeSelector).To(Equal(deployment.Spec.Serving.NodeSelector))
 			Expect(fetched.Spec.Serving.Tolerations).To(Equal(deployment.Spec.Serving.Tolerations))
 		})

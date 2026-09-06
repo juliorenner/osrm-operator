@@ -42,13 +42,13 @@ func terminallyFailedDataset(dep *osrmv1alpha1.OSRMDeployment,
 }
 
 // The relayed OOM failure must name both field paths: the dataset's own
-// spec.resources.limits.memory (relayed verbatim) and the deployment-side
-// spec.dataset.resources.limits.memory — deployment users edit the latter.
+// spec.job.resources.limits.memory (relayed verbatim) and the deployment-side
+// spec.dataset.job.resources.limits.memory — deployment users edit the latter.
 func TestClassifyTargetDatasetOOMRelaysBothFieldPaths(t *testing.T) {
 	dep := unitOSRMDeployment()
 	target := terminallyFailedDataset(dep, ReasonCompileOOMKilled,
 		"Compile job failed: the compile container was OOMKilled by its memory limit; "+
-			"raise spec.resources.limits.memory")
+			"raise spec.job.resources.limits.memory")
 
 	blocker := classifyTargetDataset(target)
 	if blocker == nil {
@@ -57,8 +57,8 @@ func TestClassifyTargetDatasetOOMRelaysBothFieldPaths(t *testing.T) {
 	if blocker.upToDateReason != DeployReasonTargetDatasetFailed {
 		t.Errorf("upToDateReason = %q, want %q", blocker.upToDateReason, DeployReasonTargetDatasetFailed)
 	}
-	if !strings.Contains(blocker.message, "spec.resources.limits.memory") ||
-		!strings.Contains(blocker.message, "spec.dataset.resources.limits.memory") {
+	if !strings.Contains(blocker.message, "spec.job.resources.limits.memory") ||
+		!strings.Contains(blocker.message, "spec.dataset.job.resources.limits.memory") {
 		t.Errorf("message %q should carry both the dataset-side and deployment-side field paths",
 			blocker.message)
 	}
@@ -74,7 +74,7 @@ func TestClassifyTargetDatasetNonOOMOmitsResourcesPath(t *testing.T) {
 	if blocker == nil {
 		t.Fatal("expected a blocker for a terminally failed dataset")
 	}
-	if strings.Contains(blocker.message, "spec.dataset.resources.limits.memory") {
+	if strings.Contains(blocker.message, "spec.dataset.job.resources.limits.memory") {
 		t.Errorf("message %q should not append the resources field path for a non-OOM failure",
 			blocker.message)
 	}

@@ -36,7 +36,7 @@ terminal failure after the Job's TTL deletes it.
   Job's pods (`job-name` label) and reads the most recently created failed pod's container termination
   states (retries leave older failed pods behind; the rule-triggering pod is always newest): download
   container at the dedicated exit code → `SourceNotFound`; compile container OOMKilled or exit 137 →
-  `CompileOOMKilled` (message names `spec.resources.limits.memory`); no surviving/classifiable pod →
+  `CompileOOMKilled` (message names `spec.job.resources.limits.memory`); no surviving/classifiable pod →
   generic `CompileJobFailed`. Generic failures relay the Job's own condition (e.g. `BackoffLimitExceeded`,
   `DeadlineExceeded`) into the dataset message.
 - **Terminal failures set `Finished=True`.** `SourceNotFound`, `CompileJobFailed`, `CompileOOMKilled`, and
@@ -49,7 +49,7 @@ terminal failure after the Job's TTL deletes it.
   ADR-0001); `activeDeadlineSeconds=86400` (24h cap; a continent-scale compile can run for hours);
   and the pod annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` so the autoscaler won't
   evict a multi-hour compile. The compile container's `resources` come from the dataset's own
-  `spec.resources` (unset leaves it unbounded); the download initContainer carries small fixed constants.
+  `spec.job.resources` (unset leaves it unbounded); the download initContainer carries small fixed constants.
 
 ## Consequences
 

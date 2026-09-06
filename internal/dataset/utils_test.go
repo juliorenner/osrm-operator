@@ -65,7 +65,9 @@ func TestGetTargetDatasetNameSchedulingSensitivity(t *testing.T) {
 	baseName := GetTargetDatasetName(base)
 
 	withSelector := newDeployment()
-	withSelector.Spec.Dataset.NodeSelector = map[string]string{poolLabelKey: buildPoolValue, "zone": "a"}
+	withSelector.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{
+		NodeSelector: map[string]string{poolLabelKey: buildPoolValue, "zone": "a"},
+	}
 	selectorName := GetTargetDatasetName(withSelector)
 	if selectorName == baseName {
 		t.Error("adding a nodeSelector must change the dataset name")
@@ -73,22 +75,26 @@ func TestGetTargetDatasetNameSchedulingSensitivity(t *testing.T) {
 
 	// Same selector content inserted in the opposite order must hash identically.
 	reordered := newDeployment()
-	reordered.Spec.Dataset.NodeSelector = map[string]string{}
-	reordered.Spec.Dataset.NodeSelector["zone"] = "a"
-	reordered.Spec.Dataset.NodeSelector[poolLabelKey] = buildPoolValue
+	reordered.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{NodeSelector: map[string]string{}}
+	reordered.Spec.Dataset.Job.NodeSelector["zone"] = "a"
+	reordered.Spec.Dataset.Job.NodeSelector[poolLabelKey] = buildPoolValue
 	if got := GetTargetDatasetName(reordered); got != selectorName {
 		t.Errorf("equal selector content hashed differently: %q vs %q", got, selectorName)
 	}
 
 	withToleration := newDeployment()
-	withToleration.Spec.Dataset.Tolerations = []corev1.Toleration{schedulingToleration(buildPoolValue)}
+	withToleration.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{
+		Tolerations: []corev1.Toleration{schedulingToleration(buildPoolValue)},
+	}
 	tolerationName := GetTargetDatasetName(withToleration)
 	if tolerationName == baseName {
 		t.Error("adding a toleration must change the dataset name")
 	}
 
 	changed := newDeployment()
-	changed.Spec.Dataset.Tolerations = []corev1.Toleration{schedulingToleration(servePoolValue)}
+	changed.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{
+		Tolerations: []corev1.Toleration{schedulingToleration(servePoolValue)},
+	}
 	if got := GetTargetDatasetName(changed); got == tolerationName {
 		t.Error("different toleration content must change the dataset name")
 	}
@@ -97,7 +103,7 @@ func TestGetTargetDatasetNameSchedulingSensitivity(t *testing.T) {
 	timed.Effect = corev1.TaintEffectNoExecute
 	timed.TolerationSeconds = ptr.To(int64(30))
 	seconds := newDeployment()
-	seconds.Spec.Dataset.Tolerations = []corev1.Toleration{timed}
+	seconds.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Tolerations: []corev1.Toleration{timed}}
 	if got := GetTargetDatasetName(seconds); got == tolerationName {
 		t.Error("a toleration differing in effect/tolerationSeconds must change the dataset name")
 	}
@@ -112,9 +118,9 @@ func TestGetTargetDatasetNameSchedulingInjective(t *testing.T) {
 	t.Run("nodeSelector value embedding the entry delimiters", func(t *testing.T) {
 		// Plain "k=v" joined with "," renders both selectors as `a=b,c=d`.
 		one := newDeployment()
-		one.Spec.Dataset.NodeSelector = map[string]string{"a": "b,c=d"}
+		one.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{NodeSelector: map[string]string{"a": "b,c=d"}}
 		two := newDeployment()
-		two.Spec.Dataset.NodeSelector = map[string]string{"a": "b", "c": "d"}
+		two.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{NodeSelector: map[string]string{"a": "b", "c": "d"}}
 		if GetTargetDatasetName(one) == GetTargetDatasetName(two) {
 			t.Error("distinct nodeSelector content must not mint the same dataset name")
 		}
@@ -125,17 +131,17 @@ func TestGetTargetDatasetNameSchedulingInjective(t *testing.T) {
 		// `k/Equal/v/NoSchedule/,k2/Exists///`: one value carrying the
 		// delimiters impersonates a whole second toleration.
 		one := newDeployment()
-		one.Spec.Dataset.Tolerations = []corev1.Toleration{{
+		one.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Tolerations: []corev1.Toleration{{
 			Key: "k", Operator: corev1.TolerationOpEqual, Value: "v/NoSchedule/,k2/Exists/",
-		}}
+		}}}
 		two := newDeployment()
-		two.Spec.Dataset.Tolerations = []corev1.Toleration{
+		two.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Tolerations: []corev1.Toleration{
 			{
 				Key: "k", Operator: corev1.TolerationOpEqual, Value: "v",
 				Effect: corev1.TaintEffectNoSchedule,
 			},
 			{Key: "k2", Operator: corev1.TolerationOpExists},
-		}
+		}}
 		if GetTargetDatasetName(one) == GetTargetDatasetName(two) {
 			t.Error("distinct toleration content must not mint the same dataset name")
 		}
@@ -152,7 +158,7 @@ func quantityPtr(t *testing.T, s string) *resource.Quantity {
 	return &q
 }
 
-// The spec.dataset resources block is part of the dataset identity: an edit to
+// The spec.dataset.job resources block is part of the dataset identity: an edit to
 // any of its four leaves must mint a new name (rebuild + swap), while equal
 // content spelled differently within one format family ("0.5" vs "500m") must
 // mint the same name, and an unset/empty block must append nothing so existing
@@ -181,7 +187,7 @@ func TestGetTargetDatasetNameResourcesSensitivity(t *testing.T) {
 	for _, tc := range leaves {
 		t.Run("setting "+tc.name+" changes the name", func(t *testing.T) {
 			dep := newDeployment()
-			dep.Spec.Dataset.Resources = tc.res
+			dep.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Resources: tc.res}
 			if GetTargetDatasetName(dep) == baseName {
 				t.Errorf("setting %s must change the dataset name", tc.name)
 			}
@@ -190,7 +196,7 @@ func TestGetTargetDatasetNameResourcesSensitivity(t *testing.T) {
 
 	t.Run("empty block appends nothing", func(t *testing.T) {
 		dep := newDeployment()
-		dep.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{}
+		dep.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{}}
 		if got := GetTargetDatasetName(dep); got != baseName {
 			t.Errorf("an empty resources block must not change the dataset name: %q vs %q", got, baseName)
 		}
@@ -198,13 +204,13 @@ func TestGetTargetDatasetNameResourcesSensitivity(t *testing.T) {
 
 	t.Run("equal quantities in different spellings hash identically", func(t *testing.T) {
 		fractional := newDeployment()
-		fractional.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+		fractional.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 			Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr(t, "0.5")},
-		}
+		}}
 		milli := newDeployment()
-		milli.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+		milli.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 			Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr(t, "500m")},
-		}
+		}}
 		if got, want := GetTargetDatasetName(fractional), GetTargetDatasetName(milli); got != want {
 			t.Errorf("0.5 and 500m are the same quantity and must mint the same name: %q vs %q", got, want)
 		}
@@ -218,14 +224,14 @@ func TestGetTargetDatasetNameResourcesSensitivity(t *testing.T) {
 // labeled, quoted leaves are what keep the names distinct.
 func TestGetTargetDatasetNameResourcesInjective(t *testing.T) {
 	one := newDeployment()
-	one.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+	one.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 		Requests: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr(t, "1")},
 		Limits:   &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr(t, "2")},
-	}
+	}}
 	two := newDeployment()
-	two.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+	two.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 		Requests: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr(t, "12")},
-	}
+	}}
 	if GetTargetDatasetName(one) == GetTargetDatasetName(two) {
 		t.Error("distinct resources content must not mint the same dataset name")
 	}
@@ -250,9 +256,9 @@ func TestGetTargetDatasetNameIgnoresServingResources(t *testing.T) {
 	}
 
 	datasetEdit := newDeployment()
-	datasetEdit.Spec.Dataset.Resources = block
+	datasetEdit.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Resources: block}
 	if got := GetTargetDatasetName(datasetEdit); got == baseName {
-		t.Error("a spec.dataset resources edit must change the dataset name")
+		t.Error("a spec.dataset.job resources edit must change the dataset name")
 	}
 }
 
@@ -274,10 +280,12 @@ func TestGetTargetDatasetNameIgnoresServingScheduling(t *testing.T) {
 	}
 
 	datasetEdit := newDeployment()
-	datasetEdit.Spec.Dataset.NodeSelector = pairSelector
-	datasetEdit.Spec.Dataset.Tolerations = pairTolerations
+	datasetEdit.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{
+		NodeSelector: pairSelector,
+		Tolerations:  pairTolerations,
+	}
 	if got := GetTargetDatasetName(datasetEdit); got == baseName {
-		t.Error("a spec.dataset scheduling edit must change the dataset name")
+		t.Error("a spec.dataset.job scheduling edit must change the dataset name")
 	}
 }
 
@@ -315,67 +323,62 @@ func TestGetTargetDatasetName(t *testing.T) {
 // must stay empty (nil), not materialize as empty collections.
 func TestBuildTargetDatasetCopiesScheduling(t *testing.T) {
 	dep := newDeployment()
-	dep.Spec.Dataset.NodeSelector = map[string]string{poolLabelKey: buildPoolValue}
 	timed := schedulingToleration(buildPoolValue)
 	timed.TolerationSeconds = ptr.To(int64(30))
-	dep.Spec.Dataset.Tolerations = []corev1.Toleration{timed}
+	dep.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{
+		NodeSelector: map[string]string{poolLabelKey: buildPoolValue},
+		Tolerations:  []corev1.Toleration{timed},
+	}
 
 	ds, err := BuildTargetDataset(dep, GetTargetDatasetName(dep), buildScheme(t))
 	if err != nil {
 		t.Fatalf("BuildTargetDataset: %v", err)
 	}
-	if !reflect.DeepEqual(ds.Spec.NodeSelector, dep.Spec.Dataset.NodeSelector) {
-		t.Errorf("nodeSelector = %v, want %v", ds.Spec.NodeSelector, dep.Spec.Dataset.NodeSelector)
+	if ds.Spec.Job == nil {
+		t.Fatal("job block not copied to the minted dataset")
 	}
-	if !reflect.DeepEqual(ds.Spec.Tolerations, dep.Spec.Dataset.Tolerations) {
-		t.Errorf("tolerations = %v, want %v", ds.Spec.Tolerations, dep.Spec.Dataset.Tolerations)
+	if !reflect.DeepEqual(ds.Spec.Job.NodeSelector, dep.Spec.Dataset.Job.NodeSelector) {
+		t.Errorf("nodeSelector = %v, want %v", ds.Spec.Job.NodeSelector, dep.Spec.Dataset.Job.NodeSelector)
+	}
+	if !reflect.DeepEqual(ds.Spec.Job.Tolerations, dep.Spec.Dataset.Job.Tolerations) {
+		t.Errorf("tolerations = %v, want %v", ds.Spec.Job.Tolerations, dep.Spec.Dataset.Job.Tolerations)
 	}
 
-	t.Run("empty pair stays empty", func(t *testing.T) {
+	t.Run("unset job block stays nil", func(t *testing.T) {
 		ds, err := BuildTargetDataset(newDeployment(), GetTargetDatasetName(newDeployment()), buildScheme(t))
 		if err != nil {
 			t.Fatalf("BuildTargetDataset: %v", err)
 		}
-		if ds.Spec.NodeSelector != nil {
-			t.Errorf("nodeSelector = %v, want nil", ds.Spec.NodeSelector)
-		}
-		if ds.Spec.Tolerations != nil {
-			t.Errorf("tolerations = %v, want nil", ds.Spec.Tolerations)
+		if ds.Spec.Job != nil {
+			t.Errorf("job = %v, want nil", ds.Spec.Job)
 		}
 	})
 }
 
-// The spec.dataset resources block must land verbatim on the minted dataset —
-// that copy is what actually sizes the compile Job's container — and an unset
-// block must stay nil, not materialize as an empty struct.
+// The spec.dataset.job resources block must land verbatim on the minted dataset —
+// that copy is what actually sizes the compile Job's container. (An unset job
+// block staying nil is covered by the scheduling copy test above.)
 func TestBuildTargetDatasetCopiesResources(t *testing.T) {
 	dep := newDeployment()
-	dep.Spec.Dataset.Resources = &osrmv1alpha1.ComputeResources{
+	dep.Spec.Dataset.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 		Requests: &osrmv1alpha1.ComputeQuantities{
 			CPU: quantityPtr(t, "500m"), Memory: quantityPtr(t, "1Gi"),
 		},
 		Limits: &osrmv1alpha1.ComputeQuantities{
 			CPU: quantityPtr(t, "2"), Memory: quantityPtr(t, "8Gi"),
 		},
-	}
+	}}
 
 	ds, err := BuildTargetDataset(dep, GetTargetDatasetName(dep), buildScheme(t))
 	if err != nil {
 		t.Fatalf("BuildTargetDataset: %v", err)
 	}
-	if !reflect.DeepEqual(ds.Spec.Resources, dep.Spec.Dataset.Resources) {
-		t.Errorf("resources = %v, want %v", ds.Spec.Resources, dep.Spec.Dataset.Resources)
+	if ds.Spec.Job == nil {
+		t.Fatal("job block not copied to the minted dataset")
 	}
-
-	t.Run("nil stays nil", func(t *testing.T) {
-		ds, err := BuildTargetDataset(newDeployment(), GetTargetDatasetName(newDeployment()), buildScheme(t))
-		if err != nil {
-			t.Fatalf("BuildTargetDataset: %v", err)
-		}
-		if ds.Spec.Resources != nil {
-			t.Errorf("resources = %v, want nil", ds.Spec.Resources)
-		}
-	})
+	if !reflect.DeepEqual(ds.Spec.Job.Resources, dep.Spec.Dataset.Job.Resources) {
+		t.Errorf("resources = %v, want %v", ds.Spec.Job.Resources, dep.Spec.Dataset.Job.Resources)
+	}
 }
 
 func TestGetTargetDatasetNameTrimsTrailingHyphen(t *testing.T) {

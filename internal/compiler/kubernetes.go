@@ -82,6 +82,7 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 	// filesystem and write only there; if a future/larger extract needs scratch space,
 	// add an emptyDir at /tmp then.
 	volumeMounts := []corev1.VolumeMount{{Name: buildVolumeName, MountPath: dataMountPath}}
+	jobCfg := buildJobConfig(ds)
 
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -104,11 +105,11 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
 					SecurityContext: podSecurityContext(),
-					// Optional scheduling copied verbatim from the dataset spec:
-					// nil stays nil, so an unset pair never appears in the
-					// created Job's pod template.
-					NodeSelector: ds.Spec.NodeSelector,
-					Tolerations:  ds.Spec.Tolerations,
+					// Optional scheduling copied verbatim from the dataset's
+					// job block: nil stays nil, so an unset pair never appears
+					// in the created Job's pod template.
+					NodeSelector: jobCfg.NodeSelector,
+					Tolerations:  jobCfg.Tolerations,
 					Volumes: []corev1.Volume{
 						{
 							Name: buildVolumeName,
@@ -144,7 +145,7 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 								{Name: envProfile, Value: ds.Spec.Profile},
 								{Name: envSourceDate, Value: ds.Spec.SourceDate},
 							},
-							Resources:    compileResourceRequirements(ds.Spec.Resources),
+							Resources:    compileResourceRequirements(jobCfg.Resources),
 							VolumeMounts: volumeMounts,
 						},
 					},
@@ -197,7 +198,7 @@ func compilePodFailurePolicy(ds *v1alpha1.OSRMDataset) *batchv1.PodFailurePolicy
 	// Without a user limit the rule is omitted: a node-pressure kernel OOM
 	// (which stamps no DisruptionTarget condition) is environmental and
 	// transient, and a backoffLimit retry can succeed on a quieter node.
-	if hasMemoryLimit(ds.Spec.Resources) {
+	if hasMemoryLimit(buildJobConfig(ds).Resources) {
 		rules = append(rules, batchv1.PodFailurePolicyRule{
 			Action: batchv1.PodFailurePolicyActionFailJob,
 			OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
@@ -209,6 +210,16 @@ func compilePodFailurePolicy(ds *v1alpha1.OSRMDataset) *batchv1.PodFailurePolicy
 	}
 
 	return &batchv1.PodFailurePolicy{Rules: rules}
+}
+
+// buildJobConfig returns the dataset's optional spec.job block by value, an
+// empty block when unset, so callers read its fields without per-site nil
+// guards.
+func buildJobConfig(ds *v1alpha1.OSRMDataset) v1alpha1.BuildJobSpec {
+	if ds.Spec.Job == nil {
+		return v1alpha1.BuildJobSpec{}
+	}
+	return *ds.Spec.Job
 }
 
 // hasMemoryLimit reports whether the dataset's resources block sets a memory limit.

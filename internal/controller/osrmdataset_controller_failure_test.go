@@ -136,8 +136,8 @@ func TestReconcileCompileOOMKilled(t *testing.T) {
 	}
 
 	msg := readyMessage(t, c, ds, ReasonCompileOOMKilled)
-	if !strings.Contains(msg, "spec.resources.limits.memory") {
-		t.Errorf("message %q should name the dataset's own field spec.resources.limits.memory", msg)
+	if !strings.Contains(msg, "spec.job.resources.limits.memory") {
+		t.Errorf("message %q should name the dataset's own field spec.job.resources.limits.memory", msg)
 	}
 	if e := drainEvent(rec); !strings.Contains(e, string(EventCompileOOMKilled)) {
 		t.Errorf("event %q should mention %q", e, EventCompileOOMKilled)

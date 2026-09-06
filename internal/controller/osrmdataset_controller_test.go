@@ -199,13 +199,13 @@ var _ = Describe("OSRMDataset Controller", func() {
 			// The spec-level `self == oldSelf` rule must keep covering fields
 			// added after it was written — no per-field marker exists for these.
 			ds := newDataset("immutable-node-selector")
-			ds.Spec.NodeSelector = map[string]string{testPoolLabelKey: testBuildPool}
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{NodeSelector: map[string]string{testPoolLabelKey: testBuildPool}}
 			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
 			})
 
-			ds.Spec.NodeSelector = map[string]string{testPoolLabelKey: "other"}
+			ds.Spec.Job.NodeSelector = map[string]string{testPoolLabelKey: "other"}
 			err := k8sClient.Update(ctx, ds)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("spec is immutable"))
@@ -215,23 +215,23 @@ var _ = Describe("OSRMDataset Controller", func() {
 			// The imported Toleration type carries no enum markers, so the
 			// item-level CEL rules on the array are what reject bad enums.
 			ds := newDataset("toleration-enum")
-			ds.Spec.Tolerations = []corev1.Toleration{{
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Tolerations: []corev1.Toleration{{
 				Key:      testSchedulingTaintKey,
 				Operator: corev1.TolerationOpEqual,
 				Value:    testBuildPool,
 				Effect:   corev1.TaintEffect("BadEffect"),
-			}}
+			}}}
 			err := k8sClient.Create(ctx, ds)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"))
 
-			ds.Spec.Tolerations[0].Effect = corev1.TaintEffectNoSchedule
-			ds.Spec.Tolerations[0].Operator = corev1.TolerationOperator("BadOperator")
+			ds.Spec.Job.Tolerations[0].Effect = corev1.TaintEffectNoSchedule
+			ds.Spec.Job.Tolerations[0].Operator = corev1.TolerationOperator("BadOperator")
 			err = k8sClient.Create(ctx, ds)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("toleration operator must be Exists or Equal"))
 
-			ds.Spec.Tolerations[0].Operator = corev1.TolerationOpEqual
+			ds.Spec.Job.Tolerations[0].Operator = corev1.TolerationOpEqual
 			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
@@ -240,18 +240,18 @@ var _ = Describe("OSRMDataset Controller", func() {
 
 		It("rejects resources where a request exceeds its limit", func() {
 			ds := newDataset("resources-request-over-limit")
-			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 				Requests: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("2Gi")},
 				Limits:   &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("1Gi")},
-			}
+			}}
 			err := k8sClient.Create(ctx, ds)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("memory request must not exceed memory limit"))
 
-			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("2")},
 				Limits:   &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("500m")},
-			}
+			}}
 			err = k8sClient.Create(ctx, ds)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("cpu request must not exceed cpu limit"))
@@ -259,24 +259,24 @@ var _ = Describe("OSRMDataset Controller", func() {
 
 		It("rejects negative resource quantities and accepts zero", func() {
 			ds := newDataset("resources-negative-quantity")
-			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 				Limits: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("-8Gi")},
-			}
+			}}
 			err := k8sClient.Create(ctx, ds)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("memory must not be negative"))
 
-			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("-1")},
-			}
+			}}
 			err = k8sClient.Create(ctx, ds)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("cpu must not be negative"))
 
 			// Zero stays allowed because core Kubernetes permits zero requests.
-			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr("0"), Memory: quantityPtr("0")},
-			}
+			}}
 			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
@@ -304,7 +304,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 			}
 			for _, tc := range cases {
 				ds := newDataset(tc.name)
-				ds.Spec.Resources = tc.resources
+				ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Resources: tc.resources}
 				Expect(k8sClient.Create(ctx, ds)).To(Succeed(), tc.name)
 				DeferCleanup(func() {
 					Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
@@ -315,21 +315,21 @@ var _ = Describe("OSRMDataset Controller", func() {
 					Name:      ds.Name,
 					Namespace: ds.Namespace,
 				}, fetched)).To(Succeed())
-				Expect(fetched.Spec.Resources).To(Equal(tc.resources), tc.name)
+				Expect(fetched.Spec.Job.Resources).To(Equal(tc.resources), tc.name)
 			}
 		})
 
 		It("rejects updating resources via the whole-spec immutability rule", func() {
 			ds := newDataset("immutable-resources")
-			ds.Spec.Resources = &osrmv1alpha1.ComputeResources{
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{Resources: &osrmv1alpha1.ComputeResources{
 				Limits: &osrmv1alpha1.ComputeQuantities{Memory: quantityPtr("4Gi")},
-			}
+			}}
 			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
 			})
 
-			ds.Spec.Resources.Limits.Memory = quantityPtr("8Gi")
+			ds.Spec.Job.Resources.Limits.Memory = quantityPtr("8Gi")
 			err := k8sClient.Update(ctx, ds)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("spec is immutable"))
@@ -352,7 +352,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 							"storageClassName": testStorageClassName,
 							"size":             "10Gi",
 						},
-						"resources": resources,
+						"job": map[string]any{"resources": resources},
 					},
 				}}
 			}
@@ -381,13 +381,15 @@ var _ = Describe("OSRMDataset Controller", func() {
 
 		It("round-trips nodeSelector and tolerations", func() {
 			ds := newDataset("scheduling-roundtrip")
-			ds.Spec.NodeSelector = map[string]string{testPoolLabelKey: testBuildPool}
-			ds.Spec.Tolerations = []corev1.Toleration{{
-				Key:      testSchedulingTaintKey,
-				Operator: corev1.TolerationOpEqual,
-				Value:    testBuildPool,
-				Effect:   corev1.TaintEffectNoSchedule,
-			}}
+			ds.Spec.Job = &osrmv1alpha1.BuildJobSpec{
+				NodeSelector: map[string]string{testPoolLabelKey: testBuildPool},
+				Tolerations: []corev1.Toleration{{
+					Key:      testSchedulingTaintKey,
+					Operator: corev1.TolerationOpEqual,
+					Value:    testBuildPool,
+					Effect:   corev1.TaintEffectNoSchedule,
+				}},
+			}
 			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
@@ -398,8 +400,8 @@ var _ = Describe("OSRMDataset Controller", func() {
 				Name:      ds.Name,
 				Namespace: ds.Namespace,
 			}, fetched)).To(Succeed())
-			Expect(fetched.Spec.NodeSelector).To(Equal(ds.Spec.NodeSelector))
-			Expect(fetched.Spec.Tolerations).To(Equal(ds.Spec.Tolerations))
+			Expect(fetched.Spec.Job.NodeSelector).To(Equal(ds.Spec.Job.NodeSelector))
+			Expect(fetched.Spec.Job.Tolerations).To(Equal(ds.Spec.Job.Tolerations))
 		})
 	})
 })

@@ -399,10 +399,10 @@ func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *targetBlocker {
 			msg = fmt.Sprintf("Dataset %q failed terminally: %s: %s",
 				target.Name, readyCond.Reason, readyCond.Message)
 			// The relayed OOM message names the dataset's own field
-			// (spec.resources.limits.memory), which does not exist on the
+			// (spec.job.resources.limits.memory), which does not exist on the
 			// OSRMDeployment — append the field this CR's audience can edit.
 			if readyCond.Reason == string(ReasonCompileOOMKilled) {
-				msg += " (spec.dataset.resources.limits.memory on the OSRMDeployment)"
+				msg += " (spec.dataset.job.resources.limits.memory on the OSRMDeployment)"
 			}
 		}
 		return &targetBlocker{

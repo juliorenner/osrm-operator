@@ -52,21 +52,23 @@ func run(outDir string) error {
 			Profile:        "car",
 			SourceDate:     "260802",
 			BackendVersion: "v6.0.0",
-			NodeSelector:   map[string]string{"node-pool": "osrm-build"},
-			Tolerations: []corev1.Toleration{{
-				Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "osrm-build",
-				Effect: corev1.TaintEffectNoSchedule,
-			}},
-			// Continent-plausible compile resources, so the rendered Job's compile
-			// container carries requests and limits for the scan.
-			Resources: &osrmv1alpha1.ComputeResources{
-				Requests: &osrmv1alpha1.ComputeQuantities{
-					CPU:    ptr.To(resource.MustParse("2")),
-					Memory: ptr.To(resource.MustParse("8Gi")),
-				},
-				Limits: &osrmv1alpha1.ComputeQuantities{
-					CPU:    ptr.To(resource.MustParse("4")),
-					Memory: ptr.To(resource.MustParse("16Gi")),
+			Job: &osrmv1alpha1.BuildJobSpec{
+				NodeSelector: map[string]string{"node-pool": "osrm-build"},
+				Tolerations: []corev1.Toleration{{
+					Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "osrm-build",
+					Effect: corev1.TaintEffectNoSchedule,
+				}},
+				// Continent-plausible compile resources, so the rendered Job's compile
+				// container carries requests and limits for the scan.
+				Resources: &osrmv1alpha1.ComputeResources{
+					Requests: &osrmv1alpha1.ComputeQuantities{
+						CPU:    ptr.To(resource.MustParse("2")),
+						Memory: ptr.To(resource.MustParse("8Gi")),
+					},
+					Limits: &osrmv1alpha1.ComputeQuantities{
+						CPU:    ptr.To(resource.MustParse("4")),
+						Memory: ptr.To(resource.MustParse("16Gi")),
+					},
 				},
 			},
 			Storage: osrmv1alpha1.StorageSpec{
@@ -104,8 +106,7 @@ func run(outDir string) error {
 				Profile:        ds.Spec.Profile,
 				BackendVersion: ds.Spec.BackendVersion,
 				SourceDate:     ds.Spec.SourceDate,
-				NodeSelector:   ds.Spec.NodeSelector,
-				Tolerations:    ds.Spec.Tolerations,
+				Job:            ds.Spec.Job,
 			},
 			// A serving scheduling pair too, so the rendered Deployment's pod
 			// template carries the fields for the scan.

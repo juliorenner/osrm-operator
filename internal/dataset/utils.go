@@ -44,14 +44,14 @@ const (
 // OSRMDeployment builds and serves: "<deploymentName>-<hash>", where the hash is the
 // first 10 hex chars of the SHA-256 of the identity tuple
 // "region|profile|sourceDate|backendVersion" plus the canonical encodings of the
-// spec.dataset scheduling pair and resources block, and the deployment name is truncated so the whole
+// spec.dataset.job scheduling pair and resources block, and the deployment name is truncated so the whole
 // name stays within 53 characters. Deterministic naming makes get-or-create
 // idempotent — a duplicate create collapses into AlreadyExists instead of a second
 // multi-hour compile.
 func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
 	d := dep.Spec.Dataset
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s%s%s",
-		d.Region, d.Profile, d.SourceDate, d.BackendVersion, schedulingIdentity(d), resourcesIdentity(d)))
+		d.Region, d.Profile, d.SourceDate, d.BackendVersion, schedulingIdentity(d.Job), resourcesIdentity(d.Job)))
 	hash := hex.EncodeToString(sum[:])[:datasetNameHashLen]
 
 	name := dep.Name
@@ -62,7 +62,7 @@ func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
 	return name + "-" + hash
 }
 
-// schedulingIdentity is the canonical hash-input suffix for the spec.dataset
+// schedulingIdentity is the canonical hash-input suffix for the spec.dataset.job
 // scheduling pair — part of the dataset identity, so a scheduling edit mints a new
 // dataset. Canonical means one byte sequence per content: nodeSelector keys are
 // sorted (map iteration order must not move the hash), tolerations stay in user
@@ -74,20 +74,23 @@ func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
 // quotes instead of impersonating a field or entry boundary, so distinct content
 // can never collide into one name. Reordering semantically-equal tolerations does
 // change the hash — an accepted edge, not defended.
-func schedulingIdentity(d osrmv1alpha1.DatasetSpec) string {
+func schedulingIdentity(job *osrmv1alpha1.BuildJobSpec) string {
+	if job == nil {
+		return ""
+	}
 	var b strings.Builder
-	if len(d.NodeSelector) > 0 {
+	if len(job.NodeSelector) > 0 {
 		b.WriteString("|nodeSelector:")
-		for i, k := range slices.Sorted(maps.Keys(d.NodeSelector)) {
+		for i, k := range slices.Sorted(maps.Keys(job.NodeSelector)) {
 			if i > 0 {
 				b.WriteByte(',')
 			}
-			fmt.Fprintf(&b, "%q=%q", k, d.NodeSelector[k])
+			fmt.Fprintf(&b, "%q=%q", k, job.NodeSelector[k])
 		}
 	}
-	if len(d.Tolerations) > 0 {
+	if len(job.Tolerations) > 0 {
 		b.WriteString("|tolerations:")
-		for i, tol := range d.Tolerations {
+		for i, tol := range job.Tolerations {
 			if i > 0 {
 				b.WriteByte(',')
 			}
@@ -104,7 +107,7 @@ func schedulingIdentity(d osrmv1alpha1.DatasetSpec) string {
 	return b.String()
 }
 
-// resourcesIdentity is the canonical hash-input suffix for the spec.dataset
+// resourcesIdentity is the canonical hash-input suffix for the spec.dataset.job
 // resources block — part of the dataset identity, so a build-resources edit mints
 // a new dataset (rebuild + swap) instead of resizing a container the finished
 // artifact no longer depends on. Same contract as schedulingIdentity: empty
@@ -115,15 +118,15 @@ func schedulingIdentity(d osrmv1alpha1.DatasetSpec) string {
 // "0.5" and "500m" hash identically — but cross-family equal values ("1073741824"
 // vs "1Gi") mint different names: an accepted edge like tolerations reordering,
 // not defended.
-func resourcesIdentity(d osrmv1alpha1.DatasetSpec) string {
-	if d.Resources == nil {
+func resourcesIdentity(job *osrmv1alpha1.BuildJobSpec) string {
+	if job == nil || job.Resources == nil {
 		return ""
 	}
 	var b strings.Builder
-	if leaves := quantitiesIdentity(d.Resources.Requests); leaves != "" {
+	if leaves := quantitiesIdentity(job.Resources.Requests); leaves != "" {
 		b.WriteString("|resourceRequests:" + leaves)
 	}
-	if leaves := quantitiesIdentity(d.Resources.Limits); leaves != "" {
+	if leaves := quantitiesIdentity(job.Resources.Limits); leaves != "" {
 		b.WriteString("|resourceLimits:" + leaves)
 	}
 	return b.String()
@@ -148,8 +151,8 @@ func quantitiesIdentity(q *osrmv1alpha1.ComputeQuantities) string {
 }
 
 // BuildTargetDataset constructs (without creating) the OSRMDataset the deployment
-// wants built: spec.dataset mirrored into the dataset's spec (scheduling pair
-// and resources block included), the shared storage config copied, controller-owned by the
+// wants built: spec.dataset mirrored into the dataset's spec (the job block
+// included), the shared storage config copied, controller-owned by the
 // OSRMDeployment.
 func BuildTargetDataset(dep *osrmv1alpha1.OSRMDeployment, name string,
 	scheme *runtime.Scheme) (*osrmv1alpha1.OSRMDataset, error) {
@@ -164,9 +167,7 @@ func BuildTargetDataset(dep *osrmv1alpha1.OSRMDeployment, name string,
 			Profile:        dep.Spec.Dataset.Profile,
 			SourceDate:     dep.Spec.Dataset.SourceDate,
 			BackendVersion: dep.Spec.Dataset.BackendVersion,
-			NodeSelector:   dep.Spec.Dataset.NodeSelector,
-			Tolerations:    dep.Spec.Dataset.Tolerations,
-			Resources:      dep.Spec.Dataset.Resources,
+			Job:            dep.Spec.Dataset.Job,
 			Storage:        dep.Spec.Storage,
 		},
 	}
