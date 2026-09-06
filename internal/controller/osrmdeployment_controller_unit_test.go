@@ -141,7 +141,7 @@ func reconcileDeploy(t *testing.T, r *OSRMDeploymentReconciler,
 func deployReadyCondition(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
 	t.Helper()
 	got := getDeploy(t, c, dep)
-	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionReady))
+	cond := meta.FindStatusCondition(got.Status.Conditions, osrmv1alpha1.ConditionReady)
 	if cond == nil {
 		t.Fatal("expected a Ready condition")
 	}
@@ -206,9 +206,9 @@ func ownedDataset(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDataset {
 // (Ready=True + Finished=True).
 func builtDataset(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDataset {
 	ds := ownedDataset(dep)
-	for _, condType := range []OSRMDatasetConditionName{ConditionReady, ConditionFinished} {
+	for _, condType := range []string{osrmv1alpha1.ConditionReady, osrmv1alpha1.ConditionFinished} {
 		meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-			Type: string(condType), Status: metav1.ConditionTrue,
+			Type: condType, Status: metav1.ConditionTrue,
 			Reason: string(ReasonSucceeded), Message: "Dataset built",
 		})
 	}
@@ -220,11 +220,11 @@ func builtDataset(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDataset {
 func failedDataset(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDataset {
 	ds := ownedDataset(dep)
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type: string(ConditionReady), Status: metav1.ConditionFalse,
+		Type: osrmv1alpha1.ConditionReady, Status: metav1.ConditionFalse,
 		Reason: string(ReasonSourceNotFound), Message: "No source extract found",
 	})
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type: string(ConditionFinished), Status: metav1.ConditionTrue,
+		Type: osrmv1alpha1.ConditionFinished, Status: metav1.ConditionTrue,
 		Reason: string(ReasonSourceNotFound), Message: "No source extract found",
 	})
 	return ds
@@ -290,7 +290,7 @@ func TestDeployReconcileRelaysDatasetGateReason(t *testing.T) {
 	// `kubectl get osrmdeployments` stays diagnosable.
 	ds := ownedDataset(dep)
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type: string(ConditionReady), Status: metav1.ConditionFalse,
+		Type: osrmv1alpha1.ConditionReady, Status: metav1.ConditionFalse,
 		Reason:  string(ReasonSnapshotClassNotFound),
 		Message: "No default VolumeSnapshotClass found",
 	})
@@ -702,7 +702,7 @@ func assertDatasetUpToDate(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRM
 	wantStatus metav1.ConditionStatus, wantReason OSRMDeploymentConditionReason) *metav1.Condition {
 	t.Helper()
 	got := getDeploy(t, c, dep)
-	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionDatasetUpToDate))
+	cond := meta.FindStatusCondition(got.Status.Conditions, ConditionDatasetUpToDate)
 	if cond == nil {
 		t.Fatal("expected a DatasetUpToDate condition")
 	}
@@ -1429,7 +1429,7 @@ const verdictGeneration int64 = 7
 func markSwapFailed(dep *osrmv1alpha1.OSRMDeployment) {
 	dep.Generation = verdictGeneration
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
-		Type:               string(ConditionDatasetUpToDate),
+		Type:               ConditionDatasetUpToDate,
 		Status:             metav1.ConditionFalse,
 		Reason:             string(DeployReasonSwapFailed),
 		ObservedGeneration: verdictGeneration,
@@ -1632,7 +1632,7 @@ func TestDeployInitialRolloutStallRelaysProgressReason(t *testing.T) {
 	}
 
 	got := getDeploy(t, c, dep)
-	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionReady))
+	cond := meta.FindStatusCondition(got.Status.Conditions, osrmv1alpha1.ConditionReady)
 	if cond == nil {
 		t.Fatal("expected a Ready condition")
 	}
@@ -1680,7 +1680,7 @@ func TestDeploySuppressedSwapKeepsTheOriginalCause(t *testing.T) {
 	markSwapFailed(dep)
 	const persisted = "Swap to dataset \"target\" was given up on (ProgressDeadlineExceeded: timed out)"
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
-		Type:               string(ConditionDatasetUpToDate),
+		Type:               ConditionDatasetUpToDate,
 		Status:             metav1.ConditionFalse,
 		Reason:             string(DeployReasonSwapFailed),
 		ObservedGeneration: verdictGeneration,
@@ -1830,11 +1830,11 @@ func TestDeployGCRetainsTerminallyFailedDatasetWhilePending(t *testing.T) {
 	dep, servedDS, live := swapFixture()
 	failed := ownedDatasetWithSourceDate(dep, secondEditSourceDate)
 	for _, c := range []struct {
-		typ    OSRMDatasetConditionName
+		typ    string
 		status metav1.ConditionStatus
-	}{{ConditionReady, metav1.ConditionFalse}, {ConditionFinished, metav1.ConditionTrue}} {
+	}{{osrmv1alpha1.ConditionReady, metav1.ConditionFalse}, {osrmv1alpha1.ConditionFinished, metav1.ConditionTrue}} {
 		meta.SetStatusCondition(&failed.Status.Conditions, metav1.Condition{
-			Type: string(c.typ), Status: c.status,
+			Type: c.typ, Status: c.status,
 			Reason: string(ReasonSourceNotFound), Message: "upstream 404",
 		})
 	}

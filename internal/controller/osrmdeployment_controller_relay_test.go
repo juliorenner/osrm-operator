@@ -31,11 +31,11 @@ func terminallyFailedDataset(dep *osrmv1alpha1.OSRMDeployment,
 	reason OSRMDatasetConditionReason, message string) *osrmv1alpha1.OSRMDataset {
 	ds := ownedDataset(dep)
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type: string(ConditionReady), Status: metav1.ConditionFalse,
+		Type: osrmv1alpha1.ConditionReady, Status: metav1.ConditionFalse,
 		Reason: string(reason), Message: message,
 	})
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type: string(ConditionFinished), Status: metav1.ConditionTrue,
+		Type: osrmv1alpha1.ConditionFinished, Status: metav1.ConditionTrue,
 		Reason: string(reason), Message: message,
 	})
 	return ds

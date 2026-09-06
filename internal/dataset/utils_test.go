@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -393,5 +394,38 @@ func TestGetTargetDatasetNameTrimsTrailingHyphen(t *testing.T) {
 	}
 	if len(got) > 53 {
 		t.Errorf("name %q is %d chars, want <= 53", got, len(got))
+	}
+}
+
+func namedDatasets(names ...string) []osrmv1alpha1.OSRMDataset {
+	list := make([]osrmv1alpha1.OSRMDataset, 0, len(names))
+	for _, name := range names {
+		list = append(list, osrmv1alpha1.OSRMDataset{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	}
+	return list
+}
+
+func TestFindNamed(t *testing.T) {
+	list := namedDatasets("dep-aaaa", "dep-bbbb")
+
+	if got := FindNamed(list, ""); got != nil {
+		t.Errorf("an empty name (nothing recorded) must resolve to nil, got %q", got.Name)
+	}
+	if got := FindNamed(list, "dep-cccc"); got != nil {
+		t.Errorf("an absent name must resolve to nil, got %q", got.Name)
+	}
+	if got := FindNamed(list, "dep-bbbb"); got != &list[1] {
+		t.Errorf("FindNamed must return the element of the list itself, got %v", got)
+	}
+}
+
+func TestFindForSnapshot(t *testing.T) {
+	list := namedDatasets("dep-aaaa", "dep-bbbb")
+
+	if got := FindForSnapshot(list, snapshot.GetSnapshotName("dep-aaaa")); got != &list[0] {
+		t.Errorf("FindForSnapshot must map a dataset's snapshot name back to it, got %v", got)
+	}
+	if got := FindForSnapshot(list, "unrelated-snapshot"); got != nil {
+		t.Errorf("an unknown snapshot must resolve to nil, got %q", got.Name)
 	}
 }

@@ -20,12 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
-	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -57,7 +55,7 @@ type OSRMDeploymentReconciler struct {
 // currency: True when the served dataset matches the spec's computed target, False
 // while a swap is pending, in progress, or blocked. It exists so target-side state
 // never leaks into Ready while something is served — Ready means "serving traffic".
-const ConditionDatasetUpToDate OSRMDatasetConditionName = "DatasetUpToDate"
+const ConditionDatasetUpToDate = "DatasetUpToDate"
 
 type OSRMDeploymentConditionReason string
 
@@ -187,7 +185,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// snapshot reference (falling back to the recorded status) against the owned
 	// datasets. This decides the mode of the whole pass: something-served keeps Ready
 	// on the serving side, nothing-served keeps the original initial-deploy semantics.
-	served := resolveServedDataset(dep, view)
+	served := serving.ResolveServedDataset(dep, view.owned, view.liveDeploy)
 
 	// Step 2 — prepare the target side: storage prereqs, get-or-create of the target
 	// dataset under its deterministic hash name, and its build classification. A
@@ -198,7 +196,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	// The target may have been created just now, after the owned list was read;
 	// grow the pass's view so the GC keep-set sees it like any other owned dataset.
-	if target != nil && ownedDatasetNamed(view.owned, target.Name) == nil {
+	if target != nil && dataset.FindNamed(view.owned, target.Name) == nil {
 		view.owned = append(view.owned, *target)
 	}
 
@@ -229,72 +227,6 @@ func (r *OSRMDeploymentReconciler) readPassState(ctx context.Context,
 		return passState{}, fmt.Errorf("retrieving serving deployment: %w", err)
 	}
 	return passState{owned: owned, liveDeploy: liveDeploy, liveFound: liveFound}, nil
-}
-
-// resolveServedDataset resolves the OSRMDataset the deployment currently serves, or
-// nil when nothing is served (initial-deploy semantics). The live serving
-// Deployment's pod-template snapshot reference is the primary source; the recorded
-// status.served.dataset is the fallback when the live reference resolves to no owned
-// dataset (e.g. the Deployment was deleted). Both sources resolve against the listed
-// owned datasets, so a payload can never be built from a dataset object that no
-// longer exists.
-func resolveServedDataset(dep *osrmv1alpha1.OSRMDeployment,
-	view passState) *osrmv1alpha1.OSRMDataset {
-	if ds := datasetServedByDeployment(dep, view.owned, view.liveDeploy); ds != nil {
-		return ds
-	}
-	return ownedDatasetNamed(view.owned, dep.Status.Served.Dataset)
-}
-
-// datasetServedByDeployment maps the live serving Deployment's pod-template snapshot
-// reference to the owned dataset it restores from, or nil when the Deployment is
-// absent, foreign, or references no owned dataset.
-func datasetServedByDeployment(dep *osrmv1alpha1.OSRMDeployment,
-	owned []osrmv1alpha1.OSRMDataset, liveDeploy *appsv1.Deployment) *osrmv1alpha1.OSRMDataset {
-	if liveDeploy == nil || !metav1.IsControlledBy(liveDeploy, dep) {
-		return nil
-	}
-	snapshotName, ok := serving.ServedSnapshotName(liveDeploy)
-	if !ok {
-		return nil
-	}
-	ds := ownedDatasetForSnapshot(owned, snapshotName)
-	if ds == nil {
-		return nil
-	}
-	// The pod template repoints to the target at apply time, before any target pod
-	// runs; with maxUnavailable 0 the old ReplicaSet keeps serving the previous
-	// dataset until the rollout completes. Only a completed rollout makes the
-	// template's dataset the served one — until then the caller falls back to the
-	// recorded served dataset.
-	if ds.Name == dataset.GetTargetDatasetName(dep) && !serving.RolloutComplete(liveDeploy) {
-		return nil
-	}
-	return ds
-}
-
-func ownedDatasetNamed(owned []osrmv1alpha1.OSRMDataset, name string) *osrmv1alpha1.OSRMDataset {
-	if name == "" {
-		return nil
-	}
-	i := slices.IndexFunc(owned, func(ds osrmv1alpha1.OSRMDataset) bool {
-		return ds.Name == name
-	})
-	if i < 0 {
-		return nil
-	}
-	return &owned[i]
-}
-
-func ownedDatasetForSnapshot(owned []osrmv1alpha1.OSRMDataset,
-	snapshotName string) *osrmv1alpha1.OSRMDataset {
-	i := slices.IndexFunc(owned, func(ds osrmv1alpha1.OSRMDataset) bool {
-		return snapshot.GetSnapshotName(ds.Name) == snapshotName
-	})
-	if i < 0 {
-		return nil
-	}
-	return &owned[i]
 }
 
 // targetBlocker captures why the target dataset is not (yet) servable, carrying the
@@ -381,19 +313,17 @@ func (r *OSRMDeploymentReconciler) checkStoragePrereqs(ctx context.Context,
 	return nil, err
 }
 
-// classifyTargetDataset maps the target dataset's own conditions to a blocker: nil
-// when built and servable, a terminal blocker when it Finished without becoming
-// Ready (recovery is a spec edit that changes the dataset identity and mints a fresh
-// dataset, ADR-0003), a building blocker otherwise. Messages relay the dataset's own
-// reason and message so the deployment stays diagnosable without inspecting the
-// dataset.
+// classifyTargetDataset maps the target dataset's build phase to a blocker: nil when
+// built and servable, a terminal blocker when it failed (recovery is a spec edit that
+// changes the dataset identity and mints a fresh dataset, ADR-0003), a building
+// blocker otherwise. Messages relay the dataset's own reason and message so the
+// deployment stays diagnosable without inspecting the dataset.
 func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *targetBlocker {
-	if meta.IsStatusConditionTrue(target.Status.Conditions, string(ConditionReady)) {
+	phase, readyCond := dataset.BuildPhaseOf(target)
+	switch phase {
+	case dataset.BuildSucceeded:
 		return nil
-	}
-
-	readyCond := meta.FindStatusCondition(target.Status.Conditions, string(ConditionReady))
-	if meta.IsStatusConditionTrue(target.Status.Conditions, string(ConditionFinished)) {
+	case dataset.BuildFailed:
 		msg := fmt.Sprintf("Dataset %q failed terminally", target.Name)
 		if readyCond != nil {
 			msg = fmt.Sprintf("Dataset %q failed terminally: %s: %s",
@@ -412,17 +342,17 @@ func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *targetBlocker {
 			message:        msg,
 			poll:           true,
 		}
-	}
-
-	msg := fmt.Sprintf("Waiting for dataset %q to be built", target.Name)
-	if readyCond != nil {
-		msg = fmt.Sprintf("Waiting for dataset %q to be built (dataset: %s: %s)",
-			target.Name, readyCond.Reason, readyCond.Message)
-	}
-	return &targetBlocker{
-		readyReason:    DeployReasonDatasetNotReady,
-		upToDateReason: DeployReasonBuildingDataset,
-		message:        msg,
+	default:
+		msg := fmt.Sprintf("Waiting for dataset %q to be built", target.Name)
+		if readyCond != nil {
+			msg = fmt.Sprintf("Waiting for dataset %q to be built (dataset: %s: %s)",
+				target.Name, readyCond.Reason, readyCond.Message)
+		}
+		return &targetBlocker{
+			readyReason:    DeployReasonDatasetNotReady,
+			upToDateReason: DeployReasonBuildingDataset,
+			message:        msg,
+		}
 	}
 }
 
@@ -518,7 +448,7 @@ func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
 	if cond := revertedSwapCondition(dep); cond != nil {
 		return served, suppressedSwapBlocker(cond)
 	}
-	if servingTemplateTargets(view.liveDeploy, target) && serving.RolloutStalled(view.liveDeploy) {
+	if serving.TemplateRestoresFrom(view.liveDeploy, target) && serving.RolloutStalled(view.liveDeploy) {
 		return served, revertingSwapBlocker(view.liveDeploy, served, target)
 	}
 	// The target is built: repoint the pod template, starting the rollout. The old
@@ -545,27 +475,13 @@ func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
 // release the suppression. Without it the user fixes the real cause and the operator
 // keeps serving the old dataset until someone pays a full recompile.
 func revertedSwapCondition(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
-	cond := meta.FindStatusCondition(dep.Status.Conditions, string(ConditionDatasetUpToDate))
+	cond := meta.FindStatusCondition(dep.Status.Conditions, ConditionDatasetUpToDate)
 	if cond != nil &&
 		cond.Reason == string(DeployReasonSwapFailed) &&
 		cond.ObservedGeneration == dep.Generation {
 		return cond
 	}
 	return nil
-}
-
-// servingTemplateTargets reports whether the live pod template already restores from
-// the target's snapshot — i.e. a rollout toward the target is what is under way. Without
-// it, a timeout belonging to some earlier rollout would condemn a swap that has not
-// started.
-func servingTemplateTargets(liveDeploy *appsv1.Deployment, target *osrmv1alpha1.OSRMDataset) bool {
-	// No serving Deployment means no rollout toward the target is under way — and
-	// ServedSnapshotName dereferences its argument.
-	if liveDeploy == nil {
-		return false
-	}
-	name, ok := serving.ServedSnapshotName(liveDeploy)
-	return ok && name == snapshot.GetSnapshotName(target.Name)
 }
 
 // revertingSwapBlocker builds the SwapFailed state on the pass that performs the
@@ -733,54 +649,19 @@ func (r *OSRMDeploymentReconciler) finishWithDatasetGC(ctx context.Context,
 	return result, nil
 }
 
-// collectDatasetGarbage deletes the owned datasets this deployment no longer needs,
-// under two rules. Each delete cascades the dataset's compile Job and VolumeSnapshot
-// through owner references (ADR-0009).
-//
-// The computed target is never deleted. Beyond that:
-//
-//  1. An unfinished dataset that is not the target is a superseded build. Its compile
-//     Job is still burning compute for a dataset nobody will serve, and the pod template
-//     only ever repoints to a dataset once it is built — so this one has never had pods
-//     and is always safe to delete. Deleting it cancels the Job. This upholds the
-//     invariant that a deployment has at most one dataset in flight, and it fires on the
-//     pass where the target moved, which is the moment the build became pointless.
-//  2. Everything else waits for DatasetUpToDate. That condition is only True once
-//     recordServed observed a complete rollout, which means every replica runs the
-//     current template and the previous ReplicaSets are drained — so no pod can still
-//     restore from any other dataset. Until then the served dataset, a failed swap's
-//     target, and a terminal tombstone the user may want to inspect all stay put.
-//
-// Terminally failed datasets are deliberately not caught by rule 1: their Job is
-// already dead, so there is no compute to reclaim, and the recovery path asks the user
-// to look at them.
+// collectDatasetGarbage deletes the owned datasets this deployment no longer needs
+// (see dataset.SupersededDatasets for the rules). Finished datasets are only released
+// once DatasetUpToDate is True: recordServed sets it on a completed rollout, which
+// means no pod can still restore from any other dataset. A failure is reported as a
+// warning event and returned so the pass backs off and retries.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment, view passState) error {
-	targetName := dataset.GetTargetDatasetName(dep)
-	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(ConditionDatasetUpToDate))
-
-	logger := logf.FromContext(ctx)
-	for i := range view.owned {
-		ds := &view.owned[i]
-		if ds.Name == targetName {
-			continue
-		}
-		superseded := !meta.IsStatusConditionTrue(ds.Status.Conditions, string(ConditionFinished))
-		if !superseded && !upToDate {
-			continue
-		}
-		if err := r.DatasetHandler.Delete(ctx, dep, ds); err != nil {
-			wrapped := fmt.Errorf("garbage-collecting dataset %q: %w", ds.Name, err)
-			r.triggerWarningEvent(dep, EventDatasetDeleteFailed, wrapped.Error())
-			return wrapped
-		}
-		if superseded {
-			logger.Info("Cancelled superseded OSRMDataset build", "dataset", ds.Name)
-			continue
-		}
-		logger.Info("Deleted superseded OSRMDataset", "dataset", ds.Name)
+	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, ConditionDatasetUpToDate)
+	err := r.DatasetHandler.CollectGarbage(ctx, dep, view.owned, dataset.GetTargetDatasetName(dep), upToDate)
+	if err != nil {
+		r.triggerWarningEvent(dep, EventDatasetDeleteFailed, err.Error())
 	}
-	return nil
+	return err
 }
 
 // failTerminal records a terminal-until-corrected failure: Ready=False with the named
@@ -803,7 +684,7 @@ func (r *OSRMDeploymentReconciler) triggerWarningEvent(dep *osrmv1alpha1.OSRMDep
 func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment,
 	status metav1.ConditionStatus, reason OSRMDeploymentConditionReason, msg string) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
-		Type:               string(ConditionReady),
+		Type:               osrmv1alpha1.ConditionReady,
 		Reason:             string(reason),
 		Message:            msg,
 		Status:             status,
@@ -817,7 +698,7 @@ func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment,
 func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment,
 	status metav1.ConditionStatus, reason OSRMDeploymentConditionReason, msg string) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
-		Type:               string(ConditionDatasetUpToDate),
+		Type:               ConditionDatasetUpToDate,
 		Reason:             string(reason),
 		Message:            msg,
 		Status:             status,
