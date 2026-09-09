@@ -93,7 +93,7 @@ func readyMessage(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset,
 	if err := c.Get(context.Background(), types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
 		t.Fatalf("get dataset: %v", err)
 	}
-	cond := meta.FindStatusCondition(got.Status.Conditions, osrmv1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(osrmv1alpha1.ConditionReady))
 	if cond == nil {
 		t.Fatal("expected a Ready condition")
 	}

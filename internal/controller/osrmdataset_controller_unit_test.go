@@ -121,7 +121,7 @@ func readyReason(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset) st
 	if err := c.Get(context.Background(), types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
 		t.Fatalf("get dataset: %v", err)
 	}
-	cond := meta.FindStatusCondition(got.Status.Conditions, osrmv1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(osrmv1alpha1.ConditionReady))
 	if cond == nil {
 		t.Fatal("expected a Ready condition")
 	}
@@ -262,7 +262,7 @@ func readyCondition(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset)
 	if err := c.Get(context.Background(), types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
 		t.Fatalf("get dataset: %v", err)
 	}
-	cond := meta.FindStatusCondition(got.Status.Conditions, osrmv1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(osrmv1alpha1.ConditionReady))
 	if cond == nil {
 		t.Fatal("expected a Ready condition")
 	}
@@ -276,7 +276,7 @@ func assertFinished(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset,
 	if err := c.Get(context.Background(), types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
 		t.Fatalf("get dataset: %v", err)
 	}
-	cond := meta.FindStatusCondition(got.Status.Conditions, osrmv1alpha1.ConditionFinished)
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(osrmv1alpha1.ConditionFinished))
 	if cond == nil {
 		t.Fatal("expected a Finished condition")
 	}
@@ -369,7 +369,7 @@ func TestReconcileTerminalShortCircuit(t *testing.T) {
 	// Already finished: Finished=True (the short-circuit keys on Finished). No Job,
 	// snapshot, or PVC seeded — a re-run of the pipeline would create them.
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type:    osrmv1alpha1.ConditionFinished,
+		Type:    string(osrmv1alpha1.ConditionFinished),
 		Status:  metav1.ConditionTrue,
 		Reason:  string(ReasonSucceeded),
 		Message: "Dataset is ready",

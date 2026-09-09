@@ -30,7 +30,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // ErrDatasetConflict means an OSRMDataset already exists at the deterministic target
@@ -137,11 +136,11 @@ const (
 // condition (nil until the dataset controller first writes it) so a caller can relay
 // the dataset's own reason and message instead of inventing one.
 func BuildPhaseOf(ds *osrmv1alpha1.OSRMDataset) (BuildPhase, *metav1.Condition) {
-	ready := meta.FindStatusCondition(ds.Status.Conditions, osrmv1alpha1.ConditionReady)
+	ready := meta.FindStatusCondition(ds.Status.Conditions, string(osrmv1alpha1.ConditionReady))
 	switch {
 	case ready != nil && ready.Status == metav1.ConditionTrue:
 		return BuildSucceeded, ready
-	case meta.IsStatusConditionTrue(ds.Status.Conditions, osrmv1alpha1.ConditionFinished):
+	case meta.IsStatusConditionTrue(ds.Status.Conditions, string(osrmv1alpha1.ConditionFinished)):
 		return BuildFailed, ready
 	default:
 		return Building, ready
@@ -173,7 +172,7 @@ func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, targetName string,
 		if ds.Name == targetName {
 			continue
 		}
-		finished := meta.IsStatusConditionTrue(ds.Status.Conditions, osrmv1alpha1.ConditionFinished)
+		finished := meta.IsStatusConditionTrue(ds.Status.Conditions, string(osrmv1alpha1.ConditionFinished))
 		if finished && !targetServed {
 			continue
 		}
@@ -182,21 +181,19 @@ func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, targetName string,
 	return superseded
 }
 
-// CollectGarbage deletes the datasets SupersededDatasets selects, stopping at the
-// first failure so the caller can back off and retry. Each delete cascades the
-// dataset's compile Job and VolumeSnapshot through owner references (ADR-0009).
+// CollectGarbage deletes the datasets SupersededDatasets selects and returns the ones
+// it deleted, stopping at the first failure so the caller can back off and retry —
+// the datasets deleted before the failure are still returned. Each delete cascades
+// the dataset's compile Job and VolumeSnapshot through owner references (ADR-0009).
+// Like the other domain handlers it does not log; the controller narrates.
 func (h *Handler) CollectGarbage(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
-	owned []osrmv1alpha1.OSRMDataset, targetName string, targetServed bool) error {
-	logger := logf.FromContext(ctx)
+	owned []osrmv1alpha1.OSRMDataset, targetName string,
+	targetServed bool) (deleted []*osrmv1alpha1.OSRMDataset, err error) {
 	for _, ds := range SupersededDatasets(owned, targetName, targetServed) {
 		if err := h.Delete(ctx, dep, ds); err != nil {
-			return fmt.Errorf("garbage-collecting dataset %q: %w", ds.Name, err)
+			return deleted, fmt.Errorf("garbage-collecting dataset %q: %w", ds.Name, err)
 		}
-		if meta.IsStatusConditionTrue(ds.Status.Conditions, osrmv1alpha1.ConditionFinished) {
-			logger.Info("Deleted superseded OSRMDataset", "dataset", ds.Name)
-			continue
-		}
-		logger.Info("Cancelled superseded OSRMDataset build", "dataset", ds.Name)
+		deleted = append(deleted, ds)
 	}
-	return nil
+	return deleted, nil
 }

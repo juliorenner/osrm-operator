@@ -152,7 +152,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// terminal dataset does no work and no writes. This absorbs the self-wakes from the
 	// Owns(PVC)/Owns(Job) deletes and the compile Job's TTL expiry — including a failed Job's
 	// TTL, which would otherwise re-trigger a compile.
-	if meta.IsStatusConditionTrue(ds.Status.Conditions, osrmv1alpha1.ConditionFinished) {
+	if meta.IsStatusConditionTrue(ds.Status.Conditions, string(osrmv1alpha1.ConditionFinished)) {
 		return ctrl.Result{}, nil
 	}
 
@@ -369,7 +369,7 @@ func triggerWarningEvent(rec events.EventRecorder, obj runtime.Object, reason, m
 func (r *OSRMDatasetReconciler) setReady(ds *osrmv1alpha1.OSRMDataset,
 	status metav1.ConditionStatus, reason OSRMDatasetConditionReason, msg string) {
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type:               osrmv1alpha1.ConditionReady,
+		Type:               string(osrmv1alpha1.ConditionReady),
 		Reason:             string(reason),
 		Message:            msg,
 		Status:             status,
@@ -383,7 +383,7 @@ func (r *OSRMDatasetReconciler) setReady(ds *osrmv1alpha1.OSRMDataset,
 		finished = metav1.ConditionTrue
 	}
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type:               osrmv1alpha1.ConditionFinished,
+		Type:               string(osrmv1alpha1.ConditionFinished),
 		Reason:             string(reason),
 		Message:            msg,
 		Status:             finished,

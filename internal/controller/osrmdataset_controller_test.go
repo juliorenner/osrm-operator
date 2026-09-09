@@ -71,7 +71,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 		readyCondition := func() *metav1.Condition {
 			ds := &osrmv1alpha1.OSRMDataset{}
 			Expect(k8sClient.Get(ctx, typeNamespacedName, ds)).To(Succeed())
-			return meta.FindStatusCondition(ds.Status.Conditions, osrmv1alpha1.ConditionReady)
+			return meta.FindStatusCondition(ds.Status.Conditions, string(osrmv1alpha1.ConditionReady))
 		}
 
 		BeforeEach(func() {

@@ -338,10 +338,10 @@ func ownedDatasetNamed(t *testing.T, dep *osrmv1alpha1.OSRMDeployment, name stri
 	return ds
 }
 
-func withCondition(ds *osrmv1alpha1.OSRMDataset, condType string,
+func withCondition(ds *osrmv1alpha1.OSRMDataset, condType osrmv1alpha1.ConditionType,
 	status metav1.ConditionStatus) *osrmv1alpha1.OSRMDataset {
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type: condType, Status: status, Reason: "Test", Message: "test",
+		Type: string(condType), Status: status, Reason: "Test", Message: "test",
 	})
 	return ds
 }
@@ -445,8 +445,12 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 	}
 	h := setup(t, objs...)
 
-	if err := h.CollectGarbage(context.Background(), dep, list, targetName, false); err != nil {
+	deleted, err := h.CollectGarbage(context.Background(), dep, list, targetName, false)
+	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := namesOf(deleted); !reflect.DeepEqual(got, []string{abandonedDatasetName}) {
+		t.Errorf("deleted = %v, want the abandoned build reported back", got)
 	}
 	for name, want := range map[string]bool{
 		targetName: true, abandonedDatasetName: false, servedDatasetName: true, failedDatasetName: true,
@@ -456,7 +460,7 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 		}
 	}
 
-	if err := h.CollectGarbage(context.Background(), dep, list, targetName, true); err != nil {
+	if _, err := h.CollectGarbage(context.Background(), dep, list, targetName, true); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	for name, want := range map[string]bool{
@@ -476,7 +480,7 @@ func TestCollectGarbageRefusesUncontrolledDataset(t *testing.T) {
 	foreign.OwnerReferences = nil
 	h := setup(t, dep, foreign)
 
-	err := h.CollectGarbage(context.Background(), dep, []osrmv1alpha1.OSRMDataset{*foreign},
+	_, err := h.CollectGarbage(context.Background(), dep, []osrmv1alpha1.OSRMDataset{*foreign},
 		GetTargetDatasetName(dep), true)
 	if err == nil {
 		t.Fatal("expected an error for an uncontrolled dataset")
@@ -498,7 +502,7 @@ func TestCollectGarbageWrapsDeleteFailure(t *testing.T) {
 		}).Build()
 	h := New(c, buildScheme(t))
 
-	err := h.CollectGarbage(context.Background(), dep, []osrmv1alpha1.OSRMDataset{*abandoned},
+	_, err := h.CollectGarbage(context.Background(), dep, []osrmv1alpha1.OSRMDataset{*abandoned},
 		GetTargetDatasetName(dep), false)
 	if !errors.Is(err, boom) {
 		t.Fatalf("error = %v, want it to wrap the delete failure", err)
