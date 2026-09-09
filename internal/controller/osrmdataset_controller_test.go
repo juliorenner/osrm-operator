@@ -140,7 +140,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 			cond := readyCondition()
 			Expect(cond).ToNot(BeNil())
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			Expect(cond.Reason).To(Equal(string(ReasonCompiling)))
+			Expect(cond.Reason).To(Equal(string(osrmv1alpha1.ReasonCompiling)))
 		})
 
 		It("marks Ready=False/BuildVolumeConflict and requeues when the build PVC is not owned", func() {
@@ -163,7 +163,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 			cond := readyCondition()
 			Expect(cond).ToNot(BeNil())
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			Expect(cond.Reason).To(Equal(string(ReasonBuildVolumeConflict)))
+			Expect(cond.Reason).To(Equal(string(osrmv1alpha1.ReasonBuildVolumeConflict)))
 		})
 
 		It("does not requeue for a terminal not-found (deleted dataset)", func() {

@@ -16,11 +16,13 @@ limitations under the License.
 
 package v1alpha1
 
-// Condition names are declared next to the API, one type per kind, the way batchv1
-// declares Job condition types: each list below is the complete set of conditions
-// that kind reports, a typed constant is the only way to name one, and every reader
-// of a resource's status — its own controller and the packages that consume it —
-// shares one definition.
+// The condition vocabulary — condition names and the reasons they carry — is part of
+// each kind's API contract: users read it from status.conditions and the printer
+// columns key on it. It is declared here, next to the types and one typed set per
+// kind, the way batchv1 declares Job condition types: each list is the complete set
+// for that kind, a typed constant is the only way to name one, and every reader of a
+// resource's status — its own controller and the packages that consume it — shares
+// one definition.
 
 // OSRMDatasetConditionName names a condition an OSRMDataset reports.
 type OSRMDatasetConditionName string
@@ -35,6 +37,30 @@ const (
 	// with Ready it disambiguates the outcome: Finished+Ready = success,
 	// Finished+!Ready = terminal failure, !Finished = still in progress.
 	ConditionFinished OSRMDatasetConditionName = "Finished"
+)
+
+// OSRMDatasetConditionReason is the reason an OSRMDataset condition carries.
+type OSRMDatasetConditionReason string
+
+const (
+	ReasonStorageClassNotFound     OSRMDatasetConditionReason = "StorageClassNotFound"
+	ReasonSnapshotAPIMissing       OSRMDatasetConditionReason = "SnapshotAPIMissing"
+	ReasonBuildVolumeSyncFailed    OSRMDatasetConditionReason = "BuildVolumeSyncFailed"
+	ReasonBuildVolumeConflict      OSRMDatasetConditionReason = "BuildVolumeConflict"
+	ReasonBuildVolumeInvalid       OSRMDatasetConditionReason = "BuildVolumeInvalid"
+	ReasonCompiling                OSRMDatasetConditionReason = "Compiling"
+	ReasonCompileJobSyncFailed     OSRMDatasetConditionReason = "CompileJobSyncFailed"
+	ReasonCompileJobConflict       OSRMDatasetConditionReason = "CompileJobConflict"
+	ReasonCompileJobFailed         OSRMDatasetConditionReason = "CompileJobFailed"
+	ReasonCompileOOMKilled         OSRMDatasetConditionReason = "CompileOOMKilled"
+	ReasonCreatingSnapshot         OSRMDatasetConditionReason = "CreatingSnapshot"
+	ReasonSnapshotClassNotFound    OSRMDatasetConditionReason = "SnapshotClassNotFound"
+	ReasonSnapshotConflict         OSRMDatasetConditionReason = "SnapshotConflict"
+	ReasonSnapshotSyncFailed       OSRMDatasetConditionReason = "SnapshotSyncFailed"
+	ReasonSnapshotFailed           OSRMDatasetConditionReason = "SnapshotFailed"
+	ReasonBuildVolumeCleanupFailed OSRMDatasetConditionReason = "BuildVolumeCleanupFailed"
+	ReasonSourceNotFound           OSRMDatasetConditionReason = "SourceNotFound"
+	ReasonSucceeded                OSRMDatasetConditionReason = "Succeeded"
 )
 
 // OSRMDeploymentConditionName names a condition an OSRMDeployment reports. There is
@@ -53,4 +79,39 @@ const (
 	// It exists so target-side state never leaks into Ready while something is
 	// served — Ready means "serving traffic".
 	DeployConditionDatasetUpToDate OSRMDeploymentConditionName = "DatasetUpToDate"
+)
+
+// OSRMDeploymentConditionReason is the reason an OSRMDeployment condition carries.
+type OSRMDeploymentConditionReason string
+
+const (
+	DeployReasonDatasetNotReady           OSRMDeploymentConditionReason = "DatasetNotReady"
+	DeployReasonDatasetFailed             OSRMDeploymentConditionReason = "DatasetFailed"
+	DeployReasonDatasetConflict           OSRMDeploymentConditionReason = "DatasetConflict"
+	DeployReasonStorageClassNotFound      OSRMDeploymentConditionReason = "StorageClassNotFound"
+	DeployReasonStorageClassMisconfigured OSRMDeploymentConditionReason = "StorageClassMisconfigured"
+	DeployReasonDeploymentConflict        OSRMDeploymentConditionReason = "DeploymentConflict"
+	DeployReasonServiceConflict           OSRMDeploymentConditionReason = "ServiceConflict"
+	DeployReasonDeploying                 OSRMDeploymentConditionReason = "Deploying"
+	DeployReasonReady                     OSRMDeploymentConditionReason = "Ready"
+
+	// DeployReasonUnavailable marks the mid-life not-Ready serving state: a
+	// previously-serving Deployment with zero available replicas. It is the only
+	// availability-driven Ready=False once something has been served — partial
+	// shortfalls are relayed in the Ready=True message instead.
+	DeployReasonUnavailable OSRMDeploymentConditionReason = "Unavailable"
+
+	// DatasetUpToDate reasons naming the swap phase (BuildingDataset, RollingOut,
+	// UpToDate) or the swap-blocking failure (TargetDatasetFailed; the shared
+	// DatasetConflict and StorageClass* reasons above cover the rest).
+	DeployReasonUpToDate            OSRMDeploymentConditionReason = "UpToDate"
+	DeployReasonBuildingDataset     OSRMDeploymentConditionReason = "BuildingDataset"
+	DeployReasonRollingOut          OSRMDeploymentConditionReason = "RollingOut"
+	DeployReasonTargetDatasetFailed OSRMDeploymentConditionReason = "TargetDatasetFailed"
+
+	// DeployReasonSwapFailed marks a swap rollout the Deployment controller gave up
+	// on: the serving pods were pointed back at the dataset they were already
+	// serving. It doubles as the retry suppression — while it is the persisted
+	// reason for the current target, the swap is not attempted again.
+	DeployReasonSwapFailed OSRMDeploymentConditionReason = "SwapFailed"
 )

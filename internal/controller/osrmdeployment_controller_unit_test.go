@@ -158,7 +158,7 @@ func getDeploy(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment) 
 }
 
 func assertDeployReadyFalse(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment,
-	wantReason OSRMDeploymentConditionReason) {
+	wantReason osrmv1alpha1.OSRMDeploymentConditionReason) {
 	t.Helper()
 	cond := deployReadyCondition(t, c, dep)
 	if cond.Status != metav1.ConditionFalse {
@@ -209,7 +209,7 @@ func builtDataset(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDataset {
 	for _, condType := range []osrmv1alpha1.OSRMDatasetConditionName{osrmv1alpha1.ConditionReady, osrmv1alpha1.ConditionFinished} {
 		meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
 			Type: string(condType), Status: metav1.ConditionTrue,
-			Reason: string(ReasonSucceeded), Message: "Dataset built",
+			Reason: string(osrmv1alpha1.ReasonSucceeded), Message: "Dataset built",
 		})
 	}
 	return ds
@@ -221,11 +221,11 @@ func failedDataset(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDataset {
 	ds := ownedDataset(dep)
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
 		Type: string(osrmv1alpha1.ConditionReady), Status: metav1.ConditionFalse,
-		Reason: string(ReasonSourceNotFound), Message: "No source extract found",
+		Reason: string(osrmv1alpha1.ReasonSourceNotFound), Message: "No source extract found",
 	})
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
 		Type: string(osrmv1alpha1.ConditionFinished), Status: metav1.ConditionTrue,
-		Reason: string(ReasonSourceNotFound), Message: "No source extract found",
+		Reason: string(osrmv1alpha1.ReasonSourceNotFound), Message: "No source extract found",
 	})
 	return ds
 }
@@ -244,7 +244,7 @@ func TestDeployReconcileStorageClassNotFound(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonStorageClassNotFound)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonStorageClassNotFound)
 
 	// Nothing downstream may exist: no dataset, no serving Deployment.
 	ds := &osrmv1alpha1.OSRMDataset{}
@@ -272,14 +272,14 @@ func TestDeployReconcileStorageClassImmediateBinding(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonStorageClassMisconfigured)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonStorageClassMisconfigured)
 	cond := deployReadyCondition(t, c, dep)
 	if !strings.Contains(cond.Message, "volumeBindingMode") {
 		t.Errorf("message %q should name the misconfigured field volumeBindingMode", cond.Message)
 	}
 	// The blocked swap is also surfaced as dataset currency: the target cannot be
 	// built until the class is corrected.
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonStorageClassMisconfigured)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonStorageClassMisconfigured)
 }
 
 func TestDeployReconcileRelaysDatasetGateReason(t *testing.T) {
@@ -291,7 +291,7 @@ func TestDeployReconcileRelaysDatasetGateReason(t *testing.T) {
 	ds := ownedDataset(dep)
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
 		Type: string(osrmv1alpha1.ConditionReady), Status: metav1.ConditionFalse,
-		Reason:  string(ReasonSnapshotClassNotFound),
+		Reason:  string(osrmv1alpha1.ReasonSnapshotClassNotFound),
 		Message: "No default VolumeSnapshotClass found",
 	})
 
@@ -306,10 +306,10 @@ func TestDeployReconcileRelaysDatasetGateReason(t *testing.T) {
 	if result != (ctrl.Result{}) {
 		t.Errorf("result = %+v, want no requeue (the dataset watch wakes us)", result)
 	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonDatasetNotReady)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetNotReady)
 	cond := deployReadyCondition(t, c, dep)
-	if !strings.Contains(cond.Message, string(ReasonSnapshotClassNotFound)) {
-		t.Errorf("message %q should relay the dataset's reason %q", cond.Message, ReasonSnapshotClassNotFound)
+	if !strings.Contains(cond.Message, string(osrmv1alpha1.ReasonSnapshotClassNotFound)) {
+		t.Errorf("message %q should relay the dataset's reason %q", cond.Message, osrmv1alpha1.ReasonSnapshotClassNotFound)
 	}
 }
 
@@ -354,7 +354,7 @@ func TestDeployReconcileCreatesDataset(t *testing.T) {
 	if got := getDeploy(t, c, dep); got.Status.Served.Dataset != "" {
 		t.Errorf("status.servedDataset = %q, want empty until serving is Ready", got.Status.Served.Dataset)
 	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonDatasetNotReady)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetNotReady)
 }
 
 func TestDeployReconcileDatasetNotReady(t *testing.T) {
@@ -372,7 +372,7 @@ func TestDeployReconcileDatasetNotReady(t *testing.T) {
 	if result != (ctrl.Result{}) {
 		t.Errorf("result = %+v, want no requeue (the dataset watch wakes us)", result)
 	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonDatasetNotReady)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetNotReady)
 	assertNoServingDeployment(t, c, dep)
 }
 
@@ -409,7 +409,7 @@ func TestDeployReconcileDatasetReadyCreatesServing(t *testing.T) {
 	}
 
 	// Fresh Deployment, no available replicas yet → Deploying.
-	assertDeployReadyFalse(t, c, dep, DeployReasonDeploying)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploying)
 }
 
 func TestDeployReconcileServingAvailable(t *testing.T) {
@@ -447,8 +447,8 @@ func TestDeployReconcileServingAvailable(t *testing.T) {
 	if cond.Status != metav1.ConditionTrue {
 		t.Errorf("Ready status = %q, want True", cond.Status)
 	}
-	if cond.Reason != string(DeployReasonReady) {
-		t.Errorf("Ready reason = %q, want %q", cond.Reason, DeployReasonReady)
+	if cond.Reason != string(osrmv1alpha1.DeployReasonReady) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, osrmv1alpha1.DeployReasonReady)
 	}
 
 	got := getDeploy(t, c, dep)
@@ -486,7 +486,7 @@ func TestDeployReconcileDatasetConflict(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonDatasetConflict)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetConflict)
 	if e := drainEvent(rec); !strings.Contains(e, string(EventDatasetConflict)) {
 		t.Errorf("event %q should mention %q", e, EventDatasetConflict)
 	}
@@ -520,10 +520,10 @@ func TestDeployReconcileDatasetFailed(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonDatasetFailed)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetFailed)
 	cond := deployReadyCondition(t, c, dep)
-	if !strings.Contains(cond.Message, string(ReasonSourceNotFound)) {
-		t.Errorf("message %q should carry the dataset's own reason %q", cond.Message, ReasonSourceNotFound)
+	if !strings.Contains(cond.Message, string(osrmv1alpha1.ReasonSourceNotFound)) {
+		t.Errorf("message %q should carry the dataset's own reason %q", cond.Message, osrmv1alpha1.ReasonSourceNotFound)
 	}
 	if e := drainEvent(rec); !strings.Contains(e, string(EventDatasetFailed)) {
 		t.Errorf("event %q should mention %q", e, EventDatasetFailed)
@@ -551,7 +551,7 @@ func TestDeployReconcileDeploymentConflict(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonDeploymentConflict)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploymentConflict)
 	if e := drainEvent(rec); !strings.Contains(e, string(EventDeploymentConflict)) {
 		t.Errorf("event %q should mention %q", e, EventDeploymentConflict)
 	}
@@ -692,14 +692,14 @@ func assertDeployReadyTrue(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRM
 	if cond.Status != metav1.ConditionTrue {
 		t.Errorf("Ready = %q (%s: %s), want True", cond.Status, cond.Reason, cond.Message)
 	}
-	if cond.Reason != string(DeployReasonReady) {
-		t.Errorf("Ready reason = %q, want %q", cond.Reason, DeployReasonReady)
+	if cond.Reason != string(osrmv1alpha1.DeployReasonReady) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, osrmv1alpha1.DeployReasonReady)
 	}
 	return cond
 }
 
 func assertDatasetUpToDate(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment,
-	wantStatus metav1.ConditionStatus, wantReason OSRMDeploymentConditionReason) *metav1.Condition {
+	wantStatus metav1.ConditionStatus, wantReason osrmv1alpha1.OSRMDeploymentConditionReason) *metav1.Condition {
 	t.Helper()
 	got := getDeploy(t, c, dep)
 	cond := meta.FindStatusCondition(got.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
@@ -761,7 +761,7 @@ func TestDeploySwapBuildWindowKeepsServing(t *testing.T) {
 	}
 
 	assertDeployReadyTrue(t, c, dep)
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
 
 	got := getDeploy(t, c, dep)
 	if got.Status.Served.Dataset != servedDS.Name ||
@@ -813,7 +813,7 @@ func TestDeploySwapRepointsToBuiltTarget(t *testing.T) {
 	}
 
 	assertDeployReadyTrue(t, c, dep)
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
 	if got := getDeploy(t, c, dep); got.Status.Served.Dataset != servedDS.Name {
 		t.Errorf("status.servedDataset = %q, want still %q while the rollout runs",
 			got.Status.Served.Dataset, servedDS.Name)
@@ -838,7 +838,7 @@ func TestDeploySwapCompletionFlipsServed(t *testing.T) {
 	}
 
 	assertDeployReadyTrue(t, c, dep)
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, DeployReasonUpToDate)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 	got := getDeploy(t, c, dep)
 	if got.Status.Served.Dataset != targetDS.Name ||
 		got.Status.Served.SourceDate != editedSourceDate ||
@@ -871,11 +871,11 @@ func TestDeploySwapTargetFailedKeepsServing(t *testing.T) {
 	}
 
 	assertDeployReadyTrue(t, c, dep)
-	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonTargetDatasetFailed)
-	if !strings.Contains(cond.Message, string(ReasonSourceNotFound)) ||
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonTargetDatasetFailed)
+	if !strings.Contains(cond.Message, string(osrmv1alpha1.ReasonSourceNotFound)) ||
 		!strings.Contains(cond.Message, targetDS.Name) {
 		t.Errorf("message %q should relay the target's name and its own reason %q",
-			cond.Message, ReasonSourceNotFound)
+			cond.Message, osrmv1alpha1.ReasonSourceNotFound)
 	}
 	if e := drainEvent(rec); !strings.Contains(e, string(EventDatasetFailed)) {
 		t.Errorf("event %q should mention %q", e, EventDatasetFailed)
@@ -914,7 +914,7 @@ func TestDeployServingEditAppliesDuringSwap(t *testing.T) {
 		t.Errorf("apply payload snapshot = %q, want still the served dataset's %q",
 			ref, snapshot.GetSnapshotName(servedDS.Name))
 	}
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
 }
 
 // Mid-life unavailability: a previously-serving Deployment with zero available
@@ -940,8 +940,8 @@ func TestDeployMidLifeUnavailable(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	assertDeployReadyFalse(t, c, dep, DeployReasonUnavailable)
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, DeployReasonUpToDate)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonUnavailable)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 }
 
 // Partial capacity: an availability shortfall with at least one replica available
@@ -973,7 +973,7 @@ func TestDeployMidLifePartialCapacityStaysReady(t *testing.T) {
 		t.Errorf("Ready message %q should relay the shortfall from the Deployment's counters (1/3)",
 			cond.Message)
 	}
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, DeployReasonUpToDate)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 }
 
 // Serving-side conflict mid-swap: ownership of the serving Deployment is unclear, so
@@ -998,7 +998,7 @@ func TestDeployMidSwapDeploymentConflictStaysReadyFalse(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonDeploymentConflict)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploymentConflict)
 	if e := drainEvent(rec); !strings.Contains(e, string(EventDeploymentConflict)) {
 		t.Errorf("event %q should mention %q", e, EventDeploymentConflict)
 	}
@@ -1024,10 +1024,10 @@ func TestDeployResolutionFallsBackToStatusServed(t *testing.T) {
 		t.Errorf("recreated Deployment snapshot = %q, want the served dataset's %q",
 			ref, snapshot.GetSnapshotName(servedDS.Name))
 	}
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
 	// The recreated Deployment has no available replicas yet: traffic is down, which
 	// is exactly the serving-side Unavailable state.
-	assertDeployReadyFalse(t, c, dep, DeployReasonUnavailable)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonUnavailable)
 }
 
 // Resolution fallback: status.servedDataset names a dataset that no longer exists —
@@ -1048,7 +1048,7 @@ func TestDeployStaleServedStatusFallsBackToInitialDeploy(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	assertDeployReadyFalse(t, c, dep, DeployReasonDatasetNotReady)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetNotReady)
 	assertNoServingDeployment(t, c, dep)
 	target := &osrmv1alpha1.OSRMDataset{}
 	if err := c.Get(ctx, types.NamespacedName{
@@ -1081,7 +1081,7 @@ func TestDeployLiveTemplateResolvesServedWithoutStatus(t *testing.T) {
 	}
 
 	assertDeployReadyTrue(t, c, dep)
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
 	got := getDeploy(t, c, dep)
 	if got.Status.Served.Dataset != servedDS.Name ||
 		got.Status.Served.SourceDate != servedDS.Spec.SourceDate ||
@@ -1123,7 +1123,7 @@ func TestDeployIncompleteRolloutDoesNotResolveTargetAsServed(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	assertDeployReadyFalse(t, c, dep, DeployReasonDeploying)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploying)
 	if got := getDeploy(t, c, dep); got.Status.Served.Dataset != "" {
 		t.Errorf("status.servedDataset = %q, want empty until the rollout onto the target completes",
 			got.Status.Served.Dataset)
@@ -1153,7 +1153,7 @@ func TestDeployMidLifeStorageClassGoneBlocksSwapOnly(t *testing.T) {
 	}
 
 	assertDeployReadyTrue(t, c, dep)
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonStorageClassNotFound)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonStorageClassNotFound)
 	target := &osrmv1alpha1.OSRMDataset{}
 	err = c.Get(ctx, types.NamespacedName{
 		Name: dataset.GetTargetDatasetName(dep), Namespace: dep.Namespace}, target)
@@ -1364,7 +1364,7 @@ func TestDeployGCSkippedOnServingConflict(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	assertDeployReadyFalse(t, c, dep, DeployReasonDeploymentConflict)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploymentConflict)
 	assertDatasetExists(t, c, stray)
 	assertDatasetExists(t, c, servedDS)
 }
@@ -1391,7 +1391,7 @@ func TestDeployMidSwapTargetConflictKeepsServing(t *testing.T) {
 	}
 
 	assertDeployReadyTrue(t, c, dep)
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonDatasetConflict)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonDatasetConflict)
 	if e := drainEvent(rec); !strings.Contains(e, string(EventDatasetConflict)) {
 		t.Errorf("event %q should mention %q", e, EventDatasetConflict)
 	}
@@ -1431,7 +1431,7 @@ func markSwapFailed(dep *osrmv1alpha1.OSRMDeployment) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionDatasetUpToDate),
 		Status:             metav1.ConditionFalse,
-		Reason:             string(DeployReasonSwapFailed),
+		Reason:             string(osrmv1alpha1.DeployReasonSwapFailed),
 		ObservedGeneration: verdictGeneration,
 		Message:            "Swap to the target dataset was given up on; serving the previous dataset",
 	})
@@ -1465,7 +1465,7 @@ func TestDeploySwapStallRevertsToServedDataset(t *testing.T) {
 			ref, snapshot.GetSnapshotName(servedDS.Name))
 	}
 	assertDeployReadyTrue(t, c, dep)
-	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonSwapFailed)
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
 	for _, want := range []string{targetDS.Name, servedDS.Name, "ProgressDeadlineExceeded",
 		"any edit retries this dataset with no rebuild"} {
 		if !strings.Contains(cond.Message, want) {
@@ -1501,7 +1501,7 @@ func TestDeploySwapFailedSuppressesRetry(t *testing.T) {
 		t.Errorf("apply payload snapshot = %q, want the served dataset's %q (no retry)",
 			ref, snapshot.GetSnapshotName(servedDS.Name))
 	}
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonSwapFailed)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
 	if e := drainEvent(rec); e != "" {
 		t.Errorf("expected no event while merely suppressed, got %q", e)
 	}
@@ -1526,7 +1526,7 @@ func TestDeploySwapFailedReleasedByUnbuiltTarget(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
 	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
 		t.Errorf("apply payload snapshot = %q, want the served dataset's %q", ref,
 			snapshot.GetSnapshotName(servedDS.Name))
@@ -1555,7 +1555,7 @@ func TestDeployStallIgnoredWhenTemplateStillOnServedDataset(t *testing.T) {
 		t.Errorf("apply payload snapshot = %q, want the target's %q (the swap should proceed)",
 			ref, snapshot.GetSnapshotName(targetDS.Name))
 	}
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
 }
 
 // The zero-updated-replicas window is exactly where a latched timeout from an
@@ -1579,7 +1579,7 @@ func TestDeployStallIgnoredWithoutAnUpdatedReplica(t *testing.T) {
 		t.Errorf("apply payload snapshot = %q, want the target's %q (no verdict yet)",
 			ref, snapshot.GetSnapshotName(targetDS.Name))
 	}
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
 }
 
 // The pass right after a revert reads the CR through the API reader, because the
@@ -1636,9 +1636,9 @@ func TestDeployInitialRolloutStallRelaysProgressReason(t *testing.T) {
 	if cond == nil {
 		t.Fatal("expected a Ready condition")
 	}
-	if cond.Reason != string(DeployReasonDeploying) {
+	if cond.Reason != string(osrmv1alpha1.DeployReasonDeploying) {
 		t.Errorf("Ready reason = %q, want %q (no new reason for the first rollout)",
-			cond.Reason, DeployReasonDeploying)
+			cond.Reason, osrmv1alpha1.DeployReasonDeploying)
 	}
 	if !strings.Contains(cond.Message, "ProgressDeadlineExceeded") {
 		t.Errorf("Deploying message %q should relay the Deployment's Progressing reason", cond.Message)
@@ -1682,7 +1682,7 @@ func TestDeploySuppressedSwapKeepsTheOriginalCause(t *testing.T) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionDatasetUpToDate),
 		Status:             metav1.ConditionFalse,
-		Reason:             string(DeployReasonSwapFailed),
+		Reason:             string(osrmv1alpha1.DeployReasonSwapFailed),
 		ObservedGeneration: verdictGeneration,
 		Message:            persisted,
 	})
@@ -1705,7 +1705,7 @@ func TestDeploySuppressedSwapKeepsTheOriginalCause(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonSwapFailed)
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
 	if cond.Message != persisted {
 		t.Errorf("SwapFailed message = %q, want the persisted verdict %q", cond.Message, persisted)
 	}
@@ -1745,7 +1745,7 @@ func TestDeploySpecEditReArmsARevertedSwap(t *testing.T) {
 		t.Errorf("apply payload snapshot = %q, want the target's %q -- a spec edit should "+
 			"re-arm the swap", ref, snapshot.GetSnapshotName(targetDS.Name))
 	}
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
 }
 
 // A verdict about one target never suppresses a swap to a different one. The target's
@@ -1774,7 +1774,7 @@ func TestDeploySwapFailedDoesNotSuppressADifferentTarget(t *testing.T) {
 		t.Errorf("apply payload snapshot = %q, want the target's %q -- the verdict named a "+
 			"different dataset", ref, snapshot.GetSnapshotName(targetDS.Name))
 	}
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonRollingOut)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
 }
 
 // Rule 2 holds everything back while a swap is pending: the served dataset must
@@ -1794,7 +1794,7 @@ func TestDeployGCRetainsServedWhileSwapPending(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, DeployReasonBuildingDataset)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
 	assertDatasetExists(t, c, servedDS)
 	assertDatasetExists(t, c, targetDS)
 }
@@ -1835,7 +1835,7 @@ func TestDeployGCRetainsTerminallyFailedDatasetWhilePending(t *testing.T) {
 	}{{osrmv1alpha1.ConditionReady, metav1.ConditionFalse}, {osrmv1alpha1.ConditionFinished, metav1.ConditionTrue}} {
 		meta.SetStatusCondition(&failed.Status.Conditions, metav1.Condition{
 			Type: string(c.typ), Status: c.status,
-			Reason: string(ReasonSourceNotFound), Message: "upstream 404",
+			Reason: string(osrmv1alpha1.ReasonSourceNotFound), Message: "upstream 404",
 		})
 	}
 	targetDS := ownedDataset(dep)

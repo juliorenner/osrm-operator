@@ -110,7 +110,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			cond := apimeta.FindStatusCondition(osrmdeployment.Status.Conditions, string(osrmv1alpha1.DeployConditionReady))
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			Expect(cond.Reason).To(Equal(string(DeployReasonStorageClassNotFound)))
+			Expect(cond.Reason).To(Equal(string(osrmv1alpha1.DeployReasonStorageClassNotFound)))
 		})
 	})
 

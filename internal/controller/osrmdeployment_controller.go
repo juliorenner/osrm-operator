@@ -51,40 +51,6 @@ type OSRMDeploymentReconciler struct {
 	Recorder       events.EventRecorder
 }
 
-type OSRMDeploymentConditionReason string
-
-const (
-	DeployReasonDatasetNotReady           OSRMDeploymentConditionReason = "DatasetNotReady"
-	DeployReasonDatasetFailed             OSRMDeploymentConditionReason = "DatasetFailed"
-	DeployReasonDatasetConflict           OSRMDeploymentConditionReason = "DatasetConflict"
-	DeployReasonStorageClassNotFound      OSRMDeploymentConditionReason = "StorageClassNotFound"
-	DeployReasonStorageClassMisconfigured OSRMDeploymentConditionReason = "StorageClassMisconfigured"
-	DeployReasonDeploymentConflict        OSRMDeploymentConditionReason = "DeploymentConflict"
-	DeployReasonServiceConflict           OSRMDeploymentConditionReason = "ServiceConflict"
-	DeployReasonDeploying                 OSRMDeploymentConditionReason = "Deploying"
-	DeployReasonReady                     OSRMDeploymentConditionReason = "Ready"
-
-	// DeployReasonUnavailable marks the mid-life not-Ready serving state: a
-	// previously-serving Deployment with zero available replicas. It is the only
-	// availability-driven Ready=False once something has been served — partial
-	// shortfalls are relayed in the Ready=True message instead.
-	DeployReasonUnavailable OSRMDeploymentConditionReason = "Unavailable"
-
-	// DatasetUpToDate reasons naming the swap phase (BuildingDataset, RollingOut,
-	// UpToDate) or the swap-blocking failure (TargetDatasetFailed; the shared
-	// DatasetConflict and StorageClass* reasons above cover the rest).
-	DeployReasonUpToDate            OSRMDeploymentConditionReason = "UpToDate"
-	DeployReasonBuildingDataset     OSRMDeploymentConditionReason = "BuildingDataset"
-	DeployReasonRollingOut          OSRMDeploymentConditionReason = "RollingOut"
-	DeployReasonTargetDatasetFailed OSRMDeploymentConditionReason = "TargetDatasetFailed"
-
-	// DeployReasonSwapFailed marks a swap rollout the Deployment controller gave up
-	// on: the serving pods were pointed back at the dataset they were already
-	// serving. It doubles as the retry suppression — while it is the persisted
-	// reason for the current target, the swap is not attempted again.
-	DeployReasonSwapFailed OSRMDeploymentConditionReason = "SwapFailed"
-)
-
 type OSRMDeploymentEvent string
 
 const (
@@ -228,8 +194,8 @@ func (r *OSRMDeploymentReconciler) readPassState(ctx context.Context,
 // (initial deploy — unchanged pre-swap semantics) and DatasetUpToDate while something
 // is served (target-side state never touches Ready mid-life).
 type targetBlocker struct {
-	readyReason    OSRMDeploymentConditionReason
-	upToDateReason OSRMDeploymentConditionReason
+	readyReason    osrmv1alpha1.OSRMDeploymentConditionReason
+	upToDateReason osrmv1alpha1.OSRMDeploymentConditionReason
 	event          OSRMDeploymentEvent // "" when the state warrants no warning event
 	message        string
 	// poll is true for terminal-until-corrected states no watch recovers from
@@ -257,8 +223,8 @@ func (r *OSRMDeploymentReconciler) prepareTargetDataset(ctx context.Context,
 	if err != nil {
 		if errors.Is(err, dataset.ErrDatasetConflict) {
 			return nil, &targetBlocker{
-				readyReason:    DeployReasonDatasetConflict,
-				upToDateReason: DeployReasonDatasetConflict,
+				readyReason:    osrmv1alpha1.DeployReasonDatasetConflict,
+				upToDateReason: osrmv1alpha1.DeployReasonDatasetConflict,
 				event:          EventDatasetConflict,
 				message:        err.Error(),
 				poll:           true,
@@ -284,8 +250,8 @@ func (r *OSRMDeploymentReconciler) checkStoragePrereqs(ctx context.Context,
 		return nil, nil
 	case errors.Is(err, storage.ErrStorageClassNotFound):
 		return &targetBlocker{
-			readyReason:    DeployReasonStorageClassNotFound,
-			upToDateReason: DeployReasonStorageClassNotFound,
+			readyReason:    osrmv1alpha1.DeployReasonStorageClassNotFound,
+			upToDateReason: osrmv1alpha1.DeployReasonStorageClassNotFound,
 			event:          EventStorageClassNotFound,
 			message:        fmt.Sprintf("StorageClass %q not found", scName),
 			poll:           true,
@@ -295,8 +261,8 @@ func (r *OSRMDeploymentReconciler) checkStoragePrereqs(ctx context.Context,
 		// class must delay binding until the pod is scheduled; Immediate binding can
 		// provision the restored disk in a zone the pod can never reach.
 		return &targetBlocker{
-			readyReason:    DeployReasonStorageClassMisconfigured,
-			upToDateReason: DeployReasonStorageClassMisconfigured,
+			readyReason:    osrmv1alpha1.DeployReasonStorageClassMisconfigured,
+			upToDateReason: osrmv1alpha1.DeployReasonStorageClassMisconfigured,
 			event:          EventStorageClassMisconfigured,
 			message: fmt.Sprintf(
 				"StorageClass %q must set volumeBindingMode: WaitForFirstConsumer for per-pod snapshot restores",
@@ -325,13 +291,13 @@ func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *targetBlocker {
 			// The relayed OOM message names the dataset's own field
 			// (spec.job.resources.limits.memory), which does not exist on the
 			// OSRMDeployment — append the field this CR's audience can edit.
-			if readyCond.Reason == string(ReasonCompileOOMKilled) {
+			if readyCond.Reason == string(osrmv1alpha1.ReasonCompileOOMKilled) {
 				msg += " (spec.dataset.job.resources.limits.memory on the OSRMDeployment)"
 			}
 		}
 		return &targetBlocker{
-			readyReason:    DeployReasonDatasetFailed,
-			upToDateReason: DeployReasonTargetDatasetFailed,
+			readyReason:    osrmv1alpha1.DeployReasonDatasetFailed,
+			upToDateReason: osrmv1alpha1.DeployReasonTargetDatasetFailed,
 			event:          EventDatasetFailed,
 			message:        msg,
 			poll:           true,
@@ -343,8 +309,8 @@ func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *targetBlocker {
 				target.Name, readyCond.Reason, readyCond.Message)
 		}
 		return &targetBlocker{
-			readyReason:    DeployReasonDatasetNotReady,
-			upToDateReason: DeployReasonBuildingDataset,
+			readyReason:    osrmv1alpha1.DeployReasonDatasetNotReady,
+			upToDateReason: osrmv1alpha1.DeployReasonBuildingDataset,
 			message:        msg,
 		}
 	}
@@ -369,14 +335,14 @@ func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
 	}
 	if !serving.RolloutComplete(deploy) {
 		r.updateSwapState(dep, nil)
-		r.setReady(dep, metav1.ConditionFalse, DeployReasonDeploying, initialDeployMessage(deploy))
+		r.setReady(dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonDeploying, initialDeployMessage(deploy))
 		// No requeue: the Owns(Deployment) watch wakes us on rollout progress.
 		return r.finishWithDatasetGC(ctx, dep, view, ctrl.Result{})
 	}
 
 	r.recordServed(dep, target)
 	r.updateSwapState(dep, nil)
-	r.setReady(dep, metav1.ConditionTrue, DeployReasonReady,
+	r.setReady(dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
 		fmt.Sprintf("Serving dataset %q", target.Name))
 	return r.finishWithDatasetGC(ctx, dep, view, ctrl.Result{})
 }
@@ -471,7 +437,7 @@ func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
 func revertedSwapCondition(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
 	cond := meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
 	if cond != nil &&
-		cond.Reason == string(DeployReasonSwapFailed) &&
+		cond.Reason == string(osrmv1alpha1.DeployReasonSwapFailed) &&
 		cond.ObservedGeneration == dep.Generation {
 		return cond
 	}
@@ -490,7 +456,7 @@ func revertingSwapBlocker(liveDeploy *appsv1.Deployment,
 		cause = fmt.Sprintf("%s: %s", reason, message)
 	}
 	return &targetBlocker{
-		upToDateReason: DeployReasonSwapFailed,
+		upToDateReason: osrmv1alpha1.DeployReasonSwapFailed,
 		event:          EventSwapReverted,
 		message: fmt.Sprintf(
 			"Swap to dataset %q was given up on (%s); serving dataset %q instead. "+
@@ -509,7 +475,7 @@ func revertingSwapBlocker(liveDeploy *appsv1.Deployment,
 // abandoned and discarding the evidence.
 func suppressedSwapBlocker(persisted *metav1.Condition) *targetBlocker {
 	return &targetBlocker{
-		upToDateReason: DeployReasonSwapFailed,
+		upToDateReason: osrmv1alpha1.DeployReasonSwapFailed,
 		message:        persisted.Message,
 		poll:           true,
 	}
@@ -540,7 +506,7 @@ func (r *OSRMDeploymentReconciler) setReadyFromServing(dep *osrmv1alpha1.OSRMDep
 	deploy *appsv1.Deployment, served *osrmv1alpha1.OSRMDataset) {
 	available := deploy.Status.AvailableReplicas
 	if available == 0 {
-		r.setReady(dep, metav1.ConditionFalse, DeployReasonUnavailable,
+		r.setReady(dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonUnavailable,
 			"No serving replicas are available")
 		return
 	}
@@ -555,12 +521,12 @@ func (r *OSRMDeploymentReconciler) setReadyFromServing(dep *osrmv1alpha1.OSRMDep
 
 	desired := serving.DesiredReplicas(deploy)
 	if available < desired {
-		r.setReady(dep, metav1.ConditionTrue, DeployReasonReady,
+		r.setReady(dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
 			fmt.Sprintf("Serving dataset %q with %d/%d desired replicas available",
 				servedName, available, desired))
 		return
 	}
-	r.setReady(dep, metav1.ConditionTrue, DeployReasonReady,
+	r.setReady(dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
 		fmt.Sprintf("Serving dataset %q", servedName))
 }
 
@@ -584,7 +550,7 @@ func (r *OSRMDeploymentReconciler) updateSwapState(dep *osrmv1alpha1.OSRMDeploym
 	blocker *targetBlocker) {
 	targetName := dataset.GetTargetDatasetName(dep)
 	if dep.Status.Served.Dataset == targetName {
-		r.setDatasetUpToDate(dep, metav1.ConditionTrue, DeployReasonUpToDate,
+		r.setDatasetUpToDate(dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate,
 			fmt.Sprintf("Serving the target dataset %q", targetName))
 		return
 	}
@@ -593,7 +559,7 @@ func (r *OSRMDeploymentReconciler) updateSwapState(dep *osrmv1alpha1.OSRMDeploym
 		r.setDatasetUpToDate(dep, metav1.ConditionFalse, blocker.upToDateReason, blocker.message)
 		return
 	}
-	r.setDatasetUpToDate(dep, metav1.ConditionFalse, DeployReasonRollingOut,
+	r.setDatasetUpToDate(dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
 		fmt.Sprintf("Rolling out target dataset %q", targetName))
 }
 
@@ -604,10 +570,10 @@ func (r *OSRMDeploymentReconciler) failServingConflict(dep *osrmv1alpha1.OSRMDep
 	err error) (ctrl.Result, error) {
 	switch {
 	case errors.Is(err, serving.ErrDeploymentConflict):
-		r.failTerminal(dep, DeployReasonDeploymentConflict, EventDeploymentConflict, err.Error())
+		r.failTerminal(dep, osrmv1alpha1.DeployReasonDeploymentConflict, EventDeploymentConflict, err.Error())
 		return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 	case errors.Is(err, serving.ErrServiceConflict):
-		r.failTerminal(dep, DeployReasonServiceConflict, EventServiceConflict, err.Error())
+		r.failTerminal(dep, osrmv1alpha1.DeployReasonServiceConflict, EventServiceConflict, err.Error())
 		return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 	}
 	return ctrl.Result{}, fmt.Errorf("syncing serving resources: %w", err)
@@ -673,7 +639,7 @@ func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
 // reason plus a warning event. The caller returns terminalRequeueAfter so the state is
 // re-checked once the operator's user fixes the cause.
 func (r *OSRMDeploymentReconciler) failTerminal(dep *osrmv1alpha1.OSRMDeployment,
-	reason OSRMDeploymentConditionReason, event OSRMDeploymentEvent, msg string) {
+	reason osrmv1alpha1.OSRMDeploymentConditionReason, event OSRMDeploymentEvent, msg string) {
 	r.setReady(dep, metav1.ConditionFalse, reason, msg)
 	r.triggerWarningEvent(dep, event, msg)
 }
@@ -687,7 +653,7 @@ func (r *OSRMDeploymentReconciler) triggerWarningEvent(dep *osrmv1alpha1.OSRMDep
 // Finished condition and no terminal derivation: a long-lived resource's "terminal"
 // states persist only until the spec or the cluster changes.
 func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment,
-	status metav1.ConditionStatus, reason OSRMDeploymentConditionReason, msg string) {
+	status metav1.ConditionStatus, reason osrmv1alpha1.OSRMDeploymentConditionReason, msg string) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionReady),
 		Reason:             string(reason),
@@ -701,7 +667,7 @@ func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment,
 // mirroring setReady's chokepoint role (ADR-0001). Only updateSwapState calls it, so
 // swap state has exactly one derivation.
 func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment,
-	status metav1.ConditionStatus, reason OSRMDeploymentConditionReason, msg string) {
+	status metav1.ConditionStatus, reason osrmv1alpha1.OSRMDeploymentConditionReason, msg string) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionDatasetUpToDate),
 		Reason:             string(reason),
