@@ -107,7 +107,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			// reports StorageClassNotFound and polls with terminalRequeueAfter.
 			Expect(result.RequeueAfter).To(Equal(terminalRequeueAfter))
 			Expect(k8sClient.Get(ctx, typeNamespacedName, osrmdeployment)).To(Succeed())
-			cond := apimeta.FindStatusCondition(osrmdeployment.Status.Conditions, string(osrmv1alpha1.ConditionReady))
+			cond := apimeta.FindStatusCondition(osrmdeployment.Status.Conditions, string(osrmv1alpha1.DeployConditionReady))
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 			Expect(cond.Reason).To(Equal(string(DeployReasonStorageClassNotFound)))

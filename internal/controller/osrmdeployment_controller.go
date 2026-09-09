@@ -469,7 +469,7 @@ func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
 // release the suppression. Without it the user fixes the real cause and the operator
 // keeps serving the old dataset until someone pays a full recompile.
 func revertedSwapCondition(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
-	cond := meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.ConditionDatasetUpToDate))
+	cond := meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
 	if cond != nil &&
 		cond.Reason == string(DeployReasonSwapFailed) &&
 		cond.ObservedGeneration == dep.Generation {
@@ -650,7 +650,7 @@ func (r *OSRMDeploymentReconciler) finishWithDatasetGC(ctx context.Context,
 // warning event and returned so the pass backs off and retries.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment, view passState) error {
-	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.ConditionDatasetUpToDate))
+	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
 	deleted, err := r.DatasetHandler.CollectGarbage(ctx, dep, view.owned,
 		dataset.GetTargetDatasetName(dep), upToDate)
 
@@ -689,7 +689,7 @@ func (r *OSRMDeploymentReconciler) triggerWarningEvent(dep *osrmv1alpha1.OSRMDep
 func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment,
 	status metav1.ConditionStatus, reason OSRMDeploymentConditionReason, msg string) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
-		Type:               string(osrmv1alpha1.ConditionReady),
+		Type:               string(osrmv1alpha1.DeployConditionReady),
 		Reason:             string(reason),
 		Message:            msg,
 		Status:             status,
@@ -703,7 +703,7 @@ func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment,
 func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment,
 	status metav1.ConditionStatus, reason OSRMDeploymentConditionReason, msg string) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
-		Type:               string(osrmv1alpha1.ConditionDatasetUpToDate),
+		Type:               string(osrmv1alpha1.DeployConditionDatasetUpToDate),
 		Reason:             string(reason),
 		Message:            msg,
 		Status:             status,

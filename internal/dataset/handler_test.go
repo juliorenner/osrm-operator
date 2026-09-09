@@ -338,7 +338,7 @@ func ownedDatasetNamed(t *testing.T, dep *osrmv1alpha1.OSRMDeployment, name stri
 	return ds
 }
 
-func withCondition(ds *osrmv1alpha1.OSRMDataset, condType osrmv1alpha1.ConditionType,
+func withCondition(ds *osrmv1alpha1.OSRMDataset, condType osrmv1alpha1.OSRMDatasetConditionName,
 	status metav1.ConditionStatus) *osrmv1alpha1.OSRMDataset {
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
 		Type: string(condType), Status: status, Reason: "Test", Message: "test",
