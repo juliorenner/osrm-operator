@@ -55,7 +55,7 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeploy
 	}
 
 	payload, phase, detail := decideSwap(dep, served, target, live)
-	outcome := ServingOutcome{Phase: phase, FailureDetail: detail, Served: served}
+	outcome := ServingOutcome{Phase: phase, FailureDetail: detail, Served: served, Applied: payload}
 	if payload == nil {
 		return outcome, nil
 	}
@@ -68,16 +68,15 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeploy
 // resolveServed returns the dataset the pods run now, or nil when nothing is served.
 // The live pod template's snapshot reference is the primary source; the recorded
 // status.served.dataset is the fallback (e.g. after the Deployment was deleted).
-// Either way the candidate must be servable (see servableDataset): a payload is never
-// built from a dataset that is gone, foreign, or — deleted by hand and recreated under
-// the same name — not built yet.
+// Either way the dataset must be ours and built (see getBuiltDataset), so a dataset
+// that is gone, foreign, or recreated by hand and not built yet is never served.
 func (h *ServingHandler) resolveServed(ctx context.Context, dep *v1alpha1.OSRMDeployment,
 	live *appsv1.Deployment) (*v1alpha1.OSRMDataset, error) {
 	ds, err := h.datasetServedByDeployment(ctx, dep, live)
 	if err != nil || ds != nil {
 		return ds, err
 	}
-	return h.servableDataset(ctx, dep, dep.Status.Served.Dataset)
+	return h.getBuiltDataset(ctx, dep, dep.Status.Served.Dataset)
 }
 
 // datasetServedByDeployment maps the live serving Deployment's pod-template snapshot
@@ -94,7 +93,7 @@ func (h *ServingHandler) datasetServedByDeployment(ctx context.Context,
 	if !ok {
 		return nil, nil
 	}
-	ds, err := h.servableDataset(ctx, dep, snapshotName)
+	ds, err := h.getBuiltDataset(ctx, dep, snapshotName)
 	if err != nil || ds == nil || snapshot.GetSnapshotName(ds.Name) != snapshotName {
 		return nil, err
 	}
@@ -108,10 +107,9 @@ func (h *ServingHandler) datasetServedByDeployment(ctx context.Context,
 	return ds, nil
 }
 
-// servableDataset returns the dataset called name when the serving pods can run
-// from it — it exists, is controlled by dep, and its build succeeded, so its
-// VolumeSnapshot exists — and nil otherwise.
-func (h *ServingHandler) servableDataset(ctx context.Context, dep *v1alpha1.OSRMDeployment,
+// getBuiltDataset returns the dataset called name if it exists, is ours, and its
+// build succeeded (so its VolumeSnapshot exists); nil otherwise.
+func (h *ServingHandler) getBuiltDataset(ctx context.Context, dep *v1alpha1.OSRMDeployment,
 	name string) (*v1alpha1.OSRMDataset, error) {
 	ds, err := h.k8s.getOwnedDataset(ctx, dep, name)
 	if err != nil || ds == nil {
@@ -157,16 +155,12 @@ func (h *ServingHandler) apply(ctx context.Context, dep *v1alpha1.OSRMDeployment
 	return deploy, nil
 }
 
-// RolloutComplete reports whether the Deployment's rollout has fully converged on its
-// current pod template, mirroring the conditions `kubectl rollout status` uses for
-// completion. Availability alone is not enough: with maxUnavailable 0, old-ReplicaSet
-// pods keep AvailableReplicas >= desired through the whole rollout, so a dataset swap
-// would look complete while pods still serve the old dataset. Completion therefore
-// also requires every replica to be updated to the current spec (UpdatedReplicas) and
-// old/surge pods to be gone (Replicas == desired). This single predicate feeds both
-// the serving phase and the release decision that gates snapshot garbage collection —
-// one owner, so the two can never diverge on what "rolled out" means. Nil-safe: no
-// Deployment means nothing has rolled out.
+// RolloutComplete checks the same conditions `kubectl rollout status` waits for.
+// Availability alone is not enough: with maxUnavailable 0, old pods keep
+// AvailableReplicas at the desired count for the whole rollout, so a dataset swap
+// can look done while pods still serve the old dataset. So every replica must be
+// on the new template (UpdatedReplicas) and no old pod may be left (Replicas ==
+// desired). Nil-safe: no Deployment means nothing has rolled out.
 func RolloutComplete(deploy *appsv1.Deployment) bool {
 	if deploy == nil {
 		return false
@@ -178,21 +172,12 @@ func RolloutComplete(deploy *appsv1.Deployment) bool {
 		deploy.Status.AvailableReplicas >= desired
 }
 
-// RolloutStalled reports whether the Deployment's *current* rollout has been given
-// up on by the Deployment controller. Reading the ProgressDeadlineExceeded condition
-// alone is not enough, because the condition belongs to the Deployment rather than to
-// a rollout: upstream latches it (DeploymentTimedOut short-circuits on its own reason)
-// and only clears it once replica counters move upward, which a pod-template repoint
-// momentarily prevents — the new ReplicaSet reports zero replicas until its first pod
-// object exists. A timeout from an earlier, unrelated event therefore survives into
-// the next swap, and the very status write that latches it is what wakes this
-// controller's Deployment watch. Two further clauses scope the verdict: the Deployment
-// must have observed the current template, and at least one pod object must exist for
-// it — once one does, upstream has re-evaluated and cleared any stale timeout, so a
-// timeout still standing belongs to this rollout. Available replicas are deliberately
-// not consulted: a stalled rollout still has the previous ReplicaSet's replicas
-// available, which is precisely why the deployment stays Ready. Nil-safe: the
-// serving Deployment is absent until the first apply.
+// RolloutStalled reports whether the current rollout was given up on. A stale
+// "timed out" condition from an earlier rollout can survive until new pods appear,
+// so it only counts once the Deployment has seen the new template and at least one
+// of its pods exists. Available replicas are ignored on purpose: a stalled rollout
+// still has old pods available, which is exactly why the deployment stays Ready
+// while stuck. Nil-safe: the serving Deployment is absent until the first apply.
 func RolloutStalled(deploy *appsv1.Deployment) bool {
 	if deploy == nil {
 		return false

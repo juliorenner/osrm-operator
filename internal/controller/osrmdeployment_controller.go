@@ -99,12 +99,9 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	logger.Info("Reconciling OSRMDeployment")
 
-	// Read through the API reader, never the cache. The serving apply happens before
-	// the deferred status patch below, so the Deployment's watch event can wake the
-	// next pass before that patch reaches the informer. A stale CR would hide a
-	// just-written SwapFailed — the pass would repoint at the dataset that just
-	// failed — and, because the patch base is a MergeFrom of that stale object with
-	// no optimistic lock, would silently overwrite the verdict it failed to see.
+	// Read with the API reader, not the cache: the cache can still show the old status
+	// right after a pass wrote SwapFailed. A stale read would retry the same failed
+	// swap, and its status patch would silently overwrite the verdict it never saw.
 	dep := &osrmv1alpha1.OSRMDeployment{}
 	if err := r.APIReader.Get(ctx, req.NamespacedName, dep); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -153,12 +150,14 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Step 3 — status. The served triple flips only on a completed rollout, and
 	// DatasetUpToDate compares recorded names, so a completed swap reads as up to
 	// date in the same pass.
-	if applied := appliedDataset(target, outcome); applied != nil && serving.RolloutComplete(outcome.Deploy) {
-		r.recordServed(dep, applied)
+	if serving.RolloutComplete(outcome.Deploy) {
+		r.recordServed(dep, outcome.Applied)
 	}
-	r.setDatasetUpToDate(dep, classifySwapState(dep, target, outcome))
+	r.setDatasetUpToDate(dep, classifyDatasetUpToDate(dep, target, outcome))
 	r.setReady(dep, classifyReady(dep, target, outcome))
-	r.warn(dep, target, outcome)
+	if event, message := warningFor(dep, target, outcome); event != "" {
+		r.triggerWarningEvent(dep, event, message)
+	}
 
 	// Step 4 — garbage-collect superseded datasets, then poll only for the states no
 	// watch recovers from.
@@ -176,21 +175,9 @@ type deployCondition struct {
 	message string
 }
 
-// appliedDataset returns the dataset the serving pass applied: the target while the
-// swap proceeds, the served dataset otherwise, nil when nothing was applied.
-func appliedDataset(target dataset.TargetOutcome, outcome serving.ServingOutcome) *osrmv1alpha1.OSRMDataset {
-	if outcome.Phase == serving.SwapProceeding {
-		return target.Dataset
-	}
-	return outcome.Served
-}
-
-// classifySwapState derives DatasetUpToDate: True when the recorded served dataset is
-// the target; otherwise why the target is not served yet — its own phase first, then
-// a swap given up on — or RollingOut while nothing blocks and the rollout has not
-// completed. It compares recorded names, never resolved objects, so a completed swap
-// reads as up to date in the pass that recorded it.
-func classifySwapState(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
+// classifyDatasetUpToDate sets DatasetUpToDate. It compares dataset names, not
+// live objects, so a swap that finished this pass already reads as up to date.
+func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
 	outcome serving.ServingOutcome) deployCondition {
 	targetName := dataset.GetTargetDatasetName(dep)
 	switch {
@@ -198,7 +185,7 @@ func classifySwapState(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOu
 		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate,
 			fmt.Sprintf("Serving the target dataset %q", targetName)}
 	case target.Phase != dataset.TargetReady:
-		return deployCondition{metav1.ConditionFalse, swapReason(target.Phase), targetMessage(dep, target)}
+		return deployCondition{metav1.ConditionFalse, upToDateReason(target.Phase), targetMessage(dep, target)}
 	case outcome.Phase == serving.SwapFailed:
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed, swapFailedMessage(dep, outcome)}
 	}
@@ -206,10 +193,9 @@ func classifySwapState(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOu
 		fmt.Sprintf("Rolling out target dataset %q", targetName)}
 }
 
-// classifyReady derives Ready. While something is served, Ready reflects only the
-// serving side, the Deployment's own counters; target-side state lives on
-// DatasetUpToDate. While nothing is served the target is all there is to report:
-// why it is not ready, then the first rollout's progress.
+// classifyReady sets Ready. Once something is served, only the serving Deployment's
+// own counts matter; dataset currency is DatasetUpToDate's job. Before anything is
+// served, Ready explains why not.
 func classifyReady(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
 	outcome serving.ServingOutcome) deployCondition {
 	recorded := dep.Status.Served.Dataset
@@ -226,12 +212,12 @@ func classifyReady(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcom
 		fmt.Sprintf("Serving dataset %q", recorded)}
 }
 
-// swapReason is the DatasetUpToDate reason for a target that is not ready.
-func swapReason(phase dataset.TargetPhase) osrmv1alpha1.OSRMDeploymentConditionReason {
+// upToDateReason is the DatasetUpToDate reason for a target that is not ready.
+func upToDateReason(phase dataset.TargetPhase) osrmv1alpha1.OSRMDeploymentConditionReason {
 	switch phase {
 	case dataset.TargetStorageClassNotFound:
 		return osrmv1alpha1.DeployReasonStorageClassNotFound
-	case dataset.TargetStorageClassNotWFFC:
+	case dataset.TargetStorageClassMisconfigured:
 		return osrmv1alpha1.DeployReasonStorageClassMisconfigured
 	case dataset.TargetConflict:
 		return osrmv1alpha1.DeployReasonDatasetConflict
@@ -250,7 +236,7 @@ func firstServeReason(phase dataset.TargetPhase) osrmv1alpha1.OSRMDeploymentCond
 	case dataset.TargetFailed:
 		return osrmv1alpha1.DeployReasonDatasetFailed
 	}
-	return swapReason(phase)
+	return upToDateReason(phase)
 }
 
 // targetMessage explains why the target is not ready. Build messages relay the
@@ -261,7 +247,7 @@ func targetMessage(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcom
 	switch target.Phase {
 	case dataset.TargetStorageClassNotFound:
 		return fmt.Sprintf("StorageClass %q not found", dep.Spec.Storage.StorageClassName)
-	case dataset.TargetStorageClassNotWFFC:
+	case dataset.TargetStorageClassMisconfigured:
 		// Snapshot-per-pod restores the dataset volume where each pod lands, so the
 		// class must delay binding until the pod is scheduled; Immediate binding can
 		// provision the restored disk in a zone the pod can never reach.
@@ -294,10 +280,10 @@ func failedTargetMessage(name string, ready *metav1.Condition) string {
 	return msg
 }
 
-// swapFailedMessage explains a swap that was given up on. The pass that gives it up
-// composes the message from the outcome's detail; later passes keep the persisted
-// message verbatim, since recomputing it would name the successful rollout back as
-// the reason the swap was abandoned.
+// swapFailedMessage explains why the swap was abandoned. The pass that abandons it
+// builds the message from outcome.FailureDetail; later passes reuse the saved
+// message as is, since recomputing it would describe the successful revert as the
+// reason for the failure.
 func swapFailedMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
 	if outcome.FailureDetail != "" {
 		return revertMessage(dep, outcome)
@@ -321,18 +307,17 @@ func revertMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutc
 }
 
 func initialDeployMessage(deploy *appsv1.Deployment) string {
-	if reason, message := serving.RolloutProgress(deploy); serving.RolloutStalled(deploy) {
-		return fmt.Sprintf("The serving Deployment is not progressing (%s: %s)", reason, message)
+	if !serving.RolloutStalled(deploy) {
+		return "Waiting for the serving Deployment to become available"
 	}
-	return "Waiting for the serving Deployment to become available"
+	reason, message := serving.RolloutProgress(deploy)
+	return fmt.Sprintf("The serving Deployment is not progressing (%s: %s)", reason, message)
 }
 
-// classifyServingReady is Ready while something is served, derived from the applied
-// Deployment's own counters: zero available replicas is the only availability-driven
-// not-Ready state (reason Unavailable); a partial shortfall keeps Ready=True and
-// relays the counters in the message — relayed, never recomputed into a new field.
-// The served name is the recorded one, falling back to the resolved dataset when the
-// status was never recorded.
+// classifyServingReady sets Ready while something is served. Only zero available
+// replicas counts as not ready; a partial shortfall still reports Ready=True with the
+// replica counts in the message. The served name falls back to the resolved dataset
+// only when status was never recorded.
 func classifyServingReady(deploy *appsv1.Deployment, served *osrmv1alpha1.OSRMDataset,
 	recorded string) deployCondition {
 	available := deploy.Status.AvailableReplicas
@@ -367,18 +352,18 @@ func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment
 	dep.Status.ServiceName = serving.GetServiceName(dep)
 }
 
-// warn emits the pass's warning event, if any: a target the user must fix, or a
-// swap given up on in this very pass. A target that is not ready keeps the swap
-// blocked, so the two never apply at once.
-func (r *OSRMDeploymentReconciler) warn(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
-	outcome serving.ServingOutcome) {
+// warningFor is the warning event of this pass and its message, or "" when there is
+// none: a target the user must fix, or a swap abandoned in this very pass. A target
+// that is not ready always blocks the swap, so the two never happen together.
+func warningFor(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
+	outcome serving.ServingOutcome) (OSRMDeploymentEvent, string) {
 	if event := targetEvent(target.Phase); event != "" {
-		r.triggerWarningEvent(dep, event, targetMessage(dep, target))
-		return
+		return event, targetMessage(dep, target)
 	}
 	if outcome.Phase == serving.SwapFailed && outcome.FailureDetail != "" {
-		r.triggerWarningEvent(dep, EventSwapReverted, revertMessage(dep, outcome))
+		return EventSwapReverted, revertMessage(dep, outcome)
 	}
+	return "", ""
 }
 
 // targetEvent is the warning event for a target phase the user must act on, or ""
@@ -387,7 +372,7 @@ func targetEvent(phase dataset.TargetPhase) OSRMDeploymentEvent {
 	switch phase {
 	case dataset.TargetStorageClassNotFound:
 		return EventStorageClassNotFound
-	case dataset.TargetStorageClassNotWFFC:
+	case dataset.TargetStorageClassMisconfigured:
 		return EventStorageClassMisconfigured
 	case dataset.TargetConflict:
 		return EventDatasetConflict

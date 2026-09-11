@@ -39,6 +39,9 @@ type ServingOutcome struct {
 	FailureDetail string
 	// Served is the dataset the pods run now; nil when nothing is served yet.
 	Served *v1alpha1.OSRMDataset
+	// Applied is the dataset the Deployment was applied for this pass; nil when
+	// nothing was applied.
+	Applied *v1alpha1.OSRMDataset
 	// Deploy is the server's view of the applied serving Deployment, carrying the
 	// live rollout counters; nil when nothing was applied.
 	Deploy *appsv1.Deployment

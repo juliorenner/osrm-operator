@@ -43,7 +43,7 @@ This ADR says how a controller and its handlers split the work.
 7. **Handlers do not log.** They return what they did (for example the datasets they deleted) and
    the controller narrates.
 8. **Controller classifiers are small flat switches over the handler outcomes**, one per output:
-   `classifySwapState`, `classifyReady`, `warn`, `requeueFor`. Each returns a named value type
+   `classifyDatasetUpToDate`, `classifyReady`, `warningFor`, `requeueFor`. Each returns a named value type
    (`deployCondition`) or acts directly. No struct carries "the reason, message, event and poll" across
    the pass; each output reads the outcomes at the point it is written.
 9. **One term per concept.** `dep` the OSRMDeployment, `ds` a dataset, `served` / `target` /

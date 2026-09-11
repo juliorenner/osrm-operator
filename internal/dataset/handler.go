@@ -42,11 +42,9 @@ func New(c client.Client, s *runtime.Scheme) *Handler {
 	return &Handler{newK8sHandler(c, s), storage.New(c, s)}
 }
 
-// ListOwned returns the OSRMDatasets this OSRMDeployment controller-owns: selected by
-// the deployment label its creations are stamped with (see BuildTargetDataset), then
-// verified with IsControlledBy — a label alone is client-forgeable and must never make
-// a foreign dataset eligible for serving or garbage collection (ADR-0008's
-// verify-before-adopt rule).
+// ListOwned finds this OSRMDeployment's datasets by label, then re-checks each with
+// IsControlledBy. A label can be faked by any client, so only that check may make
+// a dataset eligible for serving or garbage collection (ADR-0008).
 func (h *Handler) ListOwned(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment) ([]osrmv1alpha1.OSRMDataset, error) {
 	list, err := h.k8s.listDatasets(ctx, dep.Namespace, osrmv1alpha1.DeploymentLabels(dep.Name))
@@ -63,14 +61,12 @@ func (h *Handler) ListOwned(ctx context.Context,
 	return owned, nil
 }
 
-// Delete removes an owned OSRMDataset — the garbage-collection primitive for
-// superseded dataset generations. Control is re-verified immediately before the
-// delete: a label alone is client-forgeable, and a dataset this OSRMDeployment does
-// not control must never be deleted no matter how it is labeled. The delete itself
-// is UID-preconditioned, so a same-named dataset recreated after that verification
-// can never be deleted in its place. Idempotent: an already-deleted (or recreated)
-// dataset is success, so reconcile retries are safe. The dataset's compile Job and
-// VolumeSnapshot cascade with it via owner references — no finalizers (ADR-0009).
+// Delete removes one dataset this OSRMDeployment owns. Ownership is re-checked right
+// before the delete, because a label can be faked by any client (ADR-0008), and the
+// delete is UID-preconditioned so a dataset recreated under the same name right
+// after that check cannot be deleted by mistake. An already-gone dataset counts as
+// success, so retries are safe. The compile Job and VolumeSnapshot cascade with it
+// through owner references (ADR-0009).
 func (h *Handler) Delete(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) error {
 	if !metav1.IsControlledBy(ds, dep) {
@@ -92,9 +88,9 @@ const (
 	// TargetStorageClassNotFound: the referenced StorageClass does not exist. Nothing
 	// is created — a dataset that cannot be served is not worth a multi-hour build.
 	TargetStorageClassNotFound TargetPhase = "StorageClassNotFound"
-	// TargetStorageClassNotWFFC: the StorageClass exists but does not bind
+	// TargetStorageClassMisconfigured: the StorageClass exists but does not bind
 	// WaitForFirstConsumer, which per-pod snapshot restores need. Nothing is created.
-	TargetStorageClassNotWFFC TargetPhase = "StorageClassNotWFFC"
+	TargetStorageClassMisconfigured TargetPhase = "StorageClassMisconfigured"
 	// TargetConflict: a dataset already exists under the target's name and is not
 	// controlled by this OSRMDeployment. It is never adopted (ADR-0008).
 	TargetConflict TargetPhase = "Conflict"
@@ -126,12 +122,11 @@ func (o TargetOutcome) Servable() *osrmv1alpha1.OSRMDataset {
 	return nil
 }
 
-// Reconcile drives the OSRMDeployment's target dataset: the serving storage
-// prerequisite first, then get-or-create under the deterministic name, then the
-// build phase. Get-or-create is idempotent by construction; a same-named dataset this
-// deployment does not own is a conflict, never an adoption. The prerequisite is
-// checked here, before anything is created, so a dataset that could never be served
-// is never built; the check itself lives with the storage package (ADR-0002).
+// Reconcile checks the serving StorageClass before creating anything, so a dataset
+// that could never be served is never built (the check itself lives in the storage
+// package, ADR-0002). Then it gets or creates the target dataset under its
+// deterministic name. A same-named dataset we do not own is a conflict, never an
+// adoption.
 func (h *Handler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment) (TargetOutcome, error) {
 	scName := dep.Spec.Storage.StorageClassName
 	err := h.storage.CheckServingStorageClass(ctx, scName)
@@ -139,7 +134,7 @@ func (h *Handler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDeploymen
 	case errors.Is(err, storage.ErrStorageClassNotFound):
 		return TargetOutcome{Phase: TargetStorageClassNotFound}, nil
 	case errors.Is(err, storage.ErrStorageClassNotWFFC):
-		return TargetOutcome{Phase: TargetStorageClassNotWFFC}, nil
+		return TargetOutcome{Phase: TargetStorageClassMisconfigured}, nil
 	case err != nil:
 		return TargetOutcome{}, fmt.Errorf("checking storage class %q: %w", scName, err)
 	}

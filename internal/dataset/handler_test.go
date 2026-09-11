@@ -558,8 +558,8 @@ func TestReconcileStoragePrerequisitePhases(t *testing.T) {
 	mode := storagev1.VolumeBindingImmediate
 	immediate.VolumeBindingMode = &mode
 	notWFFC := setup(t, dep, immediate)
-	if target, err := notWFFC.Reconcile(ctx, dep); err != nil || target.Phase != TargetStorageClassNotWFFC {
-		t.Errorf("Immediate binding: outcome = %+v, err = %v, want StorageClassNotWFFC", target, err)
+	if target, err := notWFFC.Reconcile(ctx, dep); err != nil || target.Phase != TargetStorageClassMisconfigured {
+		t.Errorf("Immediate binding: outcome = %+v, err = %v, want StorageClassMisconfigured", target, err)
 	}
 }
 
