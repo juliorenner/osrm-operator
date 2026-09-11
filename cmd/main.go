@@ -204,7 +204,6 @@ func main() {
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		Scheme:         mgr.GetScheme(),
-		StorageHandler: storageHandler,
 		DatasetHandler: dataset.New(mgr.GetClient(), mgr.GetScheme()),
 		ServingHandler: serving.New(mgr.GetClient()),
 		Recorder:       mgr.GetEventRecorder("osrmdeployment-controller"),

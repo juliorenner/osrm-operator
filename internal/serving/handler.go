@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/dataset"
+	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,69 +33,138 @@ func New(c client.Client) *ServingHandler {
 	return &ServingHandler{newK8sHandler(c)}
 }
 
-// GetServingDeployment fetches the OSRMDeployment's serving Deployment through the
-// cached client — the reconcile-path read that feeds served-dataset resolution
-// (matching the live pod template's snapshot reference against the owned datasets).
-// found is false when the Deployment does not exist.
-func (h *ServingHandler) GetServingDeployment(ctx context.Context,
-	osrmDeployment *v1alpha1.OSRMDeployment) (deploy *appsv1.Deployment, found bool, err error) {
-	key := client.ObjectKey{Name: GetServingName(osrmDeployment), Namespace: osrmDeployment.Namespace}
-	return h.k8s.getDeployment(ctx, key)
+// Reconcile runs the Deployment-side pass for an OSRMDeployment: read the live
+// serving Deployment, resolve what it serves, decide the swap toward target, and
+// apply the chosen dataset when there is one. target is the dataset the deployment
+// may swap to this pass, or nil when there is none; why is the controller's concern,
+// and it is the one input serving cannot derive from the CR (the storage
+// prerequisite is not a property of the dataset). The Deployment and Service are
+// server-side applied toward the built spec on every pass (ADR-0011). Same-named
+// resources not owned by the OSRMDeployment are never adopted (ErrDeploymentConflict
+// / ErrServiceConflict).
+func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeployment,
+	target *v1alpha1.OSRMDataset) (ServingOutcome, error) {
+	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
+	live, _, err := h.k8s.getDeployment(ctx, key)
+	if err != nil {
+		return ServingOutcome{}, fmt.Errorf("retrieving serving deployment: %w", err)
+	}
+	served, err := h.resolveServed(ctx, dep, live)
+	if err != nil {
+		return ServingOutcome{}, fmt.Errorf("resolving served dataset: %w", err)
+	}
+
+	payload, phase, detail := decideSwap(dep, served, target, live)
+	outcome := ServingOutcome{Phase: phase, FailureDetail: detail, Served: served, Applied: payload}
+	if payload == nil {
+		return outcome, nil
+	}
+	if outcome.Deploy, err = h.apply(ctx, dep, payload, live); err != nil {
+		return ServingOutcome{}, err
+	}
+	return outcome, nil
 }
 
-// Reconcile ensures the serving Deployment and Service exist and match the desired
-// state derived from the OSRMDeployment and the dataset to serve, and returns the
-// applied Deployment — the server's merged view, carrying the live status counters —
-// so the controller derives rollout and availability state (RolloutComplete, available
-// replicas) without a second, possibly stale, read. currentDeploy/deployFound are the
-// caller's pre-fetched view of the serving Deployment (GetServingDeployment), so a
-// pass reads it once and the ownership guard judges the same object every other step
-// saw. Both resources are server-side applied toward the built spec on every pass —
-// the explicit serving carve-out from ADR-0008's write-once rule (ADR-0011) — so
-// drift on operator-asserted fields is corrected. Same-named resources not owned by
-// the OSRMDeployment are never adopted (ErrDeploymentConflict / ErrServiceConflict).
-func (h *ServingHandler) Reconcile(ctx context.Context, osrmDeployment *v1alpha1.OSRMDeployment,
-	ds *v1alpha1.OSRMDataset, currentDeploy *appsv1.Deployment,
-	deployFound bool) (*appsv1.Deployment, error) {
-	// Force ownership only over an object the guard verified as ours: on the
-	// not-found branch an unforced apply still creates the object, but a foreign
-	// same-named object raced in between the cached read and the apply fails with
-	// an apply conflict instead of being silently adopted (ADR-0011).
-	if deployFound && !metav1.IsControlledBy(currentDeploy, osrmDeployment) {
+// resolveServed returns the dataset the pods run now, or nil when nothing is served.
+// The live pod template's snapshot reference is the primary source; the recorded
+// status.served.dataset is the fallback (e.g. after the Deployment was deleted).
+// Either way the dataset must be ours and built (see getBuiltDataset), so a dataset
+// that is gone, foreign, or recreated by hand and not built yet is never served.
+func (h *ServingHandler) resolveServed(ctx context.Context, dep *v1alpha1.OSRMDeployment,
+	live *appsv1.Deployment) (*v1alpha1.OSRMDataset, error) {
+	ds, err := h.datasetServedByDeployment(ctx, dep, live)
+	if err != nil || ds != nil {
+		return ds, err
+	}
+	return h.getBuiltDataset(ctx, dep, dep.Status.Served.Dataset)
+}
+
+// datasetServedByDeployment maps the live serving Deployment's pod-template snapshot
+// reference to the dataset it restores from, or nil when the Deployment is absent,
+// foreign, or references no servable dataset of ours. A VolumeSnapshot is named after
+// its dataset, so the reference names the dataset; checking the name back through
+// snapshot.GetSnapshotName keeps this reader and the snapshot writer agreeing.
+func (h *ServingHandler) datasetServedByDeployment(ctx context.Context,
+	dep *v1alpha1.OSRMDeployment, live *appsv1.Deployment) (*v1alpha1.OSRMDataset, error) {
+	if live == nil || !metav1.IsControlledBy(live, dep) {
+		return nil, nil
+	}
+	snapshotName, ok := ServedSnapshotName(live)
+	if !ok {
+		return nil, nil
+	}
+	ds, err := h.getBuiltDataset(ctx, dep, snapshotName)
+	if err != nil || ds == nil || snapshot.GetSnapshotName(ds.Name) != snapshotName {
+		return nil, err
+	}
+	// The pod template repoints to the target at apply time, before any target pod
+	// runs; with maxUnavailable 0 the old ReplicaSet keeps serving the previous
+	// dataset until the rollout completes. Only a completed rollout makes the
+	// template's dataset the served one — until then the recorded one is.
+	if ds.Name == dataset.GetTargetDatasetName(dep) && !RolloutComplete(live) {
+		return nil, nil
+	}
+	return ds, nil
+}
+
+// getBuiltDataset returns the dataset called name if it exists, is ours, and its
+// build succeeded (so its VolumeSnapshot exists); nil otherwise.
+func (h *ServingHandler) getBuiltDataset(ctx context.Context, dep *v1alpha1.OSRMDeployment,
+	name string) (*v1alpha1.OSRMDataset, error) {
+	ds, err := h.k8s.getOwnedDataset(ctx, dep, name)
+	if err != nil || ds == nil {
+		return nil, err
+	}
+	if phase, _ := dataset.BuildPhaseOf(ds); phase != dataset.BuildSucceeded {
+		return nil, nil
+	}
+	return ds, nil
+}
+
+// apply reconciles the serving Deployment and Service toward the spec built from ds
+// and returns the applied Deployment — the server's merged view, carrying the live
+// rollout counters, so the caller needs no second, possibly stale, read. live is the
+// serving Deployment as read at the start of the pass, so the ownership guard judges
+// the same object every other step saw.
+func (h *ServingHandler) apply(ctx context.Context, dep *v1alpha1.OSRMDeployment,
+	ds *v1alpha1.OSRMDataset, live *appsv1.Deployment) (*appsv1.Deployment, error) {
+	// Force ownership only over an object verified as ours: with no object an
+	// unforced apply still creates it, and a foreign same-named object that raced in
+	// between the read and the apply fails with an apply conflict instead of being
+	// silently adopted (ADR-0011).
+	if live != nil && !metav1.IsControlledBy(live, dep) {
 		return nil, ErrDeploymentConflict
 	}
-	forceDeploy := deployFound // verified ours above, so we may force-take ownership of its fields
-	deploy, err := h.k8s.applyDeployment(ctx, osrmDeployment, ds, forceDeploy)
+	deploy, err := h.k8s.applyDeployment(ctx, dep, ds, live != nil)
 	if err != nil {
 		return nil, fmt.Errorf("applying deployment: %w", err)
 	}
 
-	svcKey := client.ObjectKey{Name: GetServiceName(osrmDeployment), Namespace: osrmDeployment.Namespace}
-	currentSvc, svcFound, err := h.k8s.getService(ctx, svcKey)
+	svcKey := client.ObjectKey{Name: GetServiceName(dep), Namespace: dep.Namespace}
+	svc, exists, err := h.k8s.getService(ctx, svcKey)
 	if err != nil {
 		return nil, fmt.Errorf("retrieving service: %w", err)
 	}
-	if svcFound && !metav1.IsControlledBy(currentSvc, osrmDeployment) {
+	if exists && !metav1.IsControlledBy(svc, dep) {
 		return nil, ErrServiceConflict
 	}
-	forceSvc := svcFound // verified ours above, so we may force-take ownership of its fields
-	if err := h.k8s.applyService(ctx, osrmDeployment, forceSvc); err != nil {
+	if err := h.k8s.applyService(ctx, dep, exists); err != nil {
 		return nil, fmt.Errorf("applying service: %w", err)
 	}
 
 	return deploy, nil
 }
 
-// RolloutComplete reports whether the Deployment's rollout has fully converged on its
-// current pod template, mirroring the conditions `kubectl rollout status` uses for
-// completion. Availability alone is not enough: with maxUnavailable 0, old-ReplicaSet
-// pods keep AvailableReplicas >= desired through the whole rollout, so a dataset swap
-// would look complete while pods still serve the old dataset. Completion therefore
-// also requires every replica to be updated to the current spec (UpdatedReplicas) and
-// old/surge pods to be gone (Replicas == desired). This single predicate feeds both
-// the serving phase and the release decision that gates snapshot garbage collection —
-// one owner, so the two can never diverge on what "rolled out" means.
+// RolloutComplete checks the same conditions `kubectl rollout status` waits for.
+// Availability alone is not enough: with maxUnavailable 0, old pods keep
+// AvailableReplicas at the desired count for the whole rollout, so a dataset swap
+// can look done while pods still serve the old dataset. So every replica must be
+// on the new template (UpdatedReplicas) and no old pod may be left (Replicas ==
+// desired). Nil-safe: no Deployment means nothing has rolled out.
 func RolloutComplete(deploy *appsv1.Deployment) bool {
+	if deploy == nil {
+		return false
+	}
 	desired := DesiredReplicas(deploy)
 	return deploy.Status.ObservedGeneration >= deploy.Generation &&
 		deploy.Status.UpdatedReplicas >= desired &&
@@ -101,21 +172,12 @@ func RolloutComplete(deploy *appsv1.Deployment) bool {
 		deploy.Status.AvailableReplicas >= desired
 }
 
-// RolloutStalled reports whether the Deployment's *current* rollout has been given
-// up on by the Deployment controller. Reading the ProgressDeadlineExceeded condition
-// alone is not enough, because the condition belongs to the Deployment rather than to
-// a rollout: upstream latches it (DeploymentTimedOut short-circuits on its own reason)
-// and only clears it once replica counters move upward, which a pod-template repoint
-// momentarily prevents — the new ReplicaSet reports zero replicas until its first pod
-// object exists. A timeout from an earlier, unrelated event therefore survives into
-// the next swap, and the very status write that latches it is what wakes this
-// controller's Deployment watch. Two further clauses scope the verdict: the Deployment
-// must have observed the current template, and at least one pod object must exist for
-// it — once one does, upstream has re-evaluated and cleared any stale timeout, so a
-// timeout still standing belongs to this rollout. Available replicas are deliberately
-// not consulted: a stalled rollout still has the previous ReplicaSet's replicas
-// available, which is precisely why the deployment stays Ready. Nil-safe: the caller's
-// serving Deployment is absent until the first apply.
+// RolloutStalled reports whether the current rollout was given up on. A stale
+// "timed out" condition from an earlier rollout can survive until new pods appear,
+// so it only counts once the Deployment has seen the new template and at least one
+// of its pods exists. Available replicas are ignored on purpose: a stalled rollout
+// still has old pods available, which is exactly why the deployment stays Ready
+// while stuck. Nil-safe: the serving Deployment is absent until the first apply.
 func RolloutStalled(deploy *appsv1.Deployment) bool {
 	if deploy == nil {
 		return false

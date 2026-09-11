@@ -35,7 +35,6 @@ import (
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
-	"github.com/juliorenner/osrm-operator/internal/storage"
 )
 
 var _ = Describe("OSRMDeployment Controller", func() {
@@ -91,7 +90,6 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				Client:         k8sClient,
 				APIReader:      k8sClient,
 				Scheme:         k8sClient.Scheme(),
-				StorageHandler: storage.New(k8sClient, k8sClient.Scheme()),
 				DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
 				// envtest has no informer cache in play.
 				ServingHandler: serving.New(k8sClient),

@@ -25,6 +25,7 @@ import (
 	"fmt"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/storage"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,24 +33,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ErrDatasetConflict means an OSRMDataset already exists at the deterministic target
-// name but is not owned by this OSRMDeployment — the operator won't adopt a resource
-// it doesn't control (mirrors ADR-0008's verify-before-adopt rule).
-var ErrDatasetConflict = errors.New("dataset exists but is not owned by OSRMDeployment")
-
 type Handler struct {
-	k8s *k8sHandler
+	k8s     *k8sHandler
+	storage *storage.StorageHandler
 }
 
 func New(c client.Client, s *runtime.Scheme) *Handler {
-	return &Handler{newK8sHandler(c, s)}
+	return &Handler{newK8sHandler(c, s), storage.New(c, s)}
 }
 
-// ListOwned returns the OSRMDatasets this OSRMDeployment controller-owns: selected by
-// the deployment label its creations are stamped with (see BuildTargetDataset), then
-// verified with IsControlledBy — a label alone is client-forgeable and must never make
-// a foreign dataset eligible for serving or garbage collection (ADR-0008's
-// verify-before-adopt rule).
+// ListOwned finds this OSRMDeployment's datasets by label, then re-checks each with
+// IsControlledBy. A label can be faked by any client, so only that check may make
+// a dataset eligible for serving or garbage collection (ADR-0008).
 func (h *Handler) ListOwned(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment) ([]osrmv1alpha1.OSRMDataset, error) {
 	list, err := h.k8s.listDatasets(ctx, dep.Namespace, osrmv1alpha1.DeploymentLabels(dep.Name))
@@ -66,14 +61,12 @@ func (h *Handler) ListOwned(ctx context.Context,
 	return owned, nil
 }
 
-// Delete removes an owned OSRMDataset — the garbage-collection primitive for
-// superseded dataset generations. Control is re-verified immediately before the
-// delete: a label alone is client-forgeable, and a dataset this OSRMDeployment does
-// not control must never be deleted no matter how it is labeled. The delete itself
-// is UID-preconditioned, so a same-named dataset recreated after that verification
-// can never be deleted in its place. Idempotent: an already-deleted (or recreated)
-// dataset is success, so reconcile retries are safe. The dataset's compile Job and
-// VolumeSnapshot cascade with it via owner references — no finalizers (ADR-0009).
+// Delete removes one dataset this OSRMDeployment owns. Ownership is re-checked right
+// before the delete, because a label can be faked by any client (ADR-0008), and the
+// delete is UID-preconditioned so a dataset recreated under the same name right
+// after that check cannot be deleted by mistake. An already-gone dataset counts as
+// success, so retries are safe. The compile Job and VolumeSnapshot cascade with it
+// through owner references (ADR-0009).
 func (h *Handler) Delete(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) error {
 	if !metav1.IsControlledBy(ds, dep) {
@@ -86,34 +79,101 @@ func (h *Handler) Delete(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	return nil
 }
 
-// Reconcile gets or creates the OSRMDeployment's target OSRMDataset under its
-// deterministic name: get-or-create is idempotent by construction, and a same-named
-// dataset this deployment doesn't own is ErrDatasetConflict — never adoption.
-func (h *Handler) Reconcile(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment) (*osrmv1alpha1.OSRMDataset, error) {
-	name := GetTargetDatasetName(dep)
+// TargetPhase is the state of the OSRMDeployment's target dataset, derived by
+// Reconcile the way compiler.JobPhase is derived from a Job. The first three phases
+// mean no dataset of ours exists to serve; the last three describe the one that does.
+type TargetPhase string
 
+const (
+	// TargetStorageClassNotFound: the referenced StorageClass does not exist. Nothing
+	// is created — a dataset that cannot be served is not worth a multi-hour build.
+	TargetStorageClassNotFound TargetPhase = "StorageClassNotFound"
+	// TargetStorageClassMisconfigured: the StorageClass exists but does not bind
+	// WaitForFirstConsumer, which per-pod snapshot restores need. Nothing is created.
+	TargetStorageClassMisconfigured TargetPhase = "StorageClassMisconfigured"
+	// TargetConflict: a dataset already exists under the target's name and is not
+	// controlled by this OSRMDeployment. It is never adopted (ADR-0008).
+	TargetConflict TargetPhase = "Conflict"
+	// TargetBuilding: the target exists (created now or earlier) and is not built yet.
+	TargetBuilding TargetPhase = "Building"
+	// TargetFailed: the target's build failed terminally (ADR-0003: recovery is a spec
+	// edit that mints a new dataset).
+	TargetFailed TargetPhase = "Failed"
+	// TargetReady: the target is built and can be served.
+	TargetReady TargetPhase = "Ready"
+)
+
+// TargetOutcome is what Reconcile reports about the target dataset.
+type TargetOutcome struct {
+	Phase TargetPhase
+	// Dataset is the target when it exists and is ours (Building, Failed, Ready);
+	// nil for the other phases.
+	Dataset *osrmv1alpha1.OSRMDataset
+	// Ready is the dataset's own Ready condition, so a caller can relay its reason
+	// and message; nil until the dataset controller first writes it.
+	Ready *metav1.Condition
+}
+
+// Servable returns the target when it can be served this pass, and nil otherwise.
+func (o TargetOutcome) Servable() *osrmv1alpha1.OSRMDataset {
+	if o.Phase == TargetReady {
+		return o.Dataset
+	}
+	return nil
+}
+
+// Reconcile checks the serving StorageClass before creating anything, so a dataset
+// that could never be served is never built (the check itself lives in the storage
+// package, ADR-0002). Then it gets or creates the target dataset under its
+// deterministic name. A same-named dataset we do not own is a conflict, never an
+// adoption.
+func (h *Handler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment) (TargetOutcome, error) {
+	scName := dep.Spec.Storage.StorageClassName
+	err := h.storage.CheckServingStorageClass(ctx, scName)
+	switch {
+	case errors.Is(err, storage.ErrStorageClassNotFound):
+		return TargetOutcome{Phase: TargetStorageClassNotFound}, nil
+	case errors.Is(err, storage.ErrStorageClassNotWFFC):
+		return TargetOutcome{Phase: TargetStorageClassMisconfigured}, nil
+	case err != nil:
+		return TargetOutcome{}, fmt.Errorf("checking storage class %q: %w", scName, err)
+	}
+
+	name := GetTargetDatasetName(dep)
 	ds, exists, err := h.k8s.getDataset(ctx, client.ObjectKey{Name: name, Namespace: dep.Namespace})
 	if err != nil {
-		return nil, fmt.Errorf("retrieving dataset: %w", err)
+		return TargetOutcome{}, fmt.Errorf("retrieving dataset: %w", err)
 	}
 	if exists {
 		if !metav1.IsControlledBy(ds, dep) {
-			return nil, fmt.Errorf("%w: %s", ErrDatasetConflict, name)
+			return TargetOutcome{Phase: TargetConflict}, nil
 		}
-		return ds, nil
+		return targetOutcomeOf(ds), nil
 	}
 
 	ds, err = BuildTargetDataset(dep, name, h.k8s.scheme)
 	if err != nil {
-		return nil, fmt.Errorf("building dataset: %w", err)
+		return TargetOutcome{}, fmt.Errorf("building dataset: %w", err)
 	}
 	// AlreadyExists is the deterministic-name race collapsing into a no-op: another
 	// reconcile created the same dataset first; the next pass reads it.
 	if err := h.k8s.createDataset(ctx, ds); err != nil && !apierrors.IsAlreadyExists(err) {
-		return nil, fmt.Errorf("creating dataset: %w", err)
+		return TargetOutcome{}, fmt.Errorf("creating dataset: %w", err)
 	}
-	return ds, nil
+	return TargetOutcome{Phase: TargetBuilding, Dataset: ds}, nil
+}
+
+// targetOutcomeOf classifies an existing, owned target by its build phase.
+func targetOutcomeOf(ds *osrmv1alpha1.OSRMDataset) TargetOutcome {
+	phase, ready := BuildPhaseOf(ds)
+	out := TargetOutcome{Phase: TargetBuilding, Dataset: ds, Ready: ready}
+	switch phase {
+	case BuildSucceeded:
+		out.Phase = TargetReady
+	case BuildFailed:
+		out.Phase = TargetFailed
+	}
+	return out
 }
 
 // BuildPhase is the state of an OSRMDataset's build, derived from the dataset's own
@@ -181,15 +241,19 @@ func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, targetName string,
 	return superseded
 }
 
-// CollectGarbage deletes the datasets SupersededDatasets selects and returns the ones
-// it deleted, stopping at the first failure so the caller can back off and retry —
-// the datasets deleted before the failure are still returned. Each delete cascades
-// the dataset's compile Job and VolumeSnapshot through owner references (ADR-0009).
-// Like the other domain handlers it does not log; the controller narrates.
+// CollectGarbage lists the datasets this OSRMDeployment owns, deletes the ones
+// SupersededDatasets selects and returns them, stopping at the first failure so the
+// caller can back off and retry — the datasets deleted before the failure are still
+// returned. Each delete cascades the dataset's compile Job and VolumeSnapshot through
+// owner references (ADR-0009). Like the other domain handlers it does not log; the
+// controller narrates.
 func (h *Handler) CollectGarbage(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
-	owned []osrmv1alpha1.OSRMDataset, targetName string,
 	targetServed bool) (deleted []*osrmv1alpha1.OSRMDataset, err error) {
-	for _, ds := range SupersededDatasets(owned, targetName, targetServed) {
+	owned, err := h.ListOwned(ctx, dep)
+	if err != nil {
+		return nil, err
+	}
+	for _, ds := range SupersededDatasets(owned, GetTargetDatasetName(dep), targetServed) {
 		if err := h.Delete(ctx, dep, ds); err != nil {
 			return deleted, fmt.Errorf("garbage-collecting dataset %q: %w", ds.Name, err)
 		}
