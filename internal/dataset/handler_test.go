@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -22,10 +23,23 @@ import (
 func buildScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
-	if err := osrmv1alpha1.AddToScheme(s); err != nil {
-		t.Fatalf("failed to build scheme: %v", err)
+	for _, add := range []func(*runtime.Scheme) error{osrmv1alpha1.AddToScheme, storagev1.AddToScheme} {
+		if err := add(s); err != nil {
+			t.Fatalf("failed to build scheme: %v", err)
+		}
 	}
 	return s
+}
+
+// wffcStorageClass is the serving prerequisite every target step needs: the
+// deployment's StorageClass, binding WaitForFirstConsumer.
+func wffcStorageClass() *storagev1.StorageClass {
+	mode := storagev1.VolumeBindingWaitForFirstConsumer
+	return &storagev1.StorageClass{
+		ObjectMeta:        metav1.ObjectMeta{Name: "standard"},
+		Provisioner:       "csi.example.com",
+		VolumeBindingMode: &mode,
+	}
 }
 
 func newDeployment() *osrmv1alpha1.OSRMDeployment {
@@ -56,12 +70,16 @@ func setup(t *testing.T, objs ...client.Object) *Handler {
 func TestReconcileCreatesOwnedDataset(t *testing.T) {
 	ctx := context.Background()
 	dep := newDeployment()
-	h := setup(t, dep)
+	h := setup(t, dep, wffcStorageClass())
 
-	ds, err := h.Reconcile(ctx, dep)
+	target, err := h.Reconcile(ctx, dep)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	if target.Phase != TargetBuilding {
+		t.Errorf("phase = %q, want Building for a just-created target", target.Phase)
+	}
+	ds := target.Dataset
 	if ds.Name != GetTargetDatasetName(dep) {
 		t.Errorf("name = %q, want the deterministic name %q", ds.Name, GetTargetDatasetName(dep))
 	}
@@ -101,7 +119,7 @@ func TestReconcileReturnsExistingOwnedDataset(t *testing.T) {
 	// A create call would fail (AlreadyExists is swallowed, others are not), so prove
 	// the existing dataset is returned without a create by intercepting Create.
 	s := buildScheme(t)
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(dep, existing).
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(dep, existing, wffcStorageClass()).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object,
 				opts ...client.CreateOption) error {
@@ -111,11 +129,12 @@ func TestReconcileReturnsExistingOwnedDataset(t *testing.T) {
 		}).Build()
 	h := New(c, s)
 
-	ds, err := h.Reconcile(ctx, dep)
+	target, err := h.Reconcile(ctx, dep)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if ds.Name != existing.Name {
+	ds := target.Dataset
+	if ds == nil || ds.Name != existing.Name {
 		t.Errorf("returned %q, want the existing dataset %q", ds.Name, existing.Name)
 	}
 }
@@ -127,10 +146,14 @@ func TestReconcileDatasetConflict(t *testing.T) {
 	foreign := &osrmv1alpha1.OSRMDataset{
 		ObjectMeta: metav1.ObjectMeta{Name: GetTargetDatasetName(dep), Namespace: dep.Namespace},
 	}
-	h := setup(t, dep, foreign)
+	h := setup(t, dep, foreign, wffcStorageClass())
 
-	if _, err := h.Reconcile(ctx, dep); !errors.Is(err, ErrDatasetConflict) {
-		t.Fatalf("err = %v, want ErrDatasetConflict", err)
+	target, err := h.Reconcile(ctx, dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if target.Phase != TargetConflict || target.Dataset != nil {
+		t.Fatalf("outcome = %+v, want Conflict with no dataset", target)
 	}
 
 	live := &osrmv1alpha1.OSRMDataset{}
@@ -147,7 +170,7 @@ func TestReconcileSwallowsAlreadyExistsRace(t *testing.T) {
 	ctx := context.Background()
 	dep := newDeployment()
 	s := buildScheme(t)
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(dep).
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(dep, wffcStorageClass()).
 		WithInterceptorFuncs(interceptor.Funcs{
 			// The deterministic-name race: another reconcile created the dataset
 			// between our Get and Create.
@@ -310,7 +333,7 @@ func TestReconcileWrapsCreateFailure(t *testing.T) {
 	ctx := context.Background()
 	dep := newDeployment()
 	s := buildScheme(t)
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(dep).
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(dep, wffcStorageClass()).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object,
 				opts ...client.CreateOption) error {
@@ -510,5 +533,54 @@ func TestCollectGarbageWrapsDeleteFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `garbage-collecting dataset "dep-abandoned"`) {
 		t.Errorf("error %q must name the dataset it failed to collect", err)
+	}
+}
+
+// The serving storage prerequisite is checked before anything is created: a
+// dataset that could never be served is not worth a multi-hour build.
+func TestReconcileStoragePrerequisitePhases(t *testing.T) {
+	ctx := context.Background()
+
+	dep := newDeployment()
+	missing := setup(t, dep)
+	target, err := missing.Reconcile(ctx, dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if target.Phase != TargetStorageClassNotFound || target.Dataset != nil || target.Servable() != nil {
+		t.Errorf("no StorageClass: outcome = %+v, want StorageClassNotFound and no dataset", target)
+	}
+	if datasetExists(t, missing, dep.Namespace, GetTargetDatasetName(dep)) {
+		t.Error("no dataset must be created while the StorageClass is missing")
+	}
+
+	immediate := wffcStorageClass()
+	mode := storagev1.VolumeBindingImmediate
+	immediate.VolumeBindingMode = &mode
+	notWFFC := setup(t, dep, immediate)
+	if target, err := notWFFC.Reconcile(ctx, dep); err != nil || target.Phase != TargetStorageClassNotWFFC {
+		t.Errorf("Immediate binding: outcome = %+v, err = %v, want StorageClassNotWFFC", target, err)
+	}
+}
+
+// An existing owned target reports its build phase; only a built one is servable.
+func TestReconcileReportsBuildPhase(t *testing.T) {
+	ctx := context.Background()
+	dep := newDeployment()
+
+	built := withCondition(withCondition(ownedDatasetNamed(t, dep, GetTargetDatasetName(dep)),
+		osrmv1alpha1.ConditionReady, metav1.ConditionTrue),
+		osrmv1alpha1.ConditionFinished, metav1.ConditionTrue)
+	target, err := setup(t, dep, wffcStorageClass(), built).Reconcile(ctx, dep)
+	if err != nil || target.Phase != TargetReady || target.Servable() == nil {
+		t.Errorf("built target: outcome = %+v, err = %v, want Ready and servable", target, err)
+	}
+
+	failed := withCondition(withCondition(ownedDatasetNamed(t, dep, GetTargetDatasetName(dep)),
+		osrmv1alpha1.ConditionReady, metav1.ConditionFalse),
+		osrmv1alpha1.ConditionFinished, metav1.ConditionTrue)
+	target, err = setup(t, dep, wffcStorageClass(), failed).Reconcile(ctx, dep)
+	if err != nil || target.Phase != TargetFailed || target.Servable() != nil || target.Ready == nil {
+		t.Errorf("failed target: outcome = %+v, err = %v, want Failed, not servable, Ready condition relayed", target, err)
 	}
 }

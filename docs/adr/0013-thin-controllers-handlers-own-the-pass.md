@@ -26,8 +26,8 @@ This ADR says how a controller and its handlers split the work.
    domain policy.
 3. **A handler's `Reconcile` takes the CR** (`ctx, obj`) and reads its own sub-objects by name with
    the shared `Get*Name` helpers. The only other input is a previous step's result the handler
-   cannot derive itself (serving takes the target the controller cleared for this pass, because
-   the storage prerequisite is not a property of the dataset). Never lists, never flags.
+   cannot derive itself (serving takes `target.Servable()`: the storage prerequisite is not a
+   property of the dataset). Never lists, never flags.
 4. **A handler returns a phase, an outcome, or a sentinel error.** An outcome is a phase plus the
    one detail a message needs, plus objects the controller cannot re-derive. Examples:
    `compiler.JobOutcome{Phase, FailureDetail}`, `serving.ServingOutcome{Phase, FailureDetail,
@@ -35,13 +35,17 @@ This ADR says how a controller and its handlers split the work.
 5. **Classification is a pure function in the package that owns the object.** Examples:
    `dataset.BuildPhaseOf`, `serving.RolloutComplete`, `serving.PersistedSwapFailure`. The
    controller maps a phase to a reason and a message; it does not re-derive state from raw objects.
+   A handler may turn a lower-level sentinel into its own phase (`dataset` turns the storage
+   sentinels into `TargetStorageClass*`); the controller still owns the condition reason. This
+   narrows ADR-0002's "each controller maps the sentinels" to "the controller maps the reason".
 6. **Condition names and reasons live in `api/v1alpha1/conditions.go`**, one typed set per kind.
    Any package may read a condition through those constants. Event reasons stay in the controller.
 7. **Handlers do not log.** They return what they did (for example the datasets they deleted) and
    the controller narrates.
-8. **Controller classifiers return a named value type** (`deployCondition`, `blocker`), and the
-   condition writers take it. A value that differs by mode is derived by a small function
-   (`firstServeReadyReason`), not stored in a field that is valid only sometimes.
+8. **Controller classifiers are small flat switches over the handler outcomes**, one per output:
+   `classifySwapState`, `classifyReady`, `warn`, `requeueFor`. Each returns a named value type
+   (`deployCondition`) or acts directly. No struct carries "the reason, message, event and poll" across
+   the pass; each output reads the outcomes at the point it is written.
 9. **One term per concept.** `dep` the OSRMDeployment, `ds` a dataset, `served` / `target` /
    `payload` by role, `live` the Deployment as read, `exists` for "the object is present", `ok`
    only for comma-ok lookups, `outcome` / `phase` for a handler result.
@@ -53,7 +57,8 @@ This ADR says how a controller and its handlers split the work.
 - Controllers stay short and read top to bottom. Each handler is testable with a fake client from
   the CR alone.
 - A handler that needs a fact from another domain reads it by name (serving reads the served
-  dataset). It never imports another domain's `Handler`.
+  dataset). It never imports another domain's `Handler`, except `storage`, the shared lower layer
+  the build-side packages already depend on.
 - Something changed mid-pass by a user or another controller is not defended against with extra
   reads or checks. A pass may error or report one stale message; the next pass reconciles.
 - Changing the OSRMDeployment pass means changing the contract table pinned by `TestDeploy*`
