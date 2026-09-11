@@ -75,6 +75,7 @@ quietly. Index: [`docs/adr/README.md`](./docs/adr/README.md).
 - **[0010](./docs/adr/0010-exposure-stops-at-the-service.md) — Exposure stops at the Service:** the operator owns Deployment + ClusterIP Service only; Ingress/Gateway/DNS/TLS are permanently the user's platform — never operator API surface.
 - **[0011](./docs/adr/0011-serving-resources-server-side-apply.md) — Serving resources reconcile via server-side apply:** apply-only writes (Deployment + Service) under the frozen field manager `osrm-operator-serving` with `ForceOwnership`; payloads are client-go apply configurations; pre-apply `IsControlledBy` guard stays. Fills ADR-0008's reserved scope boundary.
 - **[0012](./docs/adr/0012-code-readability-conventions.md) — Code readability conventions:** Clean Code + Go-adapted SOLID for agent-authored code — small single-purpose functions/files, greppable unique names, why-comments with provenance, contextual `%w`-wrapped errors, flat control flow, injected dependencies, headless tests. Cite "ADR-0012 §N" in reviews instead of re-litigating.
+- **[0013](./docs/adr/0013-thin-controllers-handlers-own-the-pass.md) — Thin controllers, handlers own the pass:** one file and one linear numbered `Reconcile` per controller; each step calls one handler `Reconcile(ctx, obj)` that reads its own sub-objects by name and returns a phase/outcome/sentinel; condition names + reasons in `api/v1alpha1`; handlers never log; one term per concept.
 
 ## After Making Changes
 

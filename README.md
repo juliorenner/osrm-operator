@@ -143,7 +143,7 @@ The full local-verification runbook (including line-by-line debugging with Delve
 
 ## Status
 
-- [x] Design proposals (0001–0003) and ADRs (0001–0012)
+- [x] Design proposals (0001–0003) and ADRs (0001–0013)
 - [x] `OSRMDataset` controller — full build pipeline (build PVC → compile Job → VolumeSnapshot → cleanup)
 - [x] `OSRMDeployment` controller — serving baseline (Deployment + ClusterIP Service, snapshot-per-pod restore)
 - [x] Dataset swap — create-and-swap upgrades on spec edits, with retention-safe garbage collection

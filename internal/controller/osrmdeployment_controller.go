@@ -91,14 +91,11 @@ const (
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile drives an OSRMDeployment toward serving its target dataset while never
-// interrupting what it already serves: resolve which owned dataset is currently
-// served, prepare the target side (storage prereqs, get-or-create, build state), then
-// reconcile the serving resources fed by the served dataset — flipping to the target
-// only once it is built — and finally surface Ready ("serving traffic") and
-// DatasetUpToDate (swap state) through their single-writer chokepoints. Unlike the
+// interrupting what it already serves. Each step calls one handler and maps what
+// comes back onto the two conditions: Ready ("serving traffic") and DatasetUpToDate
+// (the swap state), each written through a single chokepoint (ADR-0001). Unlike the
 // one-shot OSRMDataset there is no terminal short-circuit: the OSRMDeployment is
-// long-lived and keeps reconciling for as long as it exists (ADR-0001's Finished
-// convention applies only to one-shot resources).
+// long-lived and keeps reconciling for as long as it exists.
 func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, retErr error) {
 	logger := logf.FromContext(ctx)
 
@@ -132,77 +129,68 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}()
 
-	// The pass-wide cluster reads, taken once: the owned datasets and the current
-	// serving Deployment feed served-dataset resolution, the serving apply's
-	// ownership guard, and the GC keep-set, so every step decides from the same
-	// view instead of re-reading mid-pass.
-	view, err := r.readPassState(ctx, dep)
+	// Step 1 — the target side: storage prerequisite, get-or-create under the
+	// deterministic name, build phase. A blocker says why the target cannot be
+	// served yet; it never interrupts what is served.
+	target, targetBlock, err := r.prepareTargetDataset(ctx, dep)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// Step 1 — resolve what is currently served: match the live serving Deployment's
-	// snapshot reference (falling back to the recorded status) against the owned
-	// datasets. This decides the mode of the whole pass: something-served keeps Ready
-	// on the serving side, nothing-served keeps the original initial-deploy semantics.
-	served := serving.ResolveServedDataset(dep, view.owned, view.liveDeploy)
+	// Step 2 — the serving side: what is served, the swap decision, the apply. A
+	// conflict means ownership of the serving resources is unclear, so the pass
+	// records it, deletes nothing, and polls.
+	outcome, err := r.ServingHandler.Reconcile(ctx, dep, servableTarget(target, targetBlock))
+	switch {
+	case errors.Is(err, serving.ErrDeploymentConflict):
+		r.failTerminal(dep, osrmv1alpha1.DeployReasonDeploymentConflict, EventDeploymentConflict, err.Error())
+		return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+	case errors.Is(err, serving.ErrServiceConflict):
+		r.failTerminal(dep, osrmv1alpha1.DeployReasonServiceConflict, EventServiceConflict, err.Error())
+		return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+	case err != nil:
+		return ctrl.Result{}, fmt.Errorf("syncing serving resources: %w", err)
+	}
 
-	// Step 2 — prepare the target side: storage prereqs, get-or-create of the target
-	// dataset under its deterministic hash name, and its build classification. A
-	// blocker never interrupts serving; it only decides which condition carries it.
-	target, blocker, err := r.prepareTargetDataset(ctx, dep)
-	if err != nil {
+	// Step 3 — status. The served triple flips only on a completed rollout, and
+	// DatasetUpToDate compares recorded names, so a completed swap reads as up to
+	// date in the same pass.
+	if applied := appliedDataset(outcome, target); applied != nil && serving.RolloutComplete(outcome.Deploy) {
+		r.recordServed(dep, applied)
+	}
+	swapBlock := blockerFor(dep, outcome, targetBlock)
+	r.setDatasetUpToDate(dep, classifySwapState(dataset.GetTargetDatasetName(dep), dep.Status.Served.Dataset, swapBlock))
+	r.setReady(dep, classifyReady(outcome, targetBlock, dep.Status.Served.Dataset))
+	r.emitBlockerEvent(dep, swapBlock)
+
+	// Step 4 — garbage-collect superseded datasets, then poll only for the states no
+	// watch recovers from.
+	if err := r.collectDatasetGarbage(ctx, dep); err != nil {
 		return ctrl.Result{}, err
 	}
-	// The target may have been created just now, after the owned list was read;
-	// grow the pass's view so the GC keep-set sees it like any other owned dataset.
-	if target != nil && dataset.FindNamed(view.owned, target.Name) == nil {
-		view.owned = append(view.owned, *target)
-	}
-
-	if served == nil {
-		return r.reconcileInitialDeploy(ctx, dep, view, target, blocker)
-	}
-	return r.reconcileWhileServing(ctx, dep, view, served, target, blocker)
+	return blockerResult(swapBlock), nil
 }
 
-// passState is the cluster state a pass reads once up front and every later step
-// shares: the owned datasets (grown with a target created mid-pass) and the current
-// serving Deployment. One read per pass keeps resolution, the serving apply's
-// ownership guard, and the GC keep-set judging the same objects.
-type passState struct {
-	owned      []osrmv1alpha1.OSRMDataset
-	liveDeploy *appsv1.Deployment
-	liveFound  bool
-}
-
-func (r *OSRMDeploymentReconciler) readPassState(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment) (passState, error) {
-	owned, err := r.DatasetHandler.ListOwned(ctx, dep)
-	if err != nil {
-		return passState{}, fmt.Errorf("listing owned datasets: %w", err)
-	}
-	liveDeploy, liveFound, err := r.ServingHandler.GetServingDeployment(ctx, dep)
-	if err != nil {
-		return passState{}, fmt.Errorf("retrieving serving deployment: %w", err)
-	}
-	return passState{owned: owned, liveDeploy: liveDeploy, liveFound: liveFound}, nil
-}
-
-// targetBlocker captures why the target dataset is not (yet) servable, carrying the
-// condition reason each serving mode maps it onto: Ready while nothing is served
-// (initial deploy — unchanged pre-swap semantics) and DatasetUpToDate while something
-// is served (target-side state never touches Ready mid-life).
-type targetBlocker struct {
-	readyReason    osrmv1alpha1.OSRMDeploymentConditionReason
-	upToDateReason osrmv1alpha1.OSRMDeploymentConditionReason
-	event          OSRMDeploymentEvent // "" when the state warrants no warning event
-	message        string
+// blocker says why the swap toward the target is not proceeding this pass, in the
+// terms DatasetUpToDate, the warning event and the requeue read. While nothing is
+// served, Ready reports the same fact under its own reason (firstServeReadyReason).
+type blocker struct {
+	reason  osrmv1alpha1.OSRMDeploymentConditionReason
+	event   OSRMDeploymentEvent // "" when the state warrants no warning event
+	message string
 	// poll is true for terminal-until-corrected states no watch recovers from
-	// (storage prereqs, conflicts, failed builds): the caller re-checks with
-	// terminalRequeueAfter. Build progress instead wakes the Owns(OSRMDataset)
-	// watch, so it does not poll.
+	// (storage prereqs, conflicts, failed builds, a given-up swap): the pass
+	// re-checks with terminalRequeueAfter. Build and rollout progress wake the Owns
+	// watches instead.
 	poll bool
+}
+
+// deployCondition is what the condition classifiers return; setReady and
+// setDatasetUpToDate, the single writers, take one.
+type deployCondition struct {
+	status  metav1.ConditionStatus
+	reason  osrmv1alpha1.OSRMDeploymentConditionReason
+	message string
 }
 
 // prepareTargetDataset drives the target side of a pass: storage prereqs first, then
@@ -211,10 +199,10 @@ type targetBlocker struct {
 // not servable. A storage-prereq failure skips creation entirely — prereqs are
 // target-scoped and must never stop serving what already runs.
 func (r *OSRMDeploymentReconciler) prepareTargetDataset(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment) (*osrmv1alpha1.OSRMDataset, *targetBlocker, error) {
-	blocker, err := r.checkStoragePrereqs(ctx, dep)
-	if err != nil || blocker != nil {
-		return nil, blocker, err
+	dep *osrmv1alpha1.OSRMDeployment) (*osrmv1alpha1.OSRMDataset, *blocker, error) {
+	targetBlock, err := r.checkStoragePrereqs(ctx, dep)
+	if err != nil || targetBlock != nil {
+		return nil, targetBlock, err
 	}
 
 	// Get-or-create is idempotent by construction, and a same-named dataset this
@@ -222,12 +210,11 @@ func (r *OSRMDeploymentReconciler) prepareTargetDataset(ctx context.Context,
 	target, err := r.DatasetHandler.Reconcile(ctx, dep)
 	if err != nil {
 		if errors.Is(err, dataset.ErrDatasetConflict) {
-			return nil, &targetBlocker{
-				readyReason:    osrmv1alpha1.DeployReasonDatasetConflict,
-				upToDateReason: osrmv1alpha1.DeployReasonDatasetConflict,
-				event:          EventDatasetConflict,
-				message:        err.Error(),
-				poll:           true,
+			return nil, &blocker{
+				reason:  osrmv1alpha1.DeployReasonDatasetConflict,
+				event:   EventDatasetConflict,
+				message: err.Error(),
+				poll:    true,
 			}, nil
 		}
 		return nil, nil, err
@@ -242,28 +229,26 @@ func (r *OSRMDeploymentReconciler) prepareTargetDataset(ctx context.Context,
 // with its owning domain package (ADR-0002); this controller only maps sentinels to
 // condition reasons and messages.
 func (r *OSRMDeploymentReconciler) checkStoragePrereqs(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment) (*targetBlocker, error) {
+	dep *osrmv1alpha1.OSRMDeployment) (*blocker, error) {
 	scName := dep.Spec.Storage.StorageClassName
 	err := r.StorageHandler.CheckServingStorageClass(ctx, scName)
 	switch {
 	case err == nil:
 		return nil, nil
 	case errors.Is(err, storage.ErrStorageClassNotFound):
-		return &targetBlocker{
-			readyReason:    osrmv1alpha1.DeployReasonStorageClassNotFound,
-			upToDateReason: osrmv1alpha1.DeployReasonStorageClassNotFound,
-			event:          EventStorageClassNotFound,
-			message:        fmt.Sprintf("StorageClass %q not found", scName),
-			poll:           true,
+		return &blocker{
+			reason:  osrmv1alpha1.DeployReasonStorageClassNotFound,
+			event:   EventStorageClassNotFound,
+			message: fmt.Sprintf("StorageClass %q not found", scName),
+			poll:    true,
 		}, nil
 	case errors.Is(err, storage.ErrStorageClassNotWFFC):
 		// Snapshot-per-pod restores the dataset volume where each pod lands, so the
 		// class must delay binding until the pod is scheduled; Immediate binding can
 		// provision the restored disk in a zone the pod can never reach.
-		return &targetBlocker{
-			readyReason:    osrmv1alpha1.DeployReasonStorageClassMisconfigured,
-			upToDateReason: osrmv1alpha1.DeployReasonStorageClassMisconfigured,
-			event:          EventStorageClassMisconfigured,
+		return &blocker{
+			reason: osrmv1alpha1.DeployReasonStorageClassMisconfigured,
+			event:  EventStorageClassMisconfigured,
 			message: fmt.Sprintf(
 				"StorageClass %q must set volumeBindingMode: WaitForFirstConsumer for per-pod snapshot restores",
 				scName),
@@ -278,7 +263,7 @@ func (r *OSRMDeploymentReconciler) checkStoragePrereqs(ctx context.Context,
 // changes the dataset identity and mints a fresh dataset, ADR-0003), a building
 // blocker otherwise. Messages relay the dataset's own reason and message so the
 // deployment stays diagnosable without inspecting the dataset.
-func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *targetBlocker {
+func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *blocker {
 	phase, readyCond := dataset.BuildPhaseOf(target)
 	switch phase {
 	case dataset.BuildSucceeded:
@@ -295,12 +280,11 @@ func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *targetBlocker {
 				msg += " (spec.dataset.job.resources.limits.memory on the OSRMDeployment)"
 			}
 		}
-		return &targetBlocker{
-			readyReason:    osrmv1alpha1.DeployReasonDatasetFailed,
-			upToDateReason: osrmv1alpha1.DeployReasonTargetDatasetFailed,
-			event:          EventDatasetFailed,
-			message:        msg,
-			poll:           true,
+		return &blocker{
+			reason:  osrmv1alpha1.DeployReasonTargetDatasetFailed,
+			event:   EventDatasetFailed,
+			message: msg,
+			poll:    true,
 		}
 	default:
 		msg := fmt.Sprintf("Waiting for dataset %q to be built", target.Name)
@@ -308,49 +292,141 @@ func classifyTargetDataset(target *osrmv1alpha1.OSRMDataset) *targetBlocker {
 			msg = fmt.Sprintf("Waiting for dataset %q to be built (dataset: %s: %s)",
 				target.Name, readyCond.Reason, readyCond.Message)
 		}
-		return &targetBlocker{
-			readyReason:    osrmv1alpha1.DeployReasonDatasetNotReady,
-			upToDateReason: osrmv1alpha1.DeployReasonBuildingDataset,
-			message:        msg,
+		return &blocker{
+			reason:  osrmv1alpha1.DeployReasonBuildingDataset,
+			message: msg,
 		}
 	}
 }
 
-// reconcileInitialDeploy handles the nothing-served mode with the original pre-swap
-// semantics: target-side blockers land on Ready, and the serving resources are only
-// applied once the target dataset is built.
-func (r *OSRMDeploymentReconciler) reconcileInitialDeploy(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, view passState, target *osrmv1alpha1.OSRMDataset,
-	blocker *targetBlocker) (ctrl.Result, error) {
-	if blocker != nil {
-		r.updateSwapState(dep, blocker)
-		r.setReady(dep, metav1.ConditionFalse, blocker.readyReason, blocker.message)
-		r.emitBlockerEvent(dep, blocker)
-		return r.finishWithDatasetGC(ctx, dep, view, blockerResult(blocker))
+// servableTarget is the dataset the deployment may swap to this pass: the target,
+// unless step 1 found a reason it cannot be served yet.
+func servableTarget(target *osrmv1alpha1.OSRMDataset, targetBlock *blocker) *osrmv1alpha1.OSRMDataset {
+	if targetBlock != nil {
+		return nil
 	}
-
-	deploy, ok, res, err := r.applyServing(ctx, dep, view, target)
-	if !ok {
-		return res, err
-	}
-	if !serving.RolloutComplete(deploy) {
-		r.updateSwapState(dep, nil)
-		r.setReady(dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonDeploying, initialDeployMessage(deploy))
-		// No requeue: the Owns(Deployment) watch wakes us on rollout progress.
-		return r.finishWithDatasetGC(ctx, dep, view, ctrl.Result{})
-	}
-
-	r.recordServed(dep, target)
-	r.updateSwapState(dep, nil)
-	r.setReady(dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
-		fmt.Sprintf("Serving dataset %q", target.Name))
-	return r.finishWithDatasetGC(ctx, dep, view, ctrl.Result{})
+	return target
 }
 
-// initialDeployMessage describes a first rollout that has not converged. There is
-// nothing served to revert to, so a timed-out first rollout keeps the Deploying reason
-// — but relays the Deployment's own Progressing reason and message, so a rollout that
+// appliedDataset returns the dataset the serving pass applied: the target while the
+// swap proceeds, the served dataset otherwise, nil when nothing was applied.
+func appliedDataset(outcome serving.ServingOutcome, target *osrmv1alpha1.OSRMDataset) *osrmv1alpha1.OSRMDataset {
+	if outcome.Phase == serving.SwapProceeding {
+		return target
+	}
+	return outcome.Served
+}
+
+// blockerFor maps the pass onto the blocker DatasetUpToDate reports, or nil when
+// the swap is proceeding. A target-side blocker comes first: its reason is also what
+// releases a previous SwapFailed suppression, with no reset code, because
+// setDatasetUpToDate is the single writer of that state (ADR-0001). A given-up swap
+// is SwapFailed: the pass that gives it up gets the cause from the outcome, composes
+// the message and warns once; later passes keep the persisted message verbatim,
+// since recomputing it would name the successful rollout back as the reason the
+// swap was abandoned.
+func blockerFor(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome,
+	targetBlock *blocker) *blocker {
+	if targetBlock != nil {
+		return targetBlock
+	}
+	if outcome.Phase != serving.SwapFailed {
+		return nil
+	}
+	if outcome.FailureDetail != "" {
+		return &blocker{
+			reason:  osrmv1alpha1.DeployReasonSwapFailed,
+			event:   EventSwapReverted,
+			message: revertMessage(dep, outcome),
+			poll:    true,
+		}
+	}
+	if persisted := serving.PersistedSwapFailure(dep); persisted != nil {
+		return &blocker{
+			reason:  osrmv1alpha1.DeployReasonSwapFailed,
+			message: persisted.Message,
+			poll:    true,
+		}
+	}
+	return nil
+}
+
+// revertMessage explains a swap the pass just gave up on and how to retry it. The
+// serving pass only reverts while something is served, so outcome.Served is set.
+func revertMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
+	targetName := dataset.GetTargetDatasetName(dep)
+	return fmt.Sprintf(
+		"Swap to dataset %q was given up on (%s); serving dataset %q instead. "+
+			"Inspect the serving Deployment's pods for the cause, then fix it and edit "+
+			"the spec: any edit retries this dataset with no rebuild. Deleting dataset "+
+			"%q also retries it, at the cost of a full recompile.",
+		targetName, outcome.FailureDetail, outcome.Served.Name, targetName)
+}
+
+// classifySwapState derives DatasetUpToDate: True when the recorded served dataset is the
+// target, otherwise the blocker's reason, or RollingOut when nothing blocks the swap
+// and the rollout has not completed. It compares recorded names, never resolved
+// objects, so a completed swap reads as up to date in the pass that recorded it.
+func classifySwapState(targetName, recordedName string, swapBlock *blocker) deployCondition {
+	if recordedName == targetName {
+		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate,
+			fmt.Sprintf("Serving the target dataset %q", targetName)}
+	}
+	if swapBlock != nil {
+		return deployCondition{metav1.ConditionFalse, swapBlock.reason, swapBlock.message}
+	}
+	return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
+		fmt.Sprintf("Rolling out target dataset %q", targetName)}
+}
+
+// classifyReady derives Ready. While something is served, Ready reflects only the
+// serving side, the Deployment's own counters; target-side state lives on
+// DatasetUpToDate. While nothing is served the target is all there is to report:
+// its blocker, then the first rollout's progress.
+func classifyReady(outcome serving.ServingOutcome, targetBlock *blocker,
+	recordedName string) deployCondition {
+	if outcome.Served != nil {
+		return classifyServingReady(outcome.Deploy, outcome.Served, recordedName)
+	}
+	return classifyFirstServeReady(outcome.Deploy, targetBlock, recordedName)
+}
+
+// firstServeReadyReason is the Ready reason for a blocker while nothing is served:
+// the same fact as DatasetUpToDate reports, under the reason names Ready has always
+// used for a first deploy.
+func firstServeReadyReason(reason osrmv1alpha1.OSRMDeploymentConditionReason) osrmv1alpha1.OSRMDeploymentConditionReason {
+	switch reason {
+	case osrmv1alpha1.DeployReasonBuildingDataset:
+		return osrmv1alpha1.DeployReasonDatasetNotReady
+	case osrmv1alpha1.DeployReasonTargetDatasetFailed:
+		return osrmv1alpha1.DeployReasonDatasetFailed
+	}
+	return reason
+}
+
+// classifyFirstServeReady is Ready while nothing is served yet. No applied
+// Deployment means the target blocked the apply, so its reason is relayed. A timed-out
+// first rollout keeps the Deploying reason — there is nothing served to revert to —
+// but relays the Deployment's own Progressing reason and message, so a rollout that
 // is going nowhere is distinguishable from one still on its way.
+func classifyFirstServeReady(deploy *appsv1.Deployment, targetBlock *blocker,
+	recordedName string) deployCondition {
+	if deploy == nil {
+		if targetBlock == nil {
+			// The serving pass saw no servable target, but the target-side step
+			// found it built: a race the next pass, woken by the dataset watch, settles.
+			return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonDatasetNotReady,
+				"Waiting for the target dataset to be built"}
+		}
+		return deployCondition{metav1.ConditionFalse, firstServeReadyReason(targetBlock.reason), targetBlock.message}
+	}
+	if !serving.RolloutComplete(deploy) {
+		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonDeploying, initialDeployMessage(deploy)}
+	}
+	return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
+		fmt.Sprintf("Serving dataset %q", recordedName)}
+}
+
 func initialDeployMessage(deploy *appsv1.Deployment) string {
 	if reason, message := serving.RolloutProgress(deploy); serving.RolloutStalled(deploy) {
 		return fmt.Sprintf("The serving Deployment is not progressing (%s: %s)", reason, message)
@@ -358,176 +434,32 @@ func initialDeployMessage(deploy *appsv1.Deployment) string {
 	return "Waiting for the serving Deployment to become available"
 }
 
-// reconcileWhileServing handles the something-is-served mode: the serving apply
-// always runs — fed by the built target when it is ready to swap in, by the served
-// dataset otherwise — Ready reflects only the serving side, and target-side blockers
-// land on DatasetUpToDate.
-func (r *OSRMDeploymentReconciler) reconcileWhileServing(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, view passState, served, target *osrmv1alpha1.OSRMDataset,
-	blocker *targetBlocker) (ctrl.Result, error) {
-	applyDataset, blocker := classifyServingPayload(dep, view, served, target, blocker)
-
-	deploy, ok, res, err := r.applyServing(ctx, dep, view, applyDataset)
-	if !ok {
-		return res, err
-	}
-	if serving.RolloutComplete(deploy) {
-		r.recordServed(dep, applyDataset)
-	}
-
-	r.updateSwapState(dep, blocker)
-	r.setReadyFromServing(dep, deploy, served)
-	r.emitBlockerEvent(dep, blocker)
-	// No requeue when nothing blocks: the Owns watches wake us on dataset and
-	// rollout progress.
-	result := ctrl.Result{}
-	if blocker != nil {
-		result = blockerResult(blocker)
-	}
-	return r.finishWithDatasetGC(ctx, dep, view, result)
-}
-
-// classifyServingPayload picks the dataset the serving apply is fed while something
-// is already served, and the blocker (if any) explaining why it is not the target.
-// The branch order is the contract, not an implementation detail:
-//
-//  1. A target-side blocker keeps serving what already runs. Its reason write is also
-//     what releases a previous SwapFailed suppression — deliberately no reset code,
-//     because updateSwapState is the single writer of that state (ADR-0001).
-//  2. A suppression recorded against this same target keeps serving, silently: the
-//     swap was already given up on and retrying it would restart a doomed rollout.
-//  3. A rollout toward the target that the Deployment controller gave up on reverts
-//     the pod template to the served dataset, once, with a warning event.
-//  4. Otherwise the built target is applied and the rollout proceeds.
-func classifyServingPayload(dep *osrmv1alpha1.OSRMDeployment, view passState,
-	served, target *osrmv1alpha1.OSRMDataset,
-	blocker *targetBlocker) (*osrmv1alpha1.OSRMDataset, *targetBlocker) {
-	if blocker != nil {
-		return served, blocker
-	}
-	if cond := revertedSwapCondition(dep); cond != nil {
-		return served, suppressedSwapBlocker(cond)
-	}
-	if serving.TemplateRestoresFrom(view.liveDeploy, target) && serving.RolloutStalled(view.liveDeploy) {
-		return served, revertingSwapBlocker(view.liveDeploy, served, target)
-	}
-	// The target is built: repoint the pod template, starting the rollout. The old
-	// ReplicaSet keeps serving until it completes (maxUnavailable 0).
-	return target, nil
-}
-
-// revertedSwapCondition returns the persisted DatasetUpToDate condition when it
-// records a swap to this pass's target that a previous pass already gave up on and
-// that nothing has since invited us to retry, and nil otherwise. Three clauses:
-//
-//   - the reason carries the verdict;
-//   - the condition's observedGeneration still matches the spec, so any spec edit
-//     re-arms the swap.
-//
-// The generation check also scopes the verdict to the dataset it was about, with no
-// separate comparison: the target's name is a pure function of the spec, so it cannot
-// name a different dataset without the generation having moved.
-//
-// The generation clause is what makes a stall the user can actually fix recoverable.
-// A rollout can be given up on for reasons that have nothing to do with the dataset —
-// unschedulable pods, a scheduling constraint that matches no node — and the repair is
-// a spec edit that leaves dataset identity untouched, so nothing else here would
-// release the suppression. Without it the user fixes the real cause and the operator
-// keeps serving the old dataset until someone pays a full recompile.
-func revertedSwapCondition(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
-	cond := meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
-	if cond != nil &&
-		cond.Reason == string(osrmv1alpha1.DeployReasonSwapFailed) &&
-		cond.ObservedGeneration == dep.Generation {
-		return cond
-	}
-	return nil
-}
-
-// revertingSwapBlocker builds the SwapFailed state on the pass that performs the
-// revert. It is the only pass that carries the event, so a one-time action is not
-// re-announced on every terminal poll, and the only one that reads the Deployment's
-// Progressing condition — by the next pass the reverted rollout has succeeded and that
-// condition no longer describes the failure.
-func revertingSwapBlocker(liveDeploy *appsv1.Deployment,
-	served, target *osrmv1alpha1.OSRMDataset) *targetBlocker {
-	cause := "the rollout timed out"
-	if reason, message := serving.RolloutProgress(liveDeploy); reason != "" {
-		cause = fmt.Sprintf("%s: %s", reason, message)
-	}
-	return &targetBlocker{
-		upToDateReason: osrmv1alpha1.DeployReasonSwapFailed,
-		event:          EventSwapReverted,
-		message: fmt.Sprintf(
-			"Swap to dataset %q was given up on (%s); serving dataset %q instead. "+
-				"Inspect the serving Deployment's pods for the cause, then fix it and edit "+
-				"the spec: any edit retries this dataset with no rebuild. Deleting dataset "+
-				"%q also retries it, at the cost of a full recompile.",
-			target.Name, cause, served.Name, target.Name),
-		poll: true,
-	}
-}
-
-// suppressedSwapBlocker restates the verdict a previous pass already persisted, rather
-// than recomputing it. Recomputing would rewrite the message from the Deployment's
-// current Progressing condition, which after the revert reports the *successful*
-// rollout back to the served dataset — naming the recovery as the reason the swap was
-// abandoned and discarding the evidence.
-func suppressedSwapBlocker(persisted *metav1.Condition) *targetBlocker {
-	return &targetBlocker{
-		upToDateReason: osrmv1alpha1.DeployReasonSwapFailed,
-		message:        persisted.Message,
-		poll:           true,
-	}
-}
-
-// applyServing runs the serving apply both modes share: reconcile the serving
-// Deployment/Service fed by ds. ok=false means a serving-side conflict ended the
-// pass — the returned result and error come from failServingConflict and must be
-// returned unchanged. Serving-side conflicts skip garbage collection: ownership of
-// the serving resources — and of the pods they protect — is unclear, so delete
-// nothing.
-func (r *OSRMDeploymentReconciler) applyServing(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, view passState,
-	ds *osrmv1alpha1.OSRMDataset) (deploy *appsv1.Deployment, ok bool, res ctrl.Result, err error) {
-	deploy, serveErr := r.ServingHandler.Reconcile(ctx, dep, ds, view.liveDeploy, view.liveFound)
-	if serveErr != nil {
-		res, err = r.failServingConflict(dep, serveErr)
-		return nil, false, res, err
-	}
-	return deploy, true, ctrl.Result{}, nil
-}
-
-// setReadyFromServing derives mid-life Ready from the serving Deployment's own
-// counters: zero available replicas is the only availability-driven not-Ready state
-// (reason Unavailable); a partial shortfall keeps Ready=True and relays the
-// Deployment's counters in the message — relayed, never recomputed into a new field.
-func (r *OSRMDeploymentReconciler) setReadyFromServing(dep *osrmv1alpha1.OSRMDeployment,
-	deploy *appsv1.Deployment, served *osrmv1alpha1.OSRMDataset) {
+// classifyServingReady is Ready while something is served, derived from the applied
+// Deployment's own counters: zero available replicas is the only availability-driven
+// not-Ready state (reason Unavailable); a partial shortfall keeps Ready=True and
+// relays the counters in the message — relayed, never recomputed into a new field.
+// The served name is the recorded one, falling back to the resolved dataset when the
+// status was never recorded.
+func classifyServingReady(deploy *appsv1.Deployment, served *osrmv1alpha1.OSRMDataset,
+	recordedName string) deployCondition {
 	available := deploy.Status.AvailableReplicas
 	if available == 0 {
-		r.setReady(dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonUnavailable,
-			"No serving replicas are available")
-		return
+		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonUnavailable,
+			"No serving replicas are available"}
 	}
 
-	// Name what is served right now: the recorded served dataset (just flipped on a
-	// completed rollout), falling back to the resolved one when the status was never
-	// recorded.
-	servedName := dep.Status.Served.Dataset
+	servedName := recordedName
 	if servedName == "" {
 		servedName = served.Name
 	}
-
 	desired := serving.DesiredReplicas(deploy)
 	if available < desired {
-		r.setReady(dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
+		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
 			fmt.Sprintf("Serving dataset %q with %d/%d desired replicas available",
-				servedName, available, desired))
-		return
+				servedName, available, desired)}
 	}
-	r.setReady(dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
-		fmt.Sprintf("Serving dataset %q", servedName))
+	return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
+		fmt.Sprintf("Serving dataset %q", servedName)}
 }
 
 // recordServed flips the served* status triple (plus the service name) to the dataset
@@ -542,71 +474,21 @@ func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment
 	dep.Status.ServiceName = serving.GetServiceName(dep)
 }
 
-// updateSwapState is the single writer of the DatasetUpToDate condition: up to date when the recorded served dataset is the
-// computed target, otherwise the blocker's reason — or RollingOut when nothing
-// blocks the swap but the rollout has not completed. Callers invoke it after any
-// served* flip so a completed swap reads as up to date in the same pass.
-func (r *OSRMDeploymentReconciler) updateSwapState(dep *osrmv1alpha1.OSRMDeployment,
-	blocker *targetBlocker) {
-	targetName := dataset.GetTargetDatasetName(dep)
-	if dep.Status.Served.Dataset == targetName {
-		r.setDatasetUpToDate(dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate,
-			fmt.Sprintf("Serving the target dataset %q", targetName))
-		return
-	}
-
-	if blocker != nil {
-		r.setDatasetUpToDate(dep, metav1.ConditionFalse, blocker.upToDateReason, blocker.message)
-		return
-	}
-	r.setDatasetUpToDate(dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
-		fmt.Sprintf("Rolling out target dataset %q", targetName))
-}
-
-// failServingConflict maps serving-side ownership conflicts to Ready=False in both
-// modes — ownership of the serving resources is unclear, so the pass records the
-// conflict and touches nothing else.
-func (r *OSRMDeploymentReconciler) failServingConflict(dep *osrmv1alpha1.OSRMDeployment,
-	err error) (ctrl.Result, error) {
-	switch {
-	case errors.Is(err, serving.ErrDeploymentConflict):
-		r.failTerminal(dep, osrmv1alpha1.DeployReasonDeploymentConflict, EventDeploymentConflict, err.Error())
-		return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
-	case errors.Is(err, serving.ErrServiceConflict):
-		r.failTerminal(dep, osrmv1alpha1.DeployReasonServiceConflict, EventServiceConflict, err.Error())
-		return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
-	}
-	return ctrl.Result{}, fmt.Errorf("syncing serving resources: %w", err)
-}
-
 func (r *OSRMDeploymentReconciler) emitBlockerEvent(dep *osrmv1alpha1.OSRMDeployment,
-	blocker *targetBlocker) {
-	if blocker == nil || blocker.event == "" {
+	swapBlock *blocker) {
+	if swapBlock == nil || swapBlock.event == "" {
 		return
 	}
-	r.triggerWarningEvent(dep, blocker.event, blocker.message)
+	r.triggerWarningEvent(dep, swapBlock.event, swapBlock.message)
 }
 
-// blockerResult picks the requeue for a blocked pass: poll for terminal-until-
-// corrected states no watch recovers from, rely on the Owns watches otherwise.
-func blockerResult(blocker *targetBlocker) ctrl.Result {
-	if blocker.poll {
+// blockerResult picks the requeue: poll for terminal-until-corrected states no watch
+// recovers from, rely on the Owns watches otherwise.
+func blockerResult(swapBlock *blocker) ctrl.Result {
+	if swapBlock != nil && swapBlock.poll {
 		return ctrl.Result{RequeueAfter: terminalRequeueAfter}
 	}
 	return ctrl.Result{}
-}
-
-// finishWithDatasetGC ends a serving pass by collecting the owned datasets this
-// deployment no longer needs. A collection failure backs off with an error without
-// touching the conditions — the pass already set them and the deferred status patch
-// still persists them.
-func (r *OSRMDeploymentReconciler) finishWithDatasetGC(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, view passState,
-	result ctrl.Result) (ctrl.Result, error) {
-	if err := r.collectDatasetGarbage(ctx, dep, view); err != nil {
-		return ctrl.Result{}, err
-	}
-	return result, nil
 }
 
 // collectDatasetGarbage deletes the owned datasets this deployment no longer needs
@@ -615,10 +497,9 @@ func (r *OSRMDeploymentReconciler) finishWithDatasetGC(ctx context.Context,
 // means no pod can still restore from any other dataset. A failure is reported as a
 // warning event and returned so the pass backs off and retries.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, view passState) error {
+	dep *osrmv1alpha1.OSRMDeployment) error {
 	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
-	deleted, err := r.DatasetHandler.CollectGarbage(ctx, dep, view.owned,
-		dataset.GetTargetDatasetName(dep), upToDate)
+	deleted, err := r.DatasetHandler.CollectGarbage(ctx, dep, upToDate)
 
 	logger := logf.FromContext(ctx)
 	for _, ds := range deleted {
@@ -640,7 +521,7 @@ func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
 // re-checked once the operator's user fixes the cause.
 func (r *OSRMDeploymentReconciler) failTerminal(dep *osrmv1alpha1.OSRMDeployment,
 	reason osrmv1alpha1.OSRMDeploymentConditionReason, event OSRMDeploymentEvent, msg string) {
-	r.setReady(dep, metav1.ConditionFalse, reason, msg)
+	r.setReady(dep, deployCondition{metav1.ConditionFalse, reason, msg})
 	r.triggerWarningEvent(dep, event, msg)
 }
 
@@ -652,27 +533,24 @@ func (r *OSRMDeploymentReconciler) triggerWarningEvent(dep *osrmv1alpha1.OSRMDep
 // setReady is the single writer of the OSRMDeployment's Ready condition. There is no
 // Finished condition and no terminal derivation: a long-lived resource's "terminal"
 // states persist only until the spec or the cluster changes.
-func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment,
-	status metav1.ConditionStatus, reason osrmv1alpha1.OSRMDeploymentConditionReason, msg string) {
+func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment, c deployCondition) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionReady),
-		Reason:             string(reason),
-		Message:            msg,
-		Status:             status,
+		Reason:             string(c.reason),
+		Message:            c.message,
+		Status:             c.status,
 		ObservedGeneration: dep.Generation,
 	})
 }
 
 // setDatasetUpToDate is the single writer of the DatasetUpToDate condition,
-// mirroring setReady's chokepoint role (ADR-0001). Only updateSwapState calls it, so
-// swap state has exactly one derivation.
-func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment,
-	status metav1.ConditionStatus, reason osrmv1alpha1.OSRMDeploymentConditionReason, msg string) {
+// mirroring setReady's chokepoint role (ADR-0001).
+func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, c deployCondition) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionDatasetUpToDate),
-		Reason:             string(reason),
-		Message:            msg,
-		Status:             status,
+		Reason:             string(c.reason),
+		Message:            c.message,
+		Status:             c.status,
 		ObservedGeneration: dep.Generation,
 	})
 }

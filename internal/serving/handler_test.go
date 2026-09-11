@@ -32,16 +32,16 @@ func setupWithInterceptor(t *testing.T, fns interceptor.Funcs, objs ...client.Ob
 	return New(c)
 }
 
-// reconcileServing mirrors the controller's calling convention: fetch the current
-// serving Deployment once, then hand it to Reconcile alongside the found flag.
+// reconcileServing runs the apply step the way Reconcile does: read the live serving
+// Deployment once, then hand it to apply.
 func reconcileServing(ctx context.Context, t *testing.T, h *ServingHandler,
 	dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset) (*appsv1.Deployment, error) {
 	t.Helper()
-	current, found, err := h.GetServingDeployment(ctx, dep)
+	live, _, err := h.k8s.getDeployment(ctx, client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace})
 	if err != nil {
 		t.Fatalf("retrieving serving deployment: %v", err)
 	}
-	return h.Reconcile(ctx, dep, ds, current, found)
+	return h.apply(ctx, dep, ds, live)
 }
 
 // ownedDeployment is a typed fixture for seeding the fake client: the desired

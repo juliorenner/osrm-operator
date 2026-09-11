@@ -445,7 +445,7 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 	}
 	h := setup(t, objs...)
 
-	deleted, err := h.CollectGarbage(context.Background(), dep, list, targetName, false)
+	deleted, err := h.CollectGarbage(context.Background(), dep, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -460,7 +460,7 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 		}
 	}
 
-	if _, err := h.CollectGarbage(context.Background(), dep, list, targetName, true); err != nil {
+	if _, err := h.CollectGarbage(context.Background(), dep, true); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	for name, want := range map[string]bool{
@@ -473,17 +473,19 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 }
 
 // A dataset the deployment does not control must never be deleted no matter how it
-// is labeled — the ownership re-check in Delete holds for garbage collection too.
-func TestCollectGarbageRefusesUncontrolledDataset(t *testing.T) {
+// is labeled: a label alone is client-forgeable, so the owned list excludes it.
+func TestCollectGarbageIgnoresUncontrolledDataset(t *testing.T) {
 	dep := newDeployment()
 	foreign := ownedDatasetNamed(t, dep, "dep-foreign")
 	foreign.OwnerReferences = nil
 	h := setup(t, dep, foreign)
 
-	_, err := h.CollectGarbage(context.Background(), dep, []osrmv1alpha1.OSRMDataset{*foreign},
-		GetTargetDatasetName(dep), true)
-	if err == nil {
-		t.Fatal("expected an error for an uncontrolled dataset")
+	deleted, err := h.CollectGarbage(context.Background(), dep, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(deleted) != 0 {
+		t.Errorf("deleted = %v, want nothing", namesOf(deleted))
 	}
 	if !datasetExists(t, h, dep.Namespace, foreign.Name) {
 		t.Error("the uncontrolled dataset must survive")
@@ -502,8 +504,7 @@ func TestCollectGarbageWrapsDeleteFailure(t *testing.T) {
 		}).Build()
 	h := New(c, buildScheme(t))
 
-	_, err := h.CollectGarbage(context.Background(), dep, []osrmv1alpha1.OSRMDataset{*abandoned},
-		GetTargetDatasetName(dep), false)
+	_, err := h.CollectGarbage(context.Background(), dep, false)
 	if !errors.Is(err, boom) {
 		t.Fatalf("error = %v, want it to wrap the delete failure", err)
 	}

@@ -224,3 +224,30 @@ func TestDeployStatusNamingDeletedTargetStaysUpToDate(t *testing.T) {
 	}
 	assertDatasetExists(t, c, target)
 }
+
+// The StorageClass is gone after the target was already built: the target-side
+// blocker must still keep the pods on the served dataset. Serving cannot see the
+// storage prerequisite in the dataset, so the controller withholds the target.
+func TestDeployStorageClassGoneDoesNotSwapToBuiltTarget(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	target := builtDataset(dep)
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, defaultSnapshotClass(), servedDS, target, live). // no StorageClass
+		Build()
+
+	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+	if got := servingSnapshotRef(t, c, dep); got != snapshot.GetSnapshotName(servedDS.Name) {
+		t.Errorf("serving snapshot = %q, want the served dataset's %q", got, snapshot.GetSnapshotName(servedDS.Name))
+	}
+	assertDeployReadyTrue(t, c, dep)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonStorageClassNotFound)
+}

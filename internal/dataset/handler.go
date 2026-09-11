@@ -181,15 +181,19 @@ func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, targetName string,
 	return superseded
 }
 
-// CollectGarbage deletes the datasets SupersededDatasets selects and returns the ones
-// it deleted, stopping at the first failure so the caller can back off and retry —
-// the datasets deleted before the failure are still returned. Each delete cascades
-// the dataset's compile Job and VolumeSnapshot through owner references (ADR-0009).
-// Like the other domain handlers it does not log; the controller narrates.
+// CollectGarbage lists the datasets this OSRMDeployment owns, deletes the ones
+// SupersededDatasets selects and returns them, stopping at the first failure so the
+// caller can back off and retry — the datasets deleted before the failure are still
+// returned. Each delete cascades the dataset's compile Job and VolumeSnapshot through
+// owner references (ADR-0009). Like the other domain handlers it does not log; the
+// controller narrates.
 func (h *Handler) CollectGarbage(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
-	owned []osrmv1alpha1.OSRMDataset, targetName string,
 	targetServed bool) (deleted []*osrmv1alpha1.OSRMDataset, err error) {
-	for _, ds := range SupersededDatasets(owned, targetName, targetServed) {
+	owned, err := h.ListOwned(ctx, dep)
+	if err != nil {
+		return nil, err
+	}
+	for _, ds := range SupersededDatasets(owned, GetTargetDatasetName(dep), targetServed) {
 		if err := h.Delete(ctx, dep, ds); err != nil {
 			return deleted, fmt.Errorf("garbage-collecting dataset %q: %w", ds.Name, err)
 		}
