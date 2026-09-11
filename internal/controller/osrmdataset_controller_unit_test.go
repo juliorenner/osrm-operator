@@ -121,7 +121,7 @@ func readyReason(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset) st
 	if err := c.Get(context.Background(), types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
 		t.Fatalf("get dataset: %v", err)
 	}
-	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionReady))
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(osrmv1alpha1.ConditionReady))
 	if cond == nil {
 		t.Fatal("expected a Ready condition")
 	}
@@ -162,8 +162,8 @@ func TestReconcileJobFailed(t *testing.T) {
 	if result != (ctrl.Result{}) {
 		t.Errorf("result = %+v, want no requeue (terminal failure)", result)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonCompileJobFailed) {
-		t.Errorf("Ready reason = %q, want %q", reason, ReasonCompileJobFailed)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonCompileJobFailed) {
+		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonCompileJobFailed)
 	}
 	if e := drainEvent(rec); !strings.Contains(e, string(EventCompileJobFailed)) {
 		t.Errorf("event %q should mention %q", e, EventCompileJobFailed)
@@ -205,8 +205,8 @@ func TestReconcileSourceNotFound(t *testing.T) {
 	if result != (ctrl.Result{}) {
 		t.Errorf("result = %+v, want no requeue (terminal failure, no retry)", result)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonSourceNotFound) {
-		t.Errorf("Ready reason = %q, want %q", reason, ReasonSourceNotFound)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonSourceNotFound) {
+		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonSourceNotFound)
 	}
 	if e := drainEvent(rec); !strings.Contains(e, string(EventSourceNotFound)) {
 		t.Errorf("event %q should mention %q", e, EventSourceNotFound)
@@ -247,8 +247,8 @@ func TestReconcileTransientBuildVolumeError(t *testing.T) {
 	if result != (ctrl.Result{}) {
 		t.Errorf("result = %+v, want empty (backoff comes from the returned error)", result)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonBuildVolumeSyncFailed) {
-		t.Errorf("Ready reason = %q, want %q", reason, ReasonBuildVolumeSyncFailed)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonBuildVolumeSyncFailed) {
+		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonBuildVolumeSyncFailed)
 	}
 	if e := drainEvent(rec); !strings.Contains(e, string(EventBuildVolumeSyncFailed)) {
 		t.Errorf("event %q should mention %q", e, EventBuildVolumeSyncFailed)
@@ -262,7 +262,7 @@ func readyCondition(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset)
 	if err := c.Get(context.Background(), types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
 		t.Fatalf("get dataset: %v", err)
 	}
-	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionReady))
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(osrmv1alpha1.ConditionReady))
 	if cond == nil {
 		t.Fatal("expected a Ready condition")
 	}
@@ -276,7 +276,7 @@ func assertFinished(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset,
 	if err := c.Get(context.Background(), types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
 		t.Fatalf("get dataset: %v", err)
 	}
-	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionFinished))
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(osrmv1alpha1.ConditionFinished))
 	if cond == nil {
 		t.Fatal("expected a Finished condition")
 	}
@@ -348,8 +348,8 @@ func TestReconcileSnapshotReady(t *testing.T) {
 	if cond.Status != metav1.ConditionTrue {
 		t.Errorf("Ready status = %q, want True", cond.Status)
 	}
-	if cond.Reason != string(ReasonSucceeded) {
-		t.Errorf("Ready reason = %q, want %q", cond.Reason, ReasonSucceeded)
+	if cond.Reason != string(osrmv1alpha1.ReasonSucceeded) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, osrmv1alpha1.ReasonSucceeded)
 	}
 
 	// A successful build is terminal: Finished=True.
@@ -369,9 +369,9 @@ func TestReconcileTerminalShortCircuit(t *testing.T) {
 	// Already finished: Finished=True (the short-circuit keys on Finished). No Job,
 	// snapshot, or PVC seeded — a re-run of the pipeline would create them.
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type:    string(ConditionFinished),
+		Type:    string(osrmv1alpha1.ConditionFinished),
 		Status:  metav1.ConditionTrue,
-		Reason:  string(ReasonSucceeded),
+		Reason:  string(osrmv1alpha1.ReasonSucceeded),
 		Message: "Dataset is ready",
 	})
 
@@ -434,8 +434,8 @@ func TestReconcileBuildVolumeCleanupFailed(t *testing.T) {
 	if result != (ctrl.Result{}) {
 		t.Errorf("result = %+v, want empty (backoff comes from the returned error)", result)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonBuildVolumeCleanupFailed) {
-		t.Errorf("Ready reason = %q, want %q", reason, ReasonBuildVolumeCleanupFailed)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonBuildVolumeCleanupFailed) {
+		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonBuildVolumeCleanupFailed)
 	}
 	if e := drainEvent(rec); !strings.Contains(e, string(EventBuildVolumeCleanupFailed)) {
 		t.Errorf("event %q should mention %q", e, EventBuildVolumeCleanupFailed)
@@ -465,8 +465,8 @@ func TestReconcileSnapshotPending(t *testing.T) {
 	}
 
 	cond := readyCondition(t, c, ds)
-	if cond.Status != metav1.ConditionFalse || cond.Reason != string(ReasonCreatingSnapshot) {
-		t.Errorf("Ready = %q/%q, want False/%q", cond.Status, cond.Reason, ReasonCreatingSnapshot)
+	if cond.Status != metav1.ConditionFalse || cond.Reason != string(osrmv1alpha1.ReasonCreatingSnapshot) {
+		t.Errorf("Ready = %q/%q, want False/%q", cond.Status, cond.Reason, osrmv1alpha1.ReasonCreatingSnapshot)
 	}
 	// Still in progress → not terminal.
 	assertFinished(t, c, ds, metav1.ConditionFalse)
@@ -501,8 +501,8 @@ func TestReconcileSnapshotClassNotFound(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	if cond := readyCondition(t, c, ds); cond.Reason != string(ReasonSnapshotClassNotFound) {
-		t.Errorf("Ready reason = %q, want %q", cond.Reason, ReasonSnapshotClassNotFound)
+	if cond := readyCondition(t, c, ds); cond.Reason != string(osrmv1alpha1.ReasonSnapshotClassNotFound) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, osrmv1alpha1.ReasonSnapshotClassNotFound)
 	}
 	// Auto-retried (RequeueAfter) config error → NOT terminal, so the short-circuit never
 	// strands a dataset that recovers once the user installs the snapshot class.
@@ -533,8 +533,8 @@ func TestReconcileCompileJobConflict(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonCompileJobConflict) {
-		t.Errorf("Ready reason = %q, want %q", reason, ReasonCompileJobConflict)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonCompileJobConflict) {
+		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonCompileJobConflict)
 	}
 	assertFinished(t, c, ds, metav1.ConditionFalse)
 }
@@ -580,8 +580,8 @@ func TestReconcileGateStorageClassNotFound(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v (polling gate)", result.RequeueAfter, terminalRequeueAfter)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonStorageClassNotFound) {
-		t.Errorf("Ready reason = %q, want %q", reason, ReasonStorageClassNotFound)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonStorageClassNotFound) {
+		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonStorageClassNotFound)
 	}
 	if e := drainEvent(rec); !strings.Contains(e, string(EventBuildStorageClassNotFound)) {
 		t.Errorf("event %q should mention %q", e, EventStorageClassNotFound)
@@ -630,8 +630,8 @@ func TestReconcileGateSnapshotAPIMissing(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonSnapshotAPIMissing) {
-		t.Errorf("Ready reason = %q, want %q", reason, ReasonSnapshotAPIMissing)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonSnapshotAPIMissing) {
+		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonSnapshotAPIMissing)
 	}
 	assertFinished(t, c, ds, metav1.ConditionFalse)
 }
@@ -657,8 +657,8 @@ func TestReconcileGateNoDefaultSnapshotClass(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonSnapshotClassNotFound) {
-		t.Errorf("Ready reason = %q, want %q", reason, ReasonSnapshotClassNotFound)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonSnapshotClassNotFound) {
+		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonSnapshotClassNotFound)
 	}
 	assertFinished(t, c, ds, metav1.ConditionFalse)
 
@@ -685,8 +685,8 @@ func TestReconcileGateSelfHeals(t *testing.T) {
 	if _, err := r.Reconcile(ctx, req); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonStorageClassNotFound) {
-		t.Fatalf("Ready reason = %q, want %q", reason, ReasonStorageClassNotFound)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonStorageClassNotFound) {
+		t.Fatalf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonStorageClassNotFound)
 	}
 
 	// The admin fixes the cluster: SC + default snapshot class appear. The next poll
@@ -700,8 +700,8 @@ func TestReconcileGateSelfHeals(t *testing.T) {
 	if _, err := r.Reconcile(ctx, req); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonCompiling) {
-		t.Errorf("Ready reason = %q, want %q (build resumed)", reason, ReasonCompiling)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonCompiling) {
+		t.Errorf("Ready reason = %q, want %q (build resumed)", reason, osrmv1alpha1.ReasonCompiling)
 	}
 	pvc := &corev1.PersistentVolumeClaim{}
 	if err := c.Get(ctx, types.NamespacedName{Name: storage.GetBuildStorageName(ds.Name), Namespace: ds.Namespace}, pvc); err != nil {
@@ -736,8 +736,8 @@ func TestReconcileStep3SnapshotClassNotFoundPastGate(t *testing.T) {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
 	cond := readyCondition(t, c, ds)
-	if cond.Reason != string(ReasonSnapshotClassNotFound) {
-		t.Errorf("Ready reason = %q, want %q", cond.Reason, ReasonSnapshotClassNotFound)
+	if cond.Reason != string(osrmv1alpha1.ReasonSnapshotClassNotFound) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, osrmv1alpha1.ReasonSnapshotClassNotFound)
 	}
 	if !strings.Contains(cond.Message, className) {
 		t.Errorf("message %q should name the missing class %q", cond.Message, className)
@@ -771,8 +771,8 @@ func TestReconcileGateSkippedOncePVCExists(t *testing.T) {
 	if result != (ctrl.Result{}) {
 		t.Errorf("result = %+v, want no requeue", result)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonCreatingSnapshot) {
-		t.Errorf("Ready reason = %q, want %q (gate skipped, build progressed)", reason, ReasonCreatingSnapshot)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonCreatingSnapshot) {
+		t.Errorf("Ready reason = %q, want %q (gate skipped, build progressed)", reason, osrmv1alpha1.ReasonCreatingSnapshot)
 	}
 }
 
@@ -800,8 +800,8 @@ func TestReconcileSnapshotConflict(t *testing.T) {
 	if result.RequeueAfter != terminalRequeueAfter {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
-	if reason := readyReason(t, c, ds); reason != string(ReasonSnapshotConflict) {
-		t.Errorf("Ready reason = %q, want %q", reason, ReasonSnapshotConflict)
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonSnapshotConflict) {
+		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonSnapshotConflict)
 	}
 	assertFinished(t, c, ds, metav1.ConditionFalse)
 }

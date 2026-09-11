@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -177,4 +178,34 @@ func BuildTargetDataset(dep *osrmv1alpha1.OSRMDeployment, name string,
 	}
 
 	return ds, nil
+}
+
+// FindNamed returns the dataset called name from list, or nil when name is empty or
+// absent. An empty name is a valid "nothing recorded" input — status.served.dataset
+// before the first completed rollout — and must resolve to nil, not to an error.
+func FindNamed(list []osrmv1alpha1.OSRMDataset, name string) *osrmv1alpha1.OSRMDataset {
+	if name == "" {
+		return nil
+	}
+	i := slices.IndexFunc(list, func(ds osrmv1alpha1.OSRMDataset) bool {
+		return ds.Name == name
+	})
+	if i < 0 {
+		return nil
+	}
+	return &list[i]
+}
+
+// FindForSnapshot returns the dataset in list whose VolumeSnapshot is called
+// snapshotName, or nil. It maps a serving pod template's snapshot reference back to
+// the dataset it restores from, using the same naming helper the snapshot builder
+// uses so writer and reader can never disagree.
+func FindForSnapshot(list []osrmv1alpha1.OSRMDataset, snapshotName string) *osrmv1alpha1.OSRMDataset {
+	i := slices.IndexFunc(list, func(ds osrmv1alpha1.OSRMDataset) bool {
+		return snapshot.GetSnapshotName(ds.Name) == snapshotName
+	})
+	if i < 0 {
+		return nil
+	}
+	return &list[i]
 }

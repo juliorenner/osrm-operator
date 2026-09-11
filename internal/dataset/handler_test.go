@@ -3,13 +3,17 @@ package dataset
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -318,5 +322,192 @@ func TestReconcileWrapsCreateFailure(t *testing.T) {
 	_, err := h.Reconcile(ctx, dep)
 	if err == nil || !apierrors.IsInternalError(err) {
 		t.Errorf("expected a wrapped InternalError, got %T: %v", err, err)
+	}
+}
+
+// ownedDatasetNamed is a controller-owned dataset of the deployment at an arbitrary
+// name (a previous or abandoned generation), with a real UID so deletes exercise
+// the UID precondition.
+func ownedDatasetNamed(t *testing.T, dep *osrmv1alpha1.OSRMDeployment, name string) *osrmv1alpha1.OSRMDataset {
+	t.Helper()
+	ds, err := BuildTargetDataset(dep, name, buildScheme(t))
+	if err != nil {
+		t.Fatalf("BuildTargetDataset: %v", err)
+	}
+	ds.UID = types.UID(name + "-uid")
+	return ds
+}
+
+func withCondition(ds *osrmv1alpha1.OSRMDataset, condType osrmv1alpha1.OSRMDatasetConditionName,
+	status metav1.ConditionStatus) *osrmv1alpha1.OSRMDataset {
+	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
+		Type: string(condType), Status: status, Reason: "Test", Message: "test",
+	})
+	return ds
+}
+
+func TestBuildPhaseOf(t *testing.T) {
+	dep := newDeployment()
+	for _, tc := range []struct {
+		name      string
+		ds        *osrmv1alpha1.OSRMDataset
+		want      BuildPhase
+		wantReady bool
+	}{
+		{"no conditions yet", ownedDatasetNamed(t, dep, "fresh"), Building, false},
+		{"ready false, not finished",
+			withCondition(ownedDatasetNamed(t, dep, "compiling"),
+				osrmv1alpha1.ConditionReady, metav1.ConditionFalse), Building, true},
+		{"finished without ready",
+			withCondition(withCondition(ownedDatasetNamed(t, dep, "failed"),
+				osrmv1alpha1.ConditionReady, metav1.ConditionFalse),
+				osrmv1alpha1.ConditionFinished, metav1.ConditionTrue), BuildFailed, true},
+		{"ready",
+			withCondition(withCondition(ownedDatasetNamed(t, dep, "built"),
+				osrmv1alpha1.ConditionReady, metav1.ConditionTrue),
+				osrmv1alpha1.ConditionFinished, metav1.ConditionTrue), BuildSucceeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			phase, ready := BuildPhaseOf(tc.ds)
+			if phase != tc.want {
+				t.Errorf("phase = %q, want %q", phase, tc.want)
+			}
+			if (ready != nil) != tc.wantReady {
+				t.Errorf("ready condition present = %v, want %v", ready != nil, tc.wantReady)
+			}
+		})
+	}
+}
+
+// Names of the non-target generations gcFixture seeds.
+const (
+	abandonedDatasetName = "dep-abandoned"
+	servedDatasetName    = "dep-served"
+	failedDatasetName    = "dep-failed"
+)
+
+// gcFixture is the owned-dataset population GC judges: the target (unfinished), an
+// abandoned build (unfinished, not the target), the previously served dataset
+// (finished) and a terminally failed generation (finished without Ready).
+func gcFixture(t *testing.T, dep *osrmv1alpha1.OSRMDeployment) (list []osrmv1alpha1.OSRMDataset,
+	targetName string) {
+	t.Helper()
+	targetName = GetTargetDatasetName(dep)
+	target := ownedDatasetNamed(t, dep, targetName)
+	abandoned := ownedDatasetNamed(t, dep, abandonedDatasetName)
+	served := withCondition(withCondition(ownedDatasetNamed(t, dep, servedDatasetName),
+		osrmv1alpha1.ConditionReady, metav1.ConditionTrue),
+		osrmv1alpha1.ConditionFinished, metav1.ConditionTrue)
+	failed := withCondition(ownedDatasetNamed(t, dep, failedDatasetName),
+		osrmv1alpha1.ConditionFinished, metav1.ConditionTrue)
+	return []osrmv1alpha1.OSRMDataset{*target, *abandoned, *served, *failed}, targetName
+}
+
+func namesOf(list []*osrmv1alpha1.OSRMDataset) []string {
+	names := make([]string, 0, len(list))
+	for _, ds := range list {
+		names = append(names, ds.Name)
+	}
+	return names
+}
+
+func TestSupersededDatasets(t *testing.T) {
+	list, targetName := gcFixture(t, newDeployment())
+
+	// Rule 1 only: the abandoned build goes; finished datasets wait for the target.
+	if got := namesOf(SupersededDatasets(list, targetName, false)); !reflect.DeepEqual(got, []string{abandonedDatasetName}) {
+		t.Errorf("target not served: superseded = %v, want only the abandoned build", got)
+	}
+	// Rule 2: once the target is served, every non-target dataset goes.
+	want := []string{abandonedDatasetName, servedDatasetName, failedDatasetName}
+	if got := namesOf(SupersededDatasets(list, targetName, true)); !reflect.DeepEqual(got, want) {
+		t.Errorf("target served: superseded = %v, want %v", got, want)
+	}
+}
+
+func datasetExists(t *testing.T, h *Handler, namespace, name string) bool {
+	t.Helper()
+	err := h.k8s.client.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name},
+		&osrmv1alpha1.OSRMDataset{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatalf("get dataset %q: %v", name, err)
+	}
+	return err == nil
+}
+
+func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
+	dep := newDeployment()
+	list, targetName := gcFixture(t, dep)
+	objs := make([]client.Object, 0, 1+len(list))
+	objs = append(objs, dep)
+	for i := range list {
+		objs = append(objs, &list[i])
+	}
+	h := setup(t, objs...)
+
+	deleted, err := h.CollectGarbage(context.Background(), dep, list, targetName, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := namesOf(deleted); !reflect.DeepEqual(got, []string{abandonedDatasetName}) {
+		t.Errorf("deleted = %v, want the abandoned build reported back", got)
+	}
+	for name, want := range map[string]bool{
+		targetName: true, abandonedDatasetName: false, servedDatasetName: true, failedDatasetName: true,
+	} {
+		if got := datasetExists(t, h, dep.Namespace, name); got != want {
+			t.Errorf("after GC with target unserved, %q exists = %v, want %v", name, got, want)
+		}
+	}
+
+	if _, err := h.CollectGarbage(context.Background(), dep, list, targetName, true); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for name, want := range map[string]bool{
+		targetName: true, servedDatasetName: false, failedDatasetName: false,
+	} {
+		if got := datasetExists(t, h, dep.Namespace, name); got != want {
+			t.Errorf("after GC with target served, %q exists = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// A dataset the deployment does not control must never be deleted no matter how it
+// is labeled — the ownership re-check in Delete holds for garbage collection too.
+func TestCollectGarbageRefusesUncontrolledDataset(t *testing.T) {
+	dep := newDeployment()
+	foreign := ownedDatasetNamed(t, dep, "dep-foreign")
+	foreign.OwnerReferences = nil
+	h := setup(t, dep, foreign)
+
+	_, err := h.CollectGarbage(context.Background(), dep, []osrmv1alpha1.OSRMDataset{*foreign},
+		GetTargetDatasetName(dep), true)
+	if err == nil {
+		t.Fatal("expected an error for an uncontrolled dataset")
+	}
+	if !datasetExists(t, h, dep.Namespace, foreign.Name) {
+		t.Error("the uncontrolled dataset must survive")
+	}
+}
+
+func TestCollectGarbageWrapsDeleteFailure(t *testing.T) {
+	dep := newDeployment()
+	abandoned := ownedDatasetNamed(t, dep, abandonedDatasetName)
+	boom := errors.New("boom")
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(dep, abandoned).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+				return boom
+			},
+		}).Build()
+	h := New(c, buildScheme(t))
+
+	_, err := h.CollectGarbage(context.Background(), dep, []osrmv1alpha1.OSRMDataset{*abandoned},
+		GetTargetDatasetName(dep), false)
+	if !errors.Is(err, boom) {
+		t.Fatalf("error = %v, want it to wrap the delete failure", err)
+	}
+	if !strings.Contains(err.Error(), `garbage-collecting dataset "dep-abandoned"`) {
+		t.Errorf("error %q must name the dataset it failed to collect", err)
 	}
 }

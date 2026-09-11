@@ -50,29 +50,6 @@ type OSRMDatasetReconciler struct {
 	Recorder        events.EventRecorder
 }
 
-type OSRMDatasetConditionReason string
-
-const (
-	ReasonStorageClassNotFound     OSRMDatasetConditionReason = "StorageClassNotFound"
-	ReasonSnapshotAPIMissing       OSRMDatasetConditionReason = "SnapshotAPIMissing"
-	ReasonBuildVolumeSyncFailed    OSRMDatasetConditionReason = "BuildVolumeSyncFailed"
-	ReasonBuildVolumeConflict      OSRMDatasetConditionReason = "BuildVolumeConflict"
-	ReasonBuildVolumeInvalid       OSRMDatasetConditionReason = "BuildVolumeInvalid"
-	ReasonCompiling                OSRMDatasetConditionReason = "Compiling"
-	ReasonCompileJobSyncFailed     OSRMDatasetConditionReason = "CompileJobSyncFailed"
-	ReasonCompileJobConflict       OSRMDatasetConditionReason = "CompileJobConflict"
-	ReasonCompileJobFailed         OSRMDatasetConditionReason = "CompileJobFailed"
-	ReasonCompileOOMKilled         OSRMDatasetConditionReason = "CompileOOMKilled"
-	ReasonCreatingSnapshot         OSRMDatasetConditionReason = "CreatingSnapshot"
-	ReasonSnapshotClassNotFound    OSRMDatasetConditionReason = "SnapshotClassNotFound"
-	ReasonSnapshotConflict         OSRMDatasetConditionReason = "SnapshotConflict"
-	ReasonSnapshotSyncFailed       OSRMDatasetConditionReason = "SnapshotSyncFailed"
-	ReasonSnapshotFailed           OSRMDatasetConditionReason = "SnapshotFailed"
-	ReasonBuildVolumeCleanupFailed OSRMDatasetConditionReason = "BuildVolumeCleanupFailed"
-	ReasonSourceNotFound           OSRMDatasetConditionReason = "SourceNotFound"
-	ReasonSucceeded                OSRMDatasetConditionReason = "Succeeded"
-)
-
 type OSRMDatasetEvent string
 
 const (
@@ -90,17 +67,6 @@ const (
 	EventSnapshotFailed            OSRMDatasetEvent = "SnapshotFailed"
 	EventBuildVolumeCleanupFailed  OSRMDatasetEvent = "BuildVolumeCleanupFailed"
 	EventSourceNotFound            OSRMDatasetEvent = "SourceNotFound"
-)
-
-type OSRMDatasetConditionName string
-
-const (
-	ConditionReady OSRMDatasetConditionName = "Ready"
-	// ConditionFinished is True once the dataset reaches a resting terminal state —
-	// either success or a failure the controller will not retry on its own. Combined
-	// with Ready it disambiguates the outcome: Finished+Ready = success,
-	// Finished+!Ready = terminal failure, !Finished = still in progress.
-	ConditionFinished OSRMDatasetConditionName = "Finished"
 )
 
 // terminalRequeueAfter is the poll interval for terminal, human-fixable conditions
@@ -163,7 +129,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// terminal dataset does no work and no writes. This absorbs the self-wakes from the
 	// Owns(PVC)/Owns(Job) deletes and the compile Job's TTL expiry — including a failed Job's
 	// TTL, which would otherwise re-trigger a compile.
-	if meta.IsStatusConditionTrue(ds.Status.Conditions, string(ConditionFinished)) {
+	if meta.IsStatusConditionTrue(ds.Status.Conditions, string(osrmv1alpha1.ConditionFinished)) {
 		return ctrl.Result{}, nil
 	}
 
@@ -186,7 +152,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// exists, so a StorageClass deleted mid-build cannot stall a running build.
 	pvcExists, err := r.StorageHandler.HasBuildPVC(ctx, ds)
 	if err != nil {
-		r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeSyncFailed, err.Error())
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeSyncFailed, err.Error())
 		r.triggerWarningEvent(ds, EventBuildVolumeSyncFailed, err.Error())
 		logger.Error(err, "Failed to check build PVC")
 		return ctrl.Result{}, err
@@ -205,14 +171,14 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err := r.StorageHandler.Reconcile(ctx, ds); err != nil {
 		switch {
 		case errors.Is(err, storage.ErrBuildVolumeConflict):
-			r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeConflict, err.Error())
+			r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeConflict, err.Error())
 			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 		case errors.Is(err, storage.ErrBuildVolumeInvalid):
-			r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeInvalid, err.Error())
+			r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeInvalid, err.Error())
 			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 		}
 
-		r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeSyncFailed, err.Error())
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeSyncFailed, err.Error())
 		r.triggerWarningEvent(ds, EventBuildVolumeSyncFailed, err.Error())
 		logger.Error(err, "Failed to sync build PVC")
 		return ctrl.Result{}, err
@@ -222,30 +188,30 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	jobOutcome, err := r.CompilerHandler.Reconcile(ctx, ds)
 	if err != nil {
 		if errors.Is(err, compiler.ErrCompileJobConflict) {
-			r.setReady(ds, metav1.ConditionFalse, ReasonCompileJobConflict, err.Error())
+			r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCompileJobConflict, err.Error())
 			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 		}
-		r.setReady(ds, metav1.ConditionFalse, ReasonCompileJobSyncFailed, err.Error())
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCompileJobSyncFailed, err.Error())
 		r.triggerWarningEvent(ds, EventCompileJobSyncFailed, err.Error())
 		return ctrl.Result{}, fmt.Errorf("syncing compile job: %w", err)
 	}
 
 	switch jobOutcome.Phase {
 	case compiler.JobRunning:
-		r.setReady(ds, metav1.ConditionFalse, ReasonCompiling, "Compiling data")
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCompiling, "Compiling data")
 		return ctrl.Result{}, nil
 	case compiler.JobFailed:
 		msg := compileJobFailedMsg(jobOutcome.FailureDetail)
-		r.setReady(ds, metav1.ConditionFalse, ReasonCompileJobFailed, msg)
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCompileJobFailed, msg)
 		r.triggerWarningEvent(ds, EventCompileJobFailed, msg)
 		return ctrl.Result{}, nil
 	case compiler.JobCompileOOMKilled:
-		r.setReady(ds, metav1.ConditionFalse, ReasonCompileOOMKilled, compileOOMKilledMsg)
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCompileOOMKilled, compileOOMKilledMsg)
 		r.triggerWarningEvent(ds, EventCompileOOMKilled, compileOOMKilledMsg)
 		return ctrl.Result{}, nil
 	case compiler.JobSourceNotFound:
 		msg := fmt.Sprintf("No source extract found for region %q at date %q", ds.Spec.Region, ds.Spec.SourceDate)
-		r.setReady(ds, metav1.ConditionFalse, ReasonSourceNotFound, msg)
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonSourceNotFound, msg)
 		r.triggerWarningEvent(ds, EventSourceNotFound, msg)
 		return ctrl.Result{}, nil
 	}
@@ -256,25 +222,25 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	snapPhase, err := r.SnapshotHandler.Reconcile(ctx, ds)
 	if err != nil {
 		if errors.Is(err, snapshot.ErrSnapshotClassNotFound) {
-			r.failPrereq(ds, ReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
+			r.failPrereq(ds, osrmv1alpha1.ReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
 				snapshotClassNotFoundMsg(ds.Spec.Storage))
 			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 		}
 		if errors.Is(err, snapshot.ErrSnapshotConflict) {
-			r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotConflict, err.Error())
+			r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonSnapshotConflict, err.Error())
 			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 		}
-		r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotSyncFailed, err.Error())
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonSnapshotSyncFailed, err.Error())
 		r.triggerWarningEvent(ds, EventSnapshotSyncFailed, err.Error())
 		return ctrl.Result{}, fmt.Errorf("syncing snapshot: %w", err)
 	}
 
 	switch snapPhase {
 	case snapshot.SnapshotPending:
-		r.setReady(ds, metav1.ConditionFalse, ReasonCreatingSnapshot, "Waiting for the snapshot to be ready")
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCreatingSnapshot, "Waiting for the snapshot to be ready")
 		return ctrl.Result{}, nil
 	case snapshot.SnapshotFailed:
-		r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotFailed, "Snapshot failed")
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonSnapshotFailed, "Snapshot failed")
 		r.triggerWarningEvent(ds, EventSnapshotFailed, "Snapshot failed")
 		return ctrl.Result{}, nil
 	}
@@ -285,12 +251,12 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// above would block any retry and the PVC would leak. On a delete failure we back off and
 	// retry — the snapshot still exists, so the next reconcile returns SnapshotReady again.
 	if err := r.StorageHandler.DeleteBuildPVC(ctx, ds); err != nil {
-		r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeCleanupFailed, err.Error())
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeCleanupFailed, err.Error())
 		r.triggerWarningEvent(ds, EventBuildVolumeCleanupFailed, err.Error())
 		return ctrl.Result{}, fmt.Errorf("deleting build PVC: %w", err)
 	}
 
-	r.setReady(ds, metav1.ConditionTrue, ReasonSucceeded, "Dataset is ready")
+	r.setReady(ds, metav1.ConditionTrue, osrmv1alpha1.ReasonSucceeded, "Dataset is ready")
 	return ctrl.Result{}, nil
 }
 
@@ -307,11 +273,11 @@ func (r *OSRMDatasetReconciler) checkBuildPrereqs(ctx context.Context,
 	ds *osrmv1alpha1.OSRMDataset) (bool, error) {
 	if err := r.StorageHandler.CheckBuildStorageClass(ctx, ds.Spec.Storage.StorageClassName); err != nil {
 		if errors.Is(err, storage.ErrStorageClassNotFound) {
-			r.failPrereq(ds, ReasonStorageClassNotFound, EventBuildStorageClassNotFound,
+			r.failPrereq(ds, osrmv1alpha1.ReasonStorageClassNotFound, EventBuildStorageClassNotFound,
 				fmt.Sprintf("StorageClass %q not found", ds.Spec.Storage.StorageClassName))
 			return true, nil
 		}
-		r.setReady(ds, metav1.ConditionFalse, ReasonBuildVolumeSyncFailed, err.Error())
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeSyncFailed, err.Error())
 		r.triggerWarningEvent(ds, EventBuildVolumeSyncFailed, err.Error())
 		logf.FromContext(ctx).Error(err, "Failed to check storage class")
 		return false, err
@@ -322,14 +288,14 @@ func (r *OSRMDatasetReconciler) checkBuildPrereqs(ctx context.Context,
 	case err == nil:
 		return false, nil
 	case errors.Is(err, snapshot.ErrSnapshotAPIMissing):
-		r.failPrereq(ds, ReasonSnapshotAPIMissing, EventSnapshotAPIMissing, snapshotAPIMissingMsg)
+		r.failPrereq(ds, osrmv1alpha1.ReasonSnapshotAPIMissing, EventSnapshotAPIMissing, snapshotAPIMissingMsg)
 		return true, nil
 	case errors.Is(err, snapshot.ErrSnapshotClassNotFound):
-		r.failPrereq(ds, ReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
+		r.failPrereq(ds, osrmv1alpha1.ReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
 			snapshotClassNotFoundMsg(ds.Spec.Storage))
 		return true, nil
 	}
-	r.setReady(ds, metav1.ConditionFalse, ReasonSnapshotSyncFailed, err.Error())
+	r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonSnapshotSyncFailed, err.Error())
 	r.triggerWarningEvent(ds, EventSnapshotSyncFailed, err.Error())
 	logf.FromContext(ctx).Error(err, "Failed to check snapshot prerequisites")
 	return false, err
@@ -339,7 +305,7 @@ func (r *OSRMDatasetReconciler) checkBuildPrereqs(ctx context.Context,
 // plus a warning event. Never terminal — setReady derives Finished=False for these
 // reasons, so the caller's poll resumes the build once the cluster is fixed.
 func (r *OSRMDatasetReconciler) failPrereq(ds *osrmv1alpha1.OSRMDataset,
-	reason OSRMDatasetConditionReason, event OSRMDatasetEvent, msg string) {
+	reason osrmv1alpha1.OSRMDatasetConditionReason, event OSRMDatasetEvent, msg string) {
 	r.setReady(ds, metav1.ConditionFalse, reason, msg)
 	r.triggerWarningEvent(ds, event, msg)
 }
@@ -378,9 +344,9 @@ func triggerWarningEvent(rec events.EventRecorder, obj runtime.Object, reason, m
 }
 
 func (r *OSRMDatasetReconciler) setReady(ds *osrmv1alpha1.OSRMDataset,
-	status metav1.ConditionStatus, reason OSRMDatasetConditionReason, msg string) {
+	status metav1.ConditionStatus, reason osrmv1alpha1.OSRMDatasetConditionReason, msg string) {
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type:               string(ConditionReady),
+		Type:               string(osrmv1alpha1.ConditionReady),
 		Reason:             string(reason),
 		Message:            msg,
 		Status:             status,
@@ -394,7 +360,7 @@ func (r *OSRMDatasetReconciler) setReady(ds *osrmv1alpha1.OSRMDataset,
 		finished = metav1.ConditionTrue
 	}
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type:               string(ConditionFinished),
+		Type:               string(osrmv1alpha1.ConditionFinished),
 		Reason:             string(reason),
 		Message:            msg,
 		Status:             finished,
@@ -408,12 +374,12 @@ func (r *OSRMDatasetReconciler) setReady(ds *osrmv1alpha1.OSRMDataset,
 // error-returns and the terminalRequeueAfter-driven config errors) are not terminal — they
 // must stay Finished=False so the short-circuit never strands a dataset that would otherwise
 // recover once its cluster-side cause is fixed.
-func isTerminal(status metav1.ConditionStatus, reason OSRMDatasetConditionReason) bool {
+func isTerminal(status metav1.ConditionStatus, reason osrmv1alpha1.OSRMDatasetConditionReason) bool {
 	if status == metav1.ConditionTrue { // success (ReasonSucceeded)
 		return true
 	}
 	switch reason {
-	case ReasonSourceNotFound, ReasonCompileJobFailed, ReasonCompileOOMKilled, ReasonSnapshotFailed:
+	case osrmv1alpha1.ReasonSourceNotFound, osrmv1alpha1.ReasonCompileJobFailed, osrmv1alpha1.ReasonCompileOOMKilled, osrmv1alpha1.ReasonSnapshotFailed:
 		return true
 	default:
 		return false

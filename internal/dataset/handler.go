@@ -26,6 +26,7 @@ import (
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -113,4 +114,86 @@ func (h *Handler) Reconcile(ctx context.Context,
 		return nil, fmt.Errorf("creating dataset: %w", err)
 	}
 	return ds, nil
+}
+
+// BuildPhase is the state of an OSRMDataset's build, derived from the dataset's own
+// conditions the way the compiler package derives JobPhase from a Job's.
+type BuildPhase string
+
+const (
+	// Building means the compile pipeline is still running: neither built nor
+	// terminally failed.
+	Building BuildPhase = "Building"
+	// BuildSucceeded means Ready=True: the dataset's VolumeSnapshot is durable and
+	// the dataset can be served.
+	BuildSucceeded BuildPhase = "Succeeded"
+	// BuildFailed means Finished=True without Ready: a terminal failure the dataset
+	// controller will not retry. Recovery is a new dataset identity (ADR-0003).
+	BuildFailed BuildPhase = "Failed"
+)
+
+// BuildPhaseOf classifies ds by its conditions. It also returns the dataset's Ready
+// condition (nil until the dataset controller first writes it) so a caller can relay
+// the dataset's own reason and message instead of inventing one.
+func BuildPhaseOf(ds *osrmv1alpha1.OSRMDataset) (BuildPhase, *metav1.Condition) {
+	ready := meta.FindStatusCondition(ds.Status.Conditions, string(osrmv1alpha1.ConditionReady))
+	switch {
+	case ready != nil && ready.Status == metav1.ConditionTrue:
+		return BuildSucceeded, ready
+	case meta.IsStatusConditionTrue(ds.Status.Conditions, string(osrmv1alpha1.ConditionFinished)):
+		return BuildFailed, ready
+	default:
+		return Building, ready
+	}
+}
+
+// SupersededDatasets selects the owned datasets an OSRMDeployment no longer needs.
+// The target is never selected. Beyond that, two rules:
+//
+//  1. An unfinished dataset that is not the target is a superseded build. Its compile
+//     Job is burning compute for a dataset nobody will serve, and it has never had
+//     serving pods — the pod template only repoints to a dataset once it is built —
+//     so it is always safe to delete. This keeps at most one dataset in flight per
+//     deployment, and fires on the pass where the target moved.
+//  2. Everything else is selected only once targetServed: the caller observed a
+//     complete rollout of the target, so every replica runs the current template and
+//     no pod can still restore from another dataset. Until then the served dataset, a
+//     failed swap's target, and a terminal tombstone the user may want to inspect all
+//     stay put.
+//
+// Terminally failed datasets are deliberately not caught by rule 1: their Job is
+// already dead, so there is no compute to reclaim, and the recovery path asks the
+// user to look at them.
+func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, targetName string,
+	targetServed bool) []*osrmv1alpha1.OSRMDataset {
+	var superseded []*osrmv1alpha1.OSRMDataset
+	for i := range owned {
+		ds := &owned[i]
+		if ds.Name == targetName {
+			continue
+		}
+		finished := meta.IsStatusConditionTrue(ds.Status.Conditions, string(osrmv1alpha1.ConditionFinished))
+		if finished && !targetServed {
+			continue
+		}
+		superseded = append(superseded, ds)
+	}
+	return superseded
+}
+
+// CollectGarbage deletes the datasets SupersededDatasets selects and returns the ones
+// it deleted, stopping at the first failure so the caller can back off and retry —
+// the datasets deleted before the failure are still returned. Each delete cascades
+// the dataset's compile Job and VolumeSnapshot through owner references (ADR-0009).
+// Like the other domain handlers it does not log; the controller narrates.
+func (h *Handler) CollectGarbage(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	owned []osrmv1alpha1.OSRMDataset, targetName string,
+	targetServed bool) (deleted []*osrmv1alpha1.OSRMDataset, err error) {
+	for _, ds := range SupersededDatasets(owned, targetName, targetServed) {
+		if err := h.Delete(ctx, dep, ds); err != nil {
+			return deleted, fmt.Errorf("garbage-collecting dataset %q: %w", ds.Name, err)
+		}
+		deleted = append(deleted, ds)
+	}
+	return deleted, nil
 }

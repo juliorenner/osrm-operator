@@ -87,13 +87,13 @@ func failedCompilePod(ds *osrmv1alpha1.OSRMDataset, mutate func(*corev1.Pod)) *c
 // readyMessage returns the dataset's Ready condition message (asserting the
 // expected reason on the way).
 func readyMessage(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset,
-	wantReason OSRMDatasetConditionReason) string {
+	wantReason osrmv1alpha1.OSRMDatasetConditionReason) string {
 	t.Helper()
 	got := &osrmv1alpha1.OSRMDataset{}
 	if err := c.Get(context.Background(), types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace}, got); err != nil {
 		t.Fatalf("get dataset: %v", err)
 	}
-	cond := meta.FindStatusCondition(got.Status.Conditions, string(ConditionReady))
+	cond := meta.FindStatusCondition(got.Status.Conditions, string(osrmv1alpha1.ConditionReady))
 	if cond == nil {
 		t.Fatal("expected a Ready condition")
 	}
@@ -135,7 +135,7 @@ func TestReconcileCompileOOMKilled(t *testing.T) {
 		t.Errorf("result = %+v, want no requeue (terminal failure)", result)
 	}
 
-	msg := readyMessage(t, c, ds, ReasonCompileOOMKilled)
+	msg := readyMessage(t, c, ds, osrmv1alpha1.ReasonCompileOOMKilled)
 	if !strings.Contains(msg, "spec.job.resources.limits.memory") {
 		t.Errorf("message %q should name the dataset's own field spec.job.resources.limits.memory", msg)
 	}
@@ -179,7 +179,7 @@ func TestReconcileJobFailedRelaysJobCondition(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	msg := readyMessage(t, c, ds, ReasonCompileJobFailed)
+	msg := readyMessage(t, c, ds, osrmv1alpha1.ReasonCompileJobFailed)
 	if !strings.Contains(msg, "DeadlineExceeded") {
 		t.Errorf("message %q should relay the Job's own failure reason", msg)
 	}

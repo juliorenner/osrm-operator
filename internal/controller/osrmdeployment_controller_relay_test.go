@@ -28,14 +28,14 @@ import (
 // terminallyFailedDataset is an ownedDataset that Finished without becoming
 // Ready, with the given failure reason and message on both conditions.
 func terminallyFailedDataset(dep *osrmv1alpha1.OSRMDeployment,
-	reason OSRMDatasetConditionReason, message string) *osrmv1alpha1.OSRMDataset {
+	reason osrmv1alpha1.OSRMDatasetConditionReason, message string) *osrmv1alpha1.OSRMDataset {
 	ds := ownedDataset(dep)
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type: string(ConditionReady), Status: metav1.ConditionFalse,
+		Type: string(osrmv1alpha1.ConditionReady), Status: metav1.ConditionFalse,
 		Reason: string(reason), Message: message,
 	})
 	meta.SetStatusCondition(&ds.Status.Conditions, metav1.Condition{
-		Type: string(ConditionFinished), Status: metav1.ConditionTrue,
+		Type: string(osrmv1alpha1.ConditionFinished), Status: metav1.ConditionTrue,
 		Reason: string(reason), Message: message,
 	})
 	return ds
@@ -46,7 +46,7 @@ func terminallyFailedDataset(dep *osrmv1alpha1.OSRMDeployment,
 // spec.dataset.job.resources.limits.memory — deployment users edit the latter.
 func TestClassifyTargetDatasetOOMRelaysBothFieldPaths(t *testing.T) {
 	dep := unitOSRMDeployment()
-	target := terminallyFailedDataset(dep, ReasonCompileOOMKilled,
+	target := terminallyFailedDataset(dep, osrmv1alpha1.ReasonCompileOOMKilled,
 		"Compile job failed: the compile container was OOMKilled by its memory limit; "+
 			"raise spec.job.resources.limits.memory")
 
@@ -54,8 +54,8 @@ func TestClassifyTargetDatasetOOMRelaysBothFieldPaths(t *testing.T) {
 	if blocker == nil {
 		t.Fatal("expected a blocker for a terminally failed dataset")
 	}
-	if blocker.upToDateReason != DeployReasonTargetDatasetFailed {
-		t.Errorf("upToDateReason = %q, want %q", blocker.upToDateReason, DeployReasonTargetDatasetFailed)
+	if blocker.upToDateReason != osrmv1alpha1.DeployReasonTargetDatasetFailed {
+		t.Errorf("upToDateReason = %q, want %q", blocker.upToDateReason, osrmv1alpha1.DeployReasonTargetDatasetFailed)
 	}
 	if !strings.Contains(blocker.message, "spec.job.resources.limits.memory") ||
 		!strings.Contains(blocker.message, "spec.dataset.job.resources.limits.memory") {
@@ -68,7 +68,7 @@ func TestClassifyTargetDatasetOOMRelaysBothFieldPaths(t *testing.T) {
 // path would be misleading advice for e.g. a missing source extract.
 func TestClassifyTargetDatasetNonOOMOmitsResourcesPath(t *testing.T) {
 	dep := unitOSRMDeployment()
-	target := terminallyFailedDataset(dep, ReasonSourceNotFound, "No source extract found")
+	target := terminallyFailedDataset(dep, osrmv1alpha1.ReasonSourceNotFound, "No source extract found")
 
 	blocker := classifyTargetDataset(target)
 	if blocker == nil {
