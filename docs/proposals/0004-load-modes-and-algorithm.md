@@ -211,7 +211,10 @@ osrm-routed --algorithm <served dataset's algorithm> [--mmap=true] /data/<region
   so the field's documentation names the floor instead. Nothing in the release notes through
   v26.9.0 (the current, date-versioned line) changed `--mmap` or `--algorithm`.
 
-**Probes are unchanged, and their meaning shifts slightly under mmap.** The startup probe's
+**Probes keep their shape, and their meaning shifts slightly under mmap.** (The implementation
+shortened the startup probe's period from 10s to 2s at the same 30-minute ceiling, after Kind
+measurements showed small datasets spending ~10s of pure probe latency before Ready; that is
+independent of the load mode.) The startup probe's
 nearest-neighbor query touches a handful of pages, so an mmap pod passes it almost immediately
 while its page cache is still cold; the first real queries then page from disk, and on a freshly
 restored cloud volume that disk is itself hydrating lazily (proposal 0002). Ready therefore means

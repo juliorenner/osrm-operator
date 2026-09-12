@@ -172,8 +172,8 @@ node, which would disrupt anything else running there.
 
 **Shorten the deadline first.** The progress deadline is derived from the startup-probe ceiling
 (`servingProgressDeadlineSeconds` in `internal/serving/utils.go`), so a real attempt takes ~35
-minutes. For a dev build only, drop `startupProbeFailureThreshold` to something like `6` (≈1 min
-ceiling) and redeploy. Patching the live Deployment instead does **not** work — the next
+minutes. For a dev build only, drop `startupProbeFailureThreshold` to something like `30` (≈1 min
+ceiling at the 2s period) and redeploy. Patching the live Deployment instead does **not** work — the next
 server-side apply restores it. Revert the constant before committing.
 
 ```bash

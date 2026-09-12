@@ -339,7 +339,7 @@ func servingContainer(ds *v1alpha1.OSRMDataset, loadMode string) *corev1ac.Conta
 			WithMountPath(dataMountPath).
 			WithReadOnly(true)).
 		// The startup window covers dataset load plus lazy snapshot
-		// hydration (~30 min ceiling); liveness and readiness only
+		// hydration (~30 min ceiling, polled every 2s); liveness and readiness only
 		// start once startup has passed.
 		WithStartupProbe(probe(startupProbePeriodSeconds, startupProbeFailureThreshold)).
 		WithLivenessProbe(probe(probePeriodSeconds, probeFailureThreshold)).
