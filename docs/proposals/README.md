@@ -6,10 +6,10 @@ discussed before implementation.
 
 | # | Title | Status |
 | --- | --- | --- |
-| [0001](./0001-osrm-operator.md) | OSRM Operator | Provisional (superseded in part by 0002 and 0003) |
+| [0001](./0001-osrm-operator.md) | OSRM Operator | Provisional (superseded in part by 0002, 0003 and 0004) |
 | [0002](./0002-storage-strategy.md) | Storage strategy for v1 | Adopted (supersedes 0001's "Storage abstraction" section) |
 | [0003](./0003-osrmdeployment-api.md) | OSRMDeployment API: pinning, spec layout, and dataset naming | Provisional (supersedes 0001's pinning model, spec layout, and dataset naming) |
-| [0004](./0004-load-modes-and-algorithm.md) | Serving load modes and routing algorithm (`mmap`, MLD) | Provisional (supersedes 0001's `loadMode` sketch and `algorithm` reservation) |
+| [0004](./0004-load-modes-and-algorithm.md) | Serving load modes and routing algorithm (`mmap`, MLD) | Adopted (supersedes 0001's `loadMode` sketch and `algorithm` reservation; extends 0003's edit classes) |
 
 Future enhancements (non-GCP block storage, ingress examples, richer post-deploy validation) will be
 added here as their own numbered proposals rather than expanding proposal 0001.

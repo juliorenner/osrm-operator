@@ -207,7 +207,9 @@ The reasoning behind its notable fields (the full Go types live in
   static enum that would go stale as Geofabrik's catalog changes.
 - **`profile`, `backendVersion`, `algorithm`** — editing any of these is an explicit *intent* change
   and triggers an **immediate** upgrade, out of band from the cadence. `algorithm` defaults to `ch`
-  and is reserved for `mld`.
+  and is reserved for `mld`. *(Superseded in part by
+  [proposal 0004](./0004-load-modes-and-algorithm.md): the field is `spec.dataset.algorithm`,
+  `mld` is implemented, and `profile` is immutable per proposal 0003.)*
 - **`updateInterval` (+ optional `updateWindow`)** — the cadence knob. Only upstream *data drift* is
   gated by it; see [Update cadence](#update-cadence).
 - **`dataset.sourceDate`** — *(supersedes the `pinnedDataset` by-name field this section
@@ -218,7 +220,9 @@ The reasoning behind its notable fields (the full Go types live in
   while set) is backlog, not the primary model.
 - **`historyLimit`** — how many previous datasets to retain for rollback.
 - **`loadMode`** — `heap` (default) | `mmap` | `sharedMemory`; a per-deployment memory/performance
-  trade-off, see [OSRM data load modes](#osrm-data-load-modes).
+  trade-off, see [OSRM data load modes](#osrm-data-load-modes). *(Superseded by
+  [proposal 0004](./0004-load-modes-and-algorithm.md): the field is `spec.serving.loadMode` with
+  two values, `heap` | `mmap`; `sharedMemory` is not reserved.)*
 - **`resources`** — optional serve-side overrides; otherwise the sizing policy applies.
 - **`storage` (`storageClassName`, `strategy`, `size`)** — **required**. `strategy` has a
   CRD-level default of `file`, so a user who omits it still gets a valid object at admission with
@@ -785,6 +789,10 @@ reads its own locally-attached disk quickly, with no shared-bandwidth contention
 start at once. A shared filesystem (RWX) would slow the one-time load and risk throughput contention
 if many pods pull the full dataset simultaneously on scale-up — but would not slow queries.
 
+> **Superseded by [proposal 0004](./0004-load-modes-and-algorithm.md).** The knob shipped as
+> `spec.serving.loadMode` (`heap` | `mmap`); `sharedMemory` is not in the enum. The mode
+> descriptions above stand as background.
+
 **Planned: make the load mode a `spec.loadMode` knob on `OSRMDeployment`** (`heap` | `mmap` |
 `sharedMemory`, default `heap`). Mode 2 (`mmap`) is attractive for cost: it trades committed RAM for
 filesystem cache and could substantially cut the per-pod memory reservation, *if* the paging
@@ -839,13 +847,17 @@ added later.
 
 ## Open questions and future work
 
-- **MLD support.** Adding `algorithm: mld` would introduce a `partition` + `customize` pipeline and,
-  crucially, a cheap "re-customize only" path for weight/traffic updates without a full extract.
-  The `algorithm` field and the dataset build phases are structured to admit this without a
-  breaking API change.
+- **MLD support.** *(Resolved by [proposal 0004](./0004-load-modes-and-algorithm.md):
+  `spec.dataset.algorithm: mld` compiles through `partition` + `customize`; the "re-customize only"
+  update path stays future work.)* Adding `algorithm: mld` would introduce a `partition` +
+  `customize` pipeline and, crucially, a cheap "re-customize only" path for weight/traffic updates
+  without a full extract. The `algorithm` field and the dataset build phases are structured to
+  admit this without a breaking API change.
 - **Ingress examples.** Ship reference manifests (HAProxy / NGINX / Gateway API) showing path-based
   routing across multiple `OSRMDeployment` Services.
-- **Selectable load mode.** Implement `spec.loadMode` beyond the default `heap` — notably `mmap`
+- **Selectable load mode.** *(Resolved by [proposal 0004](./0004-load-modes-and-algorithm.md):
+  `spec.serving.loadMode: mmap`; memory sizing per mode stays open.)* Implement `spec.loadMode`
+  beyond the default `heap` — notably `mmap`
   (mode 2), which trades committed RAM for filesystem cache and could significantly cut per-pod
   memory cost when the paging performance is acceptable. Needs the sizing policy to adjust memory
   requests per mode and pairs best with fast block storage (see [OSRM data load modes](#osrm-data-load-modes)).

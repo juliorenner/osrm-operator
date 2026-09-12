@@ -2,7 +2,7 @@
 
 |                          |                                                                                              |
 | ------------------------ | -------------------------------------------------------------------------------------------- |
-| **Status**               | Provisional (draft for discussion)                                                           |
+| **Status**               | Adopted (implemented; see the tracking issue #44)                                            |
 | **Authors**              | @juliorenner                                                                                 |
 | **Created**              | 2026-09-05                                                                                   |
 | **Supersedes (in part)** | [Proposal 0001](./0001-osrm-operator.md) — "OSRM data load modes" `loadMode` sketch and the `algorithm` reservation |
@@ -179,7 +179,7 @@ configurable it should be allowed to vary by algorithm.
 The serve command becomes:
 
 ```text
-osrm-routed --algorithm <served dataset's algorithm> [--mmap] /data/<region-leaf>-<sourceDate>.osrm
+osrm-routed --algorithm <served dataset's algorithm> [--mmap=true] /data/<region-leaf>-<sourceDate>.osrm
 ```
 
 - **`--algorithm` comes from the `OSRMDataset`, not from `spec.dataset.algorithm`.** During a swap
@@ -191,7 +191,10 @@ osrm-routed --algorithm <served dataset's algorithm> [--mmap] /data/<region-leaf
   reverted it. Reading the algorithm from the dataset makes the mismatch unrepresentable. This is
   the same desired-vs-effective rule proposal 0003 established for `backendVersion`, and it is why
   `status.served.algorithm` exists.
-- **`--mmap` comes from `spec.serving.loadMode`.** Changing it edits the pod template's command
+- **`--mmap` comes from `spec.serving.loadMode`.** The value is spelled out (`--mmap=true`) because
+  osrm-routed's option parser takes the token after a bare `--mmap` as its value: with the dataset
+  path next, `--mmap /data/x.osrm` is rejected as an invalid boolean and the pod crash-loops (found
+  on Kind during implementation; see the verification record). Changing it edits the pod template's command
   only, so the Deployment performs a normal rolling update under the existing `maxSurge: 1` /
   `maxUnavailable: 0` strategy. Nothing about the dataset, the snapshot or the identity hash moves.
 - **No `osrm-datastore`, no shared memory, no sidecar.** `--mmap` maps the `.osrm.*` files in the
@@ -321,6 +324,7 @@ data mounted `:ro`, `--user 65532:65532`, `--cap-drop ALL`, `--security-opt no-n
 | `--algorithm ch` / `mld` × heap / `--mmap`, `--trial` under hardening    | All four exit 0                                         |
 | `--algorithm mld --mmap` serving `/nearest`, `/route`, `/table`          | All `"code":"Ok"`                                       |
 | `osrm-datastore` required for `--mmap`                                   | No                                                      |
+| bare `--mmap` directly before the dataset path (Kind, v6.0.0)            | Rejected: the path is parsed as the flag's value; `--mmap=true` and a trailing `--mmap` both work |
 
 Upstream sources for the version claims above: osrm-backend PR #5242 (`--mmap`, v5.20.0), PR #5821
 (read-only mapping, v5.23.0), issue #5498 (read-only failure before #5821), issue #5411 (the

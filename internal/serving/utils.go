@@ -27,6 +27,16 @@ const (
 	// servingContainerName is the name of the osrm-routed container.
 	servingContainerName = "osrm"
 
+	// The serving command: the osrm-routed binary and the flags the operator
+	// sets on it — the routing algorithm the dataset was compiled for, and the
+	// opt-in to map the data files instead of loading them into process memory.
+	// The mmap value is spelled out because osrm-routed's option parser takes
+	// the token after a bare --mmap as its value: `--mmap /data/x.osrm` is
+	// rejected as an invalid boolean (verified on v6.0.0).
+	servingBinary = "osrm-routed"
+	algorithmFlag = "--algorithm"
+	mmapFlag      = "--mmap=true"
+
 	// servingPort is the port osrm-routed listens on; servicePort is the
 	// stable port the Service exposes in front of it.
 	servingPort int32 = 5000

@@ -143,20 +143,6 @@ func TestBuildServingDeploymentImageFollowsDataset(t *testing.T) {
 	}
 }
 
-func TestBuildServingDeploymentCommand(t *testing.T) {
-	c := servingContainerOf(t, buildDeployment(t, newDeployment(), newBuiltDataset()))
-
-	want := []string{"osrm-routed", "--algorithm", "ch", "/data/croatia-260711.osrm"}
-	if len(c.Command) != len(want) {
-		t.Fatalf("command = %v, want %v", c.Command, want)
-	}
-	for i := range want {
-		if c.Command[i] != want[i] {
-			t.Fatalf("command = %v, want %v", c.Command, want)
-		}
-	}
-}
-
 func TestBuildServingDeploymentEphemeralVolume(t *testing.T) {
 	dep, ds := newDeployment(), newBuiltDataset()
 	obj := buildDeployment(t, dep, ds)

@@ -43,8 +43,9 @@ func run(outDir string) error {
 	}
 
 	// A representative dataset: pinned backendVersion (the compile image tag) so the scan
-	// reflects recommended usage rather than the `latest` default, and a scheduling pair
-	// so the rendered Job carries the fields the scan should see.
+	// reflects recommended usage rather than the `latest` default, a scheduling pair
+	// so the rendered Job carries the fields the scan should see, and the non-default
+	// algorithm so the scan sees the MLD branch of the compile script.
 	ds := &osrmv1alpha1.OSRMDataset{
 		ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default", UID: "00000000-0000-0000-0000-000000000000"},
 		Spec: osrmv1alpha1.OSRMDatasetSpec{
@@ -52,6 +53,7 @@ func run(outDir string) error {
 			Profile:        "car",
 			SourceDate:     "260802",
 			BackendVersion: "v6.0.0",
+			Algorithm:      osrmv1alpha1.AlgorithmMLD,
 			Job: &osrmv1alpha1.BuildJobSpec{
 				NodeSelector: map[string]string{"node-pool": "osrm-build"},
 				Tolerations: []corev1.Toleration{{
@@ -105,13 +107,16 @@ func run(outDir string) error {
 				Region:         ds.Spec.Region,
 				Profile:        ds.Spec.Profile,
 				BackendVersion: ds.Spec.BackendVersion,
+				Algorithm:      ds.Spec.Algorithm,
 				SourceDate:     ds.Spec.SourceDate,
 				Job:            ds.Spec.Job,
 			},
 			// A serving scheduling pair too, so the rendered Deployment's pod
-			// template carries the fields for the scan.
+			// template carries the fields for the scan, and the non-default load
+			// mode so the rendered command carries --mmap=true.
 			Serving: osrmv1alpha1.ServingSpec{
 				Replicas:     ptr.To(int32(1)),
+				LoadMode:     osrmv1alpha1.LoadModeMmap,
 				NodeSelector: map[string]string{"node-pool": "osrm-serve"},
 				Tolerations: []corev1.Toleration{{
 					Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "osrm-serve",

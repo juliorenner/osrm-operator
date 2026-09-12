@@ -58,6 +58,18 @@ spec:
           spec:
             description: spec defines the desired state of OSRMDataset
             properties:
+              algorithm:
+                default: ch
+                description: |-
+                  Algorithm is the routing algorithm the dataset is compiled for: "ch"
+                  (contraction hierarchies, the default) or "mld" (multi-level Dijkstra).
+                  A compiled dataset holds the data of exactly one algorithm, so the
+                  serving pods pass this value to osrm-routed. Populated by the
+                  OSRMDeployment reconciler at Create time.
+                enum:
+                - ch
+                - mld
+                type: string
               backendVersion:
                 default: latest
                 description: |-
