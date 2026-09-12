@@ -14,6 +14,7 @@ func TestBuildServingDeploymentCommand(t *testing.T) {
 	const datasetPath = "/data/croatia-260711.osrm"
 	for _, tc := range []struct {
 		name, specAlgorithm, datasetAlgorithm, loadMode string
+		extraArgs                                       []string
 		want                                            []string
 	}{
 		{
@@ -48,11 +49,22 @@ func TestBuildServingDeploymentCommand(t *testing.T) {
 			loadMode:         osrmv1alpha1.LoadModeMmap,
 			want:             []string{servingBinary, algorithmFlag, "mld", mmapFlag, datasetPath},
 		},
+		{
+			// extraArgs sit before the operator's flags, never next to the
+			// dataset path, so a user flag with an implicit value cannot
+			// swallow the path.
+			name:      "extraArgs go first, verbatim",
+			loadMode:  osrmv1alpha1.LoadModeMmap,
+			extraArgs: []string{"--max-table-size", "8000", "--threads", "4"},
+			want: []string{servingBinary, "--max-table-size", "8000", "--threads", "4",
+				algorithmFlag, "ch", mmapFlag, datasetPath},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dep, ds := newDeployment(), newBuiltDataset()
 			dep.Spec.Dataset.Algorithm = tc.specAlgorithm
 			dep.Spec.Serving.LoadMode = tc.loadMode
+			dep.Spec.Serving.ExtraArgs = tc.extraArgs
 			ds.Spec.Algorithm = tc.datasetAlgorithm
 
 			c := servingContainerOf(t, buildDeployment(t, dep, ds))

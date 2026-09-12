@@ -194,7 +194,7 @@ func servingPodSpec(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
 	labels map[string]string) *corev1ac.PodSpecApplyConfiguration {
 	serving := dep.Spec.Serving
 
-	container := servingContainer(ds, serving.LoadMode)
+	container := servingContainer(ds, serving)
 	if requirements := resourceRequirementsApplyConfiguration(serving.Resources); requirements != nil {
 		container.WithResources(requirements)
 	}
@@ -326,11 +326,11 @@ func isVolumeSnapshotRef(apiGroup *string, kind string) bool {
 
 // servingContainer runs osrm-routed against the restored dataset, with the engine
 // version the dataset was built with and the read-only data mount.
-func servingContainer(ds *v1alpha1.OSRMDataset, loadMode string) *corev1ac.ContainerApplyConfiguration {
+func servingContainer(ds *v1alpha1.OSRMDataset, serving v1alpha1.ServingSpec) *corev1ac.ContainerApplyConfiguration {
 	return corev1ac.Container().
 		WithName(servingContainerName).
 		WithImage(compiler.GetOSRMImage(ds.Spec.BackendVersion)).
-		WithCommand(servingCommand(ds, loadMode)...).
+		WithCommand(servingCommand(ds, serving)...).
 		WithPorts(corev1ac.ContainerPort().
 			WithContainerPort(servingPort).
 			WithName("http")).
@@ -356,13 +356,18 @@ func servingContainer(ds *v1alpha1.OSRMDataset, loadMode string) *corev1ac.Conta
 // swap the old pods must keep the old dataset's flag while the new ones get the new
 // (the same desired-vs-effective rule as the image tag). The load mode comes from
 // spec.serving.loadMode: --mmap maps the data files instead of loading them into
-// process memory, and a change here is the only thing an edit moves in the pod
-// template, so it rolls in place.
-func servingCommand(ds *v1alpha1.OSRMDataset, loadMode string) []string {
+// process memory. The user's extraArgs go first, before the operator's own flags:
+// osrm-routed's parser takes the token after a flag with an implicit value as that
+// flag's value (the --mmap=true spelling exists for this reason), so a user flag
+// placed right before the dataset path could swallow it, while one placed before
+// "--algorithm" cannot. A command edit is the only thing these fields move in the
+// pod template, so they roll in place.
+func servingCommand(ds *v1alpha1.OSRMDataset, serving v1alpha1.ServingSpec) []string {
 	datasetPath := dataMountPath + "/" + DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + ".osrm"
 
-	command := []string{servingBinary, algorithmFlag, ds.Spec.AlgorithmOrDefault()}
-	if loadMode == v1alpha1.LoadModeMmap {
+	command := append([]string{servingBinary}, serving.ExtraArgs...)
+	command = append(command, algorithmFlag, ds.Spec.AlgorithmOrDefault())
+	if serving.LoadMode == v1alpha1.LoadModeMmap {
 		command = append(command, mmapFlag)
 	}
 	return append(command, datasetPath)
