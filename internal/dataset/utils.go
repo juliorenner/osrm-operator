@@ -40,6 +40,16 @@ const (
 	maxDatasetNameLen  = 53
 )
 
+// EffectiveSourceDate is the date the deployment builds: the pin when set, else
+// the later of the tracked date and the served date. YYMMDD strings compare as
+// dates. Empty means the upgrade step has not resolved a date yet.
+func EffectiveSourceDate(dep *osrmv1alpha1.OSRMDeployment) string {
+	if dep.Spec.Dataset.SourceDate != "" {
+		return dep.Spec.Dataset.SourceDate
+	}
+	return max(dep.Status.Upgrade.SourceDate, dep.Status.Served.SourceDate)
+}
+
 // GetTargetDatasetName returns the deterministic name of the OSRMDataset an
 // OSRMDeployment builds and serves: "<deploymentName>-<hash>", where the hash is the
 // first 10 hex chars of the SHA-256 of the identity tuple
@@ -51,7 +61,7 @@ const (
 func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
 	d := dep.Spec.Dataset
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s%s%s%s",
-		d.Region, d.Profile, d.SourceDate, d.BackendVersion,
+		d.Region, d.Profile, EffectiveSourceDate(dep), d.BackendVersion,
 		algorithmIdentity(d.Algorithm), schedulingIdentity(d.Job), resourcesIdentity(d.Job)))
 	hash := hex.EncodeToString(sum[:])[:datasetNameHashLen]
 
@@ -178,7 +188,7 @@ func BuildTargetDataset(dep *osrmv1alpha1.OSRMDeployment, name string,
 		Spec: osrmv1alpha1.OSRMDatasetSpec{
 			Region:         dep.Spec.Dataset.Region,
 			Profile:        dep.Spec.Dataset.Profile,
-			SourceDate:     dep.Spec.Dataset.SourceDate,
+			SourceDate:     EffectiveSourceDate(dep),
 			BackendVersion: dep.Spec.Dataset.BackendVersion,
 			Algorithm:      dep.Spec.Dataset.Algorithm,
 			Job:            dep.Spec.Dataset.Job,

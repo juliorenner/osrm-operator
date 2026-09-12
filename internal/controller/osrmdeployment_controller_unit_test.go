@@ -1823,10 +1823,10 @@ func TestDeployGCCancelsAbandonedBuildWhileSwapPending(t *testing.T) {
 	assertDatasetExists(t, c, targetDS)
 }
 
-// A terminally failed dataset is not "in flight": its Job is already dead, so there
-// is no compute to reclaim, and the recovery path asks the user to inspect it. Rule 1
-// must not sweep it away mid-swap.
-func TestDeployGCRetainsTerminallyFailedDatasetWhilePending(t *testing.T) {
+// A terminally failed dataset that is not the target is a tombstone: with scheduled
+// upgrades one would pile up per failed tick, so rule 1 sweeps it on any pass. The
+// failed target itself is kept for inspection until the target moves on.
+func TestDeployGCDeletesTerminallyFailedNonTargetWhilePending(t *testing.T) {
 	dep, servedDS, live := swapFixture()
 	failed := ownedDatasetWithSourceDate(dep, secondEditSourceDate)
 	for _, c := range []struct {
@@ -1850,5 +1850,6 @@ func TestDeployGCRetainsTerminallyFailedDatasetWhilePending(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	assertDatasetExists(t, cl, failed)
+	assertDatasetGone(t, cl, failed)
+	assertDatasetExists(t, cl, targetDS)
 }
