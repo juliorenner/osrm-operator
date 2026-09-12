@@ -71,11 +71,13 @@ type DatasetSpec struct {
 
 	// SourceDate is the Geofabrik dated snapshot the dataset is built from, in
 	// YYMMDD format (e.g. "260801"). A set date is the pin: it freezes the
-	// deployment on that snapshot. The field is planned to become optional —
-	// unset will mean "track the latest upstream date on the opt-in schedule".
+	// deployment on that snapshot. Unset means the controller tracks the newest
+	// upstream date: it resolves one when nothing is served yet, and afterwards
+	// moves only on a spec.upgrade schedule tick. The tracked date is reported
+	// in status.upgrade.sourceDate.
 	// +kubebuilder:validation:Pattern=`^[0-9]{6}$`
-	// +required
-	SourceDate string `json:"sourceDate"`
+	// +optional
+	SourceDate string `json:"sourceDate,omitempty"`
 
 	// Job configures the pod of the dataset's compile Job: scheduling
 	// (nodeSelector, tolerations) and compute resources. Part of the
@@ -156,11 +158,47 @@ type ServingSpec struct {
 	ExtraArgs []string `json:"extraArgs,omitempty"`
 }
 
+// UpgradeSpec opts the deployment in to scheduled upstream checks. On each
+// schedule slot the controller asks Geofabrik for the newest dated snapshot
+// and, when it is newer than the served one and spec.dataset.sourceDate is
+// unset, builds it and swaps to it. Editing this group never rebuilds or swaps
+// by itself. With sourceDate set the schedule is accepted but inert.
+//
+// The time zone rule asks the API server to resolve the name against its own
+// zone database, so an unknown name fails at admission. "Local" and fixed
+// offsets are excluded by the field's pattern because the server would accept
+// them while the operator's pods may run in a different zone.
+// +kubebuilder:validation:XValidation:rule="!has(self.timeZone) || timestamp('2020-01-01T00:00:00Z').getHours(self.timeZone) >= 0",message="spec.upgrade.timeZone must be a valid IANA time zone name such as UTC or Europe/Berlin"
+type UpgradeSpec struct {
+	// Schedule is a five-field cron expression, or one of @daily, @weekly,
+	// @monthly, @yearly. The minute and hour fields take a single number, so a
+	// schedule fires at most once a day; the day, month and weekday fields take
+	// the full cron syntax. Evaluated in TimeZone. A TZ= or CRON_TZ= prefix is
+	// not accepted: the zone is a separate field.
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^(?i)(@(yearly|annually|monthly|weekly|daily|midnight)|([0-5]?[0-9]) ([01]?[0-9]|2[0-3]) ((\*|\?|([1-9]|[12][0-9]|3[01])(-([1-9]|[12][0-9]|3[01]))?)(/[0-9]+)?)(,(\*|\?|([1-9]|[12][0-9]|3[01])(-([1-9]|[12][0-9]|3[01]))?)(/[0-9]+)?)* ((\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/[0-9]+)?)(,(\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/[0-9]+)?)* ((\*|\?|([0-6]|sun|mon|tue|wed|thu|fri|sat)(-([0-6]|sun|mon|tue|wed|thu|fri|sat))?)(/[0-9]+)?)(,(\*|\?|([0-6]|sun|mon|tue|wed|thu|fri|sat)(-([0-6]|sun|mon|tue|wed|thu|fri|sat))?)(/[0-9]+)?)*)$`
+	// +required
+	Schedule string `json:"schedule"`
+
+	// TimeZone is the IANA time zone the schedule is evaluated in, such as
+	// "Europe/Berlin". Defaults to UTC.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[A-Za-z][A-Za-z0-9_-]*(/[A-Za-z0-9_+-]+)*$`
+	// +kubebuilder:validation:XValidation:rule="self != 'Local'",message="spec.upgrade.timeZone must name an IANA zone, not Local"
+	// +optional
+	TimeZone string `json:"timeZone,omitempty"`
+}
+
 // OSRMDeploymentSpec defines the desired state of OSRMDeployment
 type OSRMDeploymentSpec struct {
 	// Dataset identifies the dataset to build and serve.
 	// +required
 	Dataset DatasetSpec `json:"dataset"`
+
+	// Upgrade opts in to scheduled upstream checks. Unset means the served data
+	// never moves on its own.
+	// +optional
+	Upgrade *UpgradeSpec `json:"upgrade,omitempty"`
 
 	// Serving defines how the dataset is served.
 	// +optional
@@ -197,6 +235,29 @@ type ServedStatus struct {
 	Algorithm string `json:"algorithm,omitempty"`
 }
 
+// UpgradeStatus is the controller's bookkeeping for upstream tracking. It is
+// absent while spec.dataset.sourceDate is set.
+type UpgradeStatus struct {
+	// SourceDate is the newest upstream date a check has found (YYMMDD). It is the
+	// date the deployment builds while spec.dataset.sourceDate is unset, and it
+	// never decreases.
+	// +kubebuilder:validation:Pattern=`^[0-9]{6}$`
+	// +optional
+	SourceDate string `json:"sourceDate,omitempty"`
+
+	// LastCheckTime is when the last upstream check ran, successful or not.
+	// +optional
+	LastCheckTime *metav1.Time `json:"lastCheckTime,omitempty"`
+
+	// LastSuccessfulCheckTime is when the last upstream check succeeded.
+	// +optional
+	LastSuccessfulCheckTime *metav1.Time `json:"lastSuccessfulCheckTime,omitempty"`
+
+	// NextCheckTime is when the next upstream check is due.
+	// +optional
+	NextCheckTime *metav1.Time `json:"nextCheckTime,omitempty"`
+}
+
 // OSRMDeploymentStatus defines the observed state of OSRMDeployment.
 type OSRMDeploymentStatus struct {
 	// For Kubernetes API conventions, see:
@@ -218,6 +279,11 @@ type OSRMDeploymentStatus struct {
 	//   "SwapFailed" means a swap rollout was given up on and the serving pods were
 	//   pointed back at the dataset they were already serving; it persists until the
 	//   target dataset is rebuilt or spec.dataset names a different one.
+	// - "UpstreamTracking": present only while spec.upgrade is set. True with
+	//   reason "Tracking" while checks run on the schedule; False with reason
+	//   "Pinned" while spec.dataset.sourceDate is set, "UpstreamCheckFailed" after
+	//   a failed check (serving is untouched), or "InvalidSchedule" when the
+	//   schedule has no next slot.
 	//
 	// There is no "Finished" condition: the OSRMDeployment is a long-lived resource
 	// that keeps reconciling for as long as it exists, unlike the one-shot
@@ -241,6 +307,11 @@ type OSRMDeploymentStatus struct {
 	// ServiceName is the name of the Service exposing the deployment.
 	// +optional
 	ServiceName string `json:"serviceName,omitempty"`
+
+	// Upgrade is the upstream tracking bookkeeping: the tracked date and the
+	// check timestamps. Absent while pinned.
+	// +optional
+	Upgrade UpgradeStatus `json:"upgrade,omitzero"`
 }
 
 // +kubebuilder:object:root=true
@@ -259,6 +330,10 @@ type OSRMDeploymentStatus struct {
 // swap is pending, rolling out, or was given up on. Without it the desired-vs-effective
 // gap is invisible in plain `kubectl get`.
 // +kubebuilder:printcolumn:name="Serving",type=string,JSONPath=`.status.served.sourceDate`
+// Tracking and NextCheck sit behind -o wide: they only mean something for
+// deployments with a schedule.
+// +kubebuilder:printcolumn:name="Tracking",type=string,priority=1,JSONPath=`.status.conditions[?(@.type=="UpstreamTracking")].reason`
+// +kubebuilder:printcolumn:name="NextCheck",type=string,priority=1,JSONPath=`.status.upgrade.nextCheckTime`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 53",message="metadata.name must be at most 53 characters: it feeds label values and child resource names"
 

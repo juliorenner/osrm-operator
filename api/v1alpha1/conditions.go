@@ -79,6 +79,11 @@ const (
 	// It exists so target-side state never leaks into Ready while something is
 	// served — Ready means "serving traffic".
 	DeployConditionDatasetUpToDate OSRMDeploymentConditionName = "DatasetUpToDate"
+
+	// DeployConditionUpstreamTracking reports the health of the scheduled upstream
+	// check. It exists only while spec.upgrade is set: True while tracking, False
+	// while pinned, after a failed check, or with a schedule that has no next slot.
+	DeployConditionUpstreamTracking OSRMDeploymentConditionName = "UpstreamTracking"
 )
 
 // OSRMDeploymentConditionReason is the reason an OSRMDeployment condition carries.
@@ -114,4 +119,11 @@ const (
 	// serving. It doubles as the retry suppression — while it is the persisted
 	// reason for the current target, the swap is not attempted again.
 	DeployReasonSwapFailed OSRMDeploymentConditionReason = "SwapFailed"
+
+	// UpstreamTracking reasons. UpstreamCheckFailed is also the Ready reason of a
+	// deployment that has nothing served and could not resolve a date to build.
+	DeployReasonTracking            OSRMDeploymentConditionReason = "Tracking"
+	DeployReasonPinned              OSRMDeploymentConditionReason = "Pinned"
+	DeployReasonUpstreamCheckFailed OSRMDeploymentConditionReason = "UpstreamCheckFailed"
+	DeployReasonInvalidSchedule     OSRMDeploymentConditionReason = "InvalidSchedule"
 )
