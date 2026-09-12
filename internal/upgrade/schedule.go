@@ -54,7 +54,12 @@ func ParseSchedule(spec osrmv1alpha1.UpgradeSpec) (Schedule, error) {
 		}
 		zone = loaded
 	}
-	parsed, err := cron.ParseStandard(spec.Schedule)
+	schedule := spec.Schedule
+	if strings.HasPrefix(schedule, "@") {
+		// The CRD pattern is case-insensitive; the library's descriptor table is not.
+		schedule = strings.ToLower(schedule)
+	}
+	parsed, err := cron.ParseStandard(schedule)
 	if err != nil {
 		return Schedule{}, fmt.Errorf("parsing schedule %q: %w", spec.Schedule, err)
 	}

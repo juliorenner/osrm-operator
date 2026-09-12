@@ -737,3 +737,72 @@ func TestDeployTrackedDateBelowServedIsRewritten(t *testing.T) {
 	}
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 }
+
+// T18: a tick that moves the target also sweeps a terminally failed non-target dataset.
+func TestDeployTickCollectsAFailedNonTargetDataset(t *testing.T) {
+	dep, servedDS, live := trackingFixture()
+	failed := ownedDatasetWithSourceDate(dep, "260901")
+	for _, c := range []struct {
+		typ    osrmv1alpha1.OSRMDatasetConditionName
+		status metav1.ConditionStatus
+	}{{osrmv1alpha1.ConditionReady, metav1.ConditionFalse}, {osrmv1alpha1.ConditionFinished, metav1.ConditionTrue}} {
+		meta.SetStatusCondition(&failed.Status.Conditions, metav1.Condition{
+			Type: string(c.typ), Status: c.status,
+			Reason: string(osrmv1alpha1.ReasonSourceNotFound), Message: "upstream 404",
+		})
+	}
+	resolver := &stubResolver{date: newestDate}
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, failed, live).Build()
+
+	if _, err := reconcileDeploy(t, trackingReconciler(c, s, events.NewFakeRecorder(10), resolver), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetGone(t, c, failed)
+	assertDatasetExists(t, c, servedDS)
+	if _, ok := ownedDatasetDates(t, c, dep)[newestDate]; !ok {
+		t.Errorf("dataset for %s was not created", newestDate)
+	}
+	assertDeployReadyTrue(t, c, dep)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
+	assertUpstreamTracking(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonTracking)
+}
+
+// A pass inside the bootstrap retry window neither probes again nor repeats the
+// event; the persisted Ready message is kept.
+func TestDeployBootstrapRetryWaitsForTheInterval(t *testing.T) {
+	dep := unitOSRMDeployment()
+	dep.Spec.Dataset.SourceDate = ""
+	resolver := &stubResolver{err: errUpstreamDown}
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).WithObjects(dep, wffcStorageClass(), defaultSnapshotClass()).Build()
+	r := trackingReconciler(c, s, rec, resolver)
+
+	if _, err := reconcileDeploy(t, r, dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	drainEvent(rec)
+	first := deployReadyCondition(t, c, dep).Message
+
+	res, err := reconcileDeploy(t, r, dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resolver.calls != 1 {
+		t.Errorf("upstream called %d times, want the retry to wait for the interval", resolver.calls)
+	}
+	if e := drainEvent(rec); e != "" {
+		t.Errorf("the waiting pass emitted %q, want nothing", e)
+	}
+	if got := deployReadyCondition(t, c, dep); got.Reason != string(osrmv1alpha1.DeployReasonUpstreamCheckFailed) || got.Message != first {
+		t.Errorf("Ready = %s: %q, want UpstreamCheckFailed with the first message %q kept", got.Reason, got.Message, first)
+	}
+	if res.RequeueAfter != upgrade.RetryInterval {
+		t.Errorf("RequeueAfter = %s, want %s", res.RequeueAfter, upgrade.RetryInterval)
+	}
+}

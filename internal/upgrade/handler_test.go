@@ -396,7 +396,6 @@ func TestReconcileTickFailureRetriesForAnHourAfterItsSlot(t *testing.T) {
 		wantWake time.Duration
 	}{
 		{"transport failure inside the hour keeps the slot", transport, now.Add(-time.Minute), now.Add(-time.Minute), RetryInterval},
-		{"transport failure after the hour moves to the next slot", transport, now.Add(-2 * time.Hour), nextSlot, nextSlot.Sub(now) + wakeSlack},
 		{"no dated file moves to the next slot at once", ErrNoSnapshotFound, now.Add(-time.Minute), nextSlot, nextSlot.Sub(now) + wakeSlack},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -523,4 +522,128 @@ func TestReconcileFailedCheckWaitsForTheRetryInterval(t *testing.T) {
 		t.Errorf("WakeAfter = %s, want the rest of the retry interval", out.WakeAfter)
 	}
 	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, now.Add(-6*time.Minute))
+}
+
+func TestReconcileFailedBootstrapWaitsForTheRetryInterval(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := trackingDeployment()
+	dep.Status.Upgrade = osrmv1alpha1.UpgradeStatus{
+		LastCheckTime: metaTime(now.Add(-time.Minute)), NextCheckTime: metaTime(now.Add(-time.Minute)),
+	}
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if resolver.calls != 0 || out.Phase != UpgradeUnresolved || out.FailureDetail != "" {
+		t.Errorf("%d calls, phase %s, detail %q; want no call, Unresolved, no new detail", resolver.calls, out.Phase, out.FailureDetail)
+	}
+	if out.WakeAfter != RetryInterval-time.Minute {
+		t.Errorf("WakeAfter = %s, want the rest of the retry interval", out.WakeAfter)
+	}
+}
+
+func TestReconcileNotDueAfterAFailedCheckStaysFailed(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Status.Upgrade.LastCheckTime = metaTime(now.Add(-2 * time.Hour))
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if resolver.calls != 0 || out.Phase != UpgradeCheckFailed || out.FailureDetail != "" {
+		t.Errorf("%d calls, phase %s, detail %q; want no call, CheckFailed kept, no new detail", resolver.calls, out.Phase, out.FailureDetail)
+	}
+	assertWakeAt(t, out, nextSlot)
+}
+
+func TestReconcileEngineBumpSurvivesDeferralAndFailure(t *testing.T) {
+	t.Run("deferred bump is checked on the next free pass", func(t *testing.T) {
+		resolver := &fakeResolver{date: newerDate}
+		dep := withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonBuildingDataset)
+		dep.Generation = 2
+		dep.Spec.Dataset.BackendVersion = bumpedEngine
+
+		out := reconcile(t, newHandler(resolver), dep)
+		if resolver.calls != 0 {
+			t.Fatalf("deferred bump called upstream %d times, want none", resolver.calls)
+		}
+		assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, now)
+
+		dep.Status.Upgrade = out.Upgrade
+		dep.Status.ObservedGeneration = 2
+		dep.Status.Conditions = nil
+		out = reconcile(t, newHandler(resolver), dep)
+		if resolver.calls != 1 || out.Upgrade.SourceDate != newerDate {
+			t.Errorf("%d calls, sourceDate %q; want one call adopting %q", resolver.calls, out.Upgrade.SourceDate, newerDate)
+		}
+	})
+	t.Run("failed bump check retries in five minutes", func(t *testing.T) {
+		resolver := &fakeResolver{err: errors.New("timeout")}
+		dep := servingDeployment()
+		dep.Generation = 2
+		dep.Spec.Dataset.BackendVersion = bumpedEngine
+
+		out := reconcile(t, newHandler(resolver), dep)
+
+		if out.Phase != UpgradeCheckFailed || out.WakeAfter != RetryInterval {
+			t.Errorf("phase %s, wake %s; want CheckFailed retrying in %s", out.Phase, out.WakeAfter, RetryInterval)
+		}
+		assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, now)
+	})
+}
+
+func TestReconcileLateFirstAttemptGetsItsOwnRetryWindow(t *testing.T) {
+	resolver := &fakeResolver{err: errors.New("timeout")}
+	dep := servingDeployment()
+	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-3 * time.Hour))
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if out.Phase != UpgradeCheckFailed || out.WakeAfter != RetryInterval {
+		t.Errorf("phase %s, wake %s; want CheckFailed retrying in %s", out.Phase, out.WakeAfter, RetryInterval)
+	}
+	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, now)
+}
+
+func TestReconcileFrozenEngineBumpChecksOnce(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Spec.Upgrade = nil
+	dep.Status.Upgrade.NextCheckTime = nil
+	dep.Generation = 2
+	dep.Spec.Dataset.BackendVersion = bumpedEngine
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if resolver.calls != 1 || out.Phase != UpgradeFrozen || out.Upgrade.SourceDate != newerDate {
+		t.Errorf("%d calls, phase %s, sourceDate %q; want one call, Frozen, %q", resolver.calls, out.Phase, out.Upgrade.SourceDate, newerDate)
+	}
+	if out.Upgrade.NextCheckTime != nil || out.WakeAfter != 0 {
+		t.Errorf("frozen bump armed %v with wake %s; want nothing armed", out.Upgrade.NextCheckTime, out.WakeAfter)
+	}
+}
+
+func TestReconcileFrozenClearsALeftoverAnchor(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Spec.Upgrade = nil
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if resolver.calls != 0 || out.Phase != UpgradeFrozen || out.Upgrade.NextCheckTime != nil {
+		t.Errorf("%d calls, phase %s, anchor %v; want no call, Frozen, anchor cleared", resolver.calls, out.Phase, out.Upgrade.NextCheckTime)
+	}
+}
+
+func TestReconcileRetriesStopAnHourAfterTheSlot(t *testing.T) {
+	resolver := &fakeResolver{err: errors.New("timeout")}
+	dep := servingDeployment()
+	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-2 * time.Hour))
+	dep.Status.Upgrade.LastCheckTime = metaTime(now.Add(-6 * time.Minute))
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if out.Phase != UpgradeCheckFailed || resolver.calls != 1 {
+		t.Errorf("phase %s after %d calls; want CheckFailed after one call", out.Phase, resolver.calls)
+	}
+	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, nextSlot)
+	assertWakeAt(t, out, nextSlot)
 }

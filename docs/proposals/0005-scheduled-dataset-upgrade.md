@@ -181,17 +181,20 @@ One persisted field, `status.upgrade.nextCheckTime`, is the only control anchor.
    without a generation change.
 9. A transport error or an unexpected status is retried every `terminalRequeueAfter` (5 min) for
    up to one hour after the slot it belongs to, then at the next slot. `nextCheckTime` keeps the
-   slot during the window.
+   slot during the window. A first attempt that runs more than an hour after its slot, after a
+   deferral or downtime, counts its hour from the attempt. Between a failed check and its retry
+   no pass probes upstream, whatever woke it.
 10. No dated file in the probed window is not retried before the next slot.
 11. A failed bootstrap (nothing served, no date) follows rule 9 with the first attempt as its
     slot. With no schedule it stops after the hour and resolves again only on a spec edit.
 12. The pass requeues with `nextCheckTime − now + 100 ms`, combined with the existing terminal
     poll by taking the earliest. A watch event can arrive first; the persisted anchor makes the
     extra pass a no-op.
-13. An engine bump on an unpinned deployment runs a check regardless of `nextCheckTime`. The
-    trigger is read from the CR: the spec generation is newer than the persisted
-    `status.observedGeneration`, and `spec.dataset.backendVersion` differs from
-    `status.served.backendVersion`.
+13. An engine bump on an unpinned deployment makes a check due at once: `nextCheckTime` becomes
+    now, so the check survives a deferral and a failed attempt. The trigger is read from the CR:
+    the spec generation is newer than the persisted `status.observedGeneration`, and
+    `spec.dataset.backendVersion` differs from `status.served.backendVersion`. A frozen deployment
+    checks once on a bump, then freezes on the result.
 
 The cron library is `github.com/robfig/cron/v3`, the one the Kubernetes CronJob controller uses.
 The time zone is applied by the operator with `time.LoadLocation`; a `TZ=` prefix in the
@@ -228,7 +231,7 @@ Events alone were rejected because they expire after one hour.
 
 | Status | Reason | Meaning |
 | --- | --- | --- |
-| True | `Tracking` | Unpinned, schedule valid, last check succeeded or none has failed |
+| True | `Tracking` | Unpinned, schedule valid, and the last check succeeded |
 | False | `Pinned` | `sourceDate` is set; the schedule is inert |
 | False | `UpstreamCheckFailed` | The last check failed; serving is untouched; message carries the error |
 | False | `InvalidSchedule` | No next slot within five years |

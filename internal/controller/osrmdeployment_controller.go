@@ -143,7 +143,11 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 	if tracked.Phase == upgrade.UpgradeUnresolved {
-		r.failTerminal(dep, osrmv1alpha1.DeployReasonUpstreamCheckFailed, EventUpstreamCheckFailed, tracked.FailureDetail)
+		r.setReady(dep, deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonUpstreamCheckFailed,
+			upstreamFailureMessage(dep, tracked)})
+		if tracked.FailureDetail != "" {
+			r.triggerWarningEvent(dep, EventUpstreamCheckFailed, tracked.FailureDetail)
+		}
 		r.recordTracking(dep, tracked)
 		return ctrl.Result{RequeueAfter: tracked.WakeAfter}, nil
 	}
@@ -509,8 +513,12 @@ func upstreamFailureMessage(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.Up
 	if tracked.FailureDetail != "" {
 		return fmt.Sprintf("Upstream check failed: %s", tracked.FailureDetail)
 	}
-	if cond := persistedUpstreamTracking(dep); cond != nil {
-		return cond.Message
+	for _, name := range []osrmv1alpha1.OSRMDeploymentConditionName{
+		osrmv1alpha1.DeployConditionUpstreamTracking, osrmv1alpha1.DeployConditionReady} {
+		cond := meta.FindStatusCondition(dep.Status.Conditions, string(name))
+		if cond != nil && cond.Reason == string(osrmv1alpha1.DeployReasonUpstreamCheckFailed) {
+			return cond.Message
+		}
 	}
 	return "Upstream check failed"
 }

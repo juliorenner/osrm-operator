@@ -99,13 +99,23 @@ func (h *UpgradeHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 	upgrade := dep.Status.Upgrade
 	upgrade.SourceDate = max(upgrade.SourceDate, dep.Status.Served.SourceDate)
 
+	// After a failed check every path waits for the retry interval, or the
+	// controller's own status patch would wake the next pass into another probe.
+	if retryAt, waiting := retryPending(upgrade, now); waiting {
+		return UpgradeOutcome{Phase: phaseWhileFailed(upgrade), Upgrade: upgrade, WakeAfter: retryAt.Sub(now)}, nil
+	}
 	if upgrade.SourceDate == "" {
 		if err := h.bootstrap(ctx, dep, &upgrade, now); err != nil {
 			return h.unresolved(dep, upgrade, now, err), nil
 		}
 	}
+	// An engine bump is a due slot of its own. Persisting it keeps the check
+	// alive through a deferral or a failed attempt.
+	if engineBumped(dep) {
+		upgrade.NextCheckTime = &metav1.Time{Time: now}
+	}
 	if dep.Spec.Upgrade == nil {
-		return UpgradeOutcome{Phase: UpgradeFrozen, Upgrade: upgrade}, nil
+		return h.frozen(ctx, dep, upgrade, now), nil
 	}
 
 	schedule, err := ParseSchedule(*dep.Spec.Upgrade)
@@ -119,30 +129,32 @@ func (h *UpgradeHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 	if upgrade.NextCheckTime == nil || next.Before(upgrade.NextCheckTime.Time) {
 		upgrade.NextCheckTime = &metav1.Time{Time: next}
 	}
-
-	due := !now.Before(upgrade.NextCheckTime.Time) || engineBumped(dep)
-	if !due {
-		return UpgradeOutcome{Phase: UpgradeTracking, Upgrade: upgrade, WakeAfter: wakeAfter(now, upgrade.NextCheckTime.Time)}, nil
-	}
-	if retryAt, waiting := retryPending(upgrade, now); waiting {
-		return UpgradeOutcome{Phase: UpgradeCheckFailed, Upgrade: upgrade, WakeAfter: retryAt.Sub(now)}, nil
+	if now.Before(upgrade.NextCheckTime.Time) {
+		return UpgradeOutcome{Phase: phaseWhileWaiting(upgrade), Upgrade: upgrade,
+			WakeAfter: wakeAfter(now, upgrade.NextCheckTime.Time)}, nil
 	}
 	if UpgradeInFlight(dep) {
-		return UpgradeOutcome{Phase: UpgradeTracking, Upgrade: upgrade}, nil
+		return UpgradeOutcome{Phase: phaseWhileWaiting(upgrade), Upgrade: upgrade}, nil
 	}
 	return h.check(ctx, dep, upgrade, now, next), nil
 }
 
-// retryPending is true between a failed check and its retry, so a pass woken by
-// a watch event does not probe upstream again early. The last check failed when
-// it is later than the last successful one.
-func retryPending(upgrade osrmv1alpha1.UpgradeStatus, now time.Time) (time.Time, bool) {
-	last, success := upgrade.LastCheckTime, upgrade.LastSuccessfulCheckTime
-	if last == nil || (success != nil && !last.After(success.Time)) {
-		return time.Time{}, false
+// frozen is the no-schedule pass. Only an engine bump makes it check upstream;
+// otherwise a leftover anchor from a removed schedule is cleared.
+func (h *UpgradeHandler) frozen(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	upgrade osrmv1alpha1.UpgradeStatus, now time.Time) UpgradeOutcome {
+	if !engineBumped(dep) {
+		upgrade.NextCheckTime = nil
+		return UpgradeOutcome{Phase: UpgradeFrozen, Upgrade: upgrade}
 	}
-	retryAt := last.Add(RetryInterval)
-	return retryAt, now.Before(retryAt)
+	if UpgradeInFlight(dep) {
+		return UpgradeOutcome{Phase: UpgradeFrozen, Upgrade: upgrade}
+	}
+	out := h.check(ctx, dep, upgrade, now, time.Time{})
+	if out.Phase == UpgradeTracking {
+		out.Phase = UpgradeFrozen
+	}
+	return out
 }
 
 // bootstrap resolves the first date for a deployment that has nothing served
@@ -181,16 +193,25 @@ func (h *UpgradeHandler) unresolved(dep *osrmv1alpha1.OSRMDeployment, upgrade os
 }
 
 // check runs a due check. A newer date becomes the known date; an equal or older
-// one changes nothing. A failure keeps the slot for the retry window.
+// one changes nothing. A failure keeps the slot for the retry window. next is the
+// zero time when there is no schedule to move on to.
 func (h *UpgradeHandler) check(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	upgrade osrmv1alpha1.UpgradeStatus, now, next time.Time) UpgradeOutcome {
+	// A first attempt long after its slot, after a deferral or downtime, gets
+	// its own retry window instead of an already closed one.
+	if !lastCheckFailed(upgrade) && now.After(upgrade.NextCheckTime.Add(retryWindow)) {
+		upgrade.NextCheckTime = &metav1.Time{Time: now}
+	}
 	upgrade.LastCheckTime = &metav1.Time{Time: now}
 	date, err := h.resolve(ctx, dep)
 	if err != nil {
 		out := UpgradeOutcome{Phase: UpgradeCheckFailed, FailureDetail: err.Error()}
-		if retryable(err, upgrade.NextCheckTime.Time, now) {
+		switch {
+		case retryable(err, upgrade.NextCheckTime.Time, now):
 			out.WakeAfter = RetryInterval
-		} else {
+		case next.IsZero():
+			upgrade.NextCheckTime = nil
+		default:
 			upgrade.NextCheckTime = &metav1.Time{Time: next}
 			out.WakeAfter = wakeAfter(now, next)
 		}
@@ -199,14 +220,54 @@ func (h *UpgradeHandler) check(ctx context.Context, dep *osrmv1alpha1.OSRMDeploy
 	}
 	upgrade.SourceDate = max(upgrade.SourceDate, date)
 	upgrade.LastSuccessfulCheckTime = &metav1.Time{Time: now}
-	upgrade.NextCheckTime = &metav1.Time{Time: next}
-	return UpgradeOutcome{Phase: UpgradeTracking, Upgrade: upgrade, WakeAfter: wakeAfter(now, next)}
+	out := UpgradeOutcome{Phase: UpgradeTracking}
+	if next.IsZero() {
+		upgrade.NextCheckTime = nil
+	} else {
+		upgrade.NextCheckTime = &metav1.Time{Time: next}
+		out.WakeAfter = wakeAfter(now, next)
+	}
+	out.Upgrade = upgrade
+	return out
 }
 
 func (h *UpgradeHandler) resolve(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkBudget)
 	defer cancel()
 	return h.Resolver.LatestSourceDate(ctx, dep.Spec.Dataset.Region)
+}
+
+// phaseWhileWaiting is the phase of a pass that runs no check: the last verdict
+// stands until a check succeeds.
+func phaseWhileWaiting(upgrade osrmv1alpha1.UpgradeStatus) UpgradePhase {
+	if lastCheckFailed(upgrade) {
+		return UpgradeCheckFailed
+	}
+	return UpgradeTracking
+}
+
+// phaseWhileFailed is the phase between a failed check and its retry.
+func phaseWhileFailed(upgrade osrmv1alpha1.UpgradeStatus) UpgradePhase {
+	if upgrade.SourceDate == "" {
+		return UpgradeUnresolved
+	}
+	return UpgradeCheckFailed
+}
+
+// lastCheckFailed is true when the last check is later than the last success.
+func lastCheckFailed(upgrade osrmv1alpha1.UpgradeStatus) bool {
+	last, success := upgrade.LastCheckTime, upgrade.LastSuccessfulCheckTime
+	return last != nil && (success == nil || last.After(success.Time))
+}
+
+// retryPending is true between a failed check and its retry, so a pass woken by
+// a watch event does not probe upstream again early.
+func retryPending(upgrade osrmv1alpha1.UpgradeStatus, now time.Time) (time.Time, bool) {
+	if !lastCheckFailed(upgrade) {
+		return time.Time{}, false
+	}
+	retryAt := upgrade.LastCheckTime.Add(RetryInterval)
+	return retryAt, now.Before(retryAt)
 }
 
 // retryable is true for a transport or status failure still inside the retry

@@ -87,3 +87,12 @@ func TestNextIsZeroWhenNoSlotExists(t *testing.T) {
 		t.Errorf("Next for February 31 = %s, want the zero time", got)
 	}
 }
+
+func TestParseScheduleAcceptsDescriptorsInAnyCase(t *testing.T) {
+	for _, schedule := range []string{"@Daily", "@WEEKLY", "@monthly", "@Yearly"} {
+		s := mustParse(t, schedule, "")
+		if s.Next(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)).IsZero() {
+			t.Errorf("ParseSchedule(%q) has no next slot", schedule)
+		}
+	}
+}
