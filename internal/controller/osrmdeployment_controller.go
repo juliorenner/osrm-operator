@@ -340,15 +340,16 @@ func classifyServingReady(deploy *appsv1.Deployment, served *osrmv1alpha1.OSRMDa
 		fmt.Sprintf("Serving dataset %q", servedName)}
 }
 
-// recordServed flips the served* status triple (plus the service name) to the dataset
+// recordServed flips the served* status fields (plus the service name) to the dataset
 // a completed rollout serves — its single writer, and only called on completion, so
-// the triple never mixes the new dataset's name with the old dataset's metadata
-// while a retargeted dataset is still building or rolling out.
+// they never mix the new dataset's name with the old dataset's metadata while a
+// retargeted dataset is still building or rolling out.
 func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) {
 	dep.Status.Served.Dataset = ds.Name
 	dep.Status.Served.SourceDate = ds.Spec.SourceDate
 	dep.Status.Served.BackendVersion = ds.Spec.BackendVersion
+	dep.Status.Served.Algorithm = ds.Spec.AlgorithmOrDefault()
 	dep.Status.ServiceName = serving.GetServiceName(dep)
 }
 

@@ -27,6 +27,16 @@ const (
 	// servingContainerName is the name of the osrm-routed container.
 	servingContainerName = "osrm"
 
+	// The serving command: the osrm-routed binary and the flags the operator
+	// sets on it — the routing algorithm the dataset was compiled for, and the
+	// opt-in to map the data files instead of loading them into process memory.
+	// The mmap value is spelled out because osrm-routed's option parser takes
+	// the token after a bare --mmap as its value: `--mmap /data/x.osrm` is
+	// rejected as an invalid boolean (verified on v6.0.0).
+	servingBinary = "osrm-routed"
+	algorithmFlag = "--algorithm"
+	mmapFlag      = "--mmap=true"
+
 	// servingPort is the port osrm-routed listens on; servicePort is the
 	// stable port the Service exposes in front of it.
 	servingPort int32 = 5000
@@ -38,16 +48,21 @@ const (
 
 	// The startup window must cover dataset load PLUS lazy snapshot hydration —
 	// restored cloud disks pull blocks on first read at ~50-100 MB/s — so the
-	// ceiling is generous: 10s * 180 ≈ 30 minutes. Liveness/readiness only run
-	// after startup passes and use modest defaults. Probe tuning knobs can be
-	// added to the API later if real datasets need them.
-	startupProbePeriodSeconds    int32 = 10
-	startupProbeFailureThreshold int32 = 180
+	// ceiling is generous: 2s * 900 ≈ 30 minutes. The period is short because
+	// the kubelet notices a started server only on the next tick, so a 10s
+	// period made every small dataset wait ~10s of pure probe latency before
+	// Ready (measured on Kind: 10-11s to Ready for a 2s load); a tick is one
+	// refused connection while the server is still loading, so the shorter
+	// period costs nothing. Liveness/readiness only run after startup passes
+	// and use modest defaults. Probe tuning knobs can be added to the API later
+	// if real datasets need them.
+	startupProbePeriodSeconds    int32 = 2
+	startupProbeFailureThreshold int32 = 900
 	probePeriodSeconds           int32 = 10
 	probeFailureThreshold        int32 = 3
 
 	// The Deployment's progress deadline must be explicit: the API default (600s) is
-	// far below the startup-probe ceiling above (10s * 180 ≈ 30 min), so every healthy
+	// far below the startup-probe ceiling above (2s * 900 ≈ 30 min), so every healthy
 	// dataset swap would be stamped ProgressDeadlineExceeded mid-rollout. Derived from
 	// the startup probe constants so the arithmetic has one owner; the margin absorbs
 	// pod scheduling, snapshot-restore provisioning, and image pull — the time before
@@ -55,6 +70,20 @@ const (
 	servingProgressDeadlineMarginSeconds int32 = 300
 	servingProgressDeadlineSeconds             = startupProbePeriodSeconds*startupProbeFailureThreshold +
 		servingProgressDeadlineMarginSeconds
+
+	// Graceful shutdown. A terminating pod is removed from the Service's endpoints
+	// asynchronously, so for a few seconds after SIGTERM the proxies in front
+	// (kube-proxy, an Envoy or HAProxy ingress) still send it requests; a process
+	// that exits at once turns each of those into a connection error during every
+	// rolling update. The preStop sleep holds the container up while the endpoint
+	// removal propagates, and only then does the kubelet send SIGTERM. It uses the
+	// native sleep lifecycle action (Kubernetes 1.30+), which needs no binary in
+	// the image and no writable filesystem. The grace period is derived from the
+	// sleep so the two cannot drift: the remainder is what osrm-routed gets to
+	// exit, which it does immediately.
+	preStopSleepSeconds                  int64 = 10
+	terminationGraceMarginSeconds        int64 = 20
+	servingTerminationGracePeriodSeconds       = preStopSleepSeconds + terminationGraceMarginSeconds
 
 	// snapshotAPIGroup / volumeSnapshotKind identify the VolumeSnapshot dataSource of
 	// the serving pods' ephemeral volume. Shared by the builder and by

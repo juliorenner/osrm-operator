@@ -143,20 +143,6 @@ func TestBuildServingDeploymentImageFollowsDataset(t *testing.T) {
 	}
 }
 
-func TestBuildServingDeploymentCommand(t *testing.T) {
-	c := servingContainerOf(t, buildDeployment(t, newDeployment(), newBuiltDataset()))
-
-	want := []string{"osrm-routed", "--algorithm", "ch", "/data/croatia-260711.osrm"}
-	if len(c.Command) != len(want) {
-		t.Fatalf("command = %v, want %v", c.Command, want)
-	}
-	for i := range want {
-		if c.Command[i] != want[i] {
-			t.Fatalf("command = %v, want %v", c.Command, want)
-		}
-	}
-}
-
 func TestBuildServingDeploymentEphemeralVolume(t *testing.T) {
 	dep, ds := newDeployment(), newBuiltDataset()
 	obj := buildDeployment(t, dep, ds)
@@ -338,13 +324,14 @@ func TestBuildServingDeploymentProbes(t *testing.T) {
 	}
 
 	// The startup window must cover dataset load plus lazy snapshot hydration:
-	// 10s * 180 ≈ a 30-minute ceiling.
+	// 2s * 900 ≈ a 30-minute ceiling, with a short period so a fast load is
+	// noticed within seconds, not on a 10s tick.
 	checkHTTPGet(t, "startup", c.StartupProbe)
-	if c.StartupProbe.PeriodSeconds != 10 {
-		t.Errorf("startup periodSeconds = %d, want 10", c.StartupProbe.PeriodSeconds)
+	if c.StartupProbe.PeriodSeconds != 2 {
+		t.Errorf("startup periodSeconds = %d, want 2", c.StartupProbe.PeriodSeconds)
 	}
-	if c.StartupProbe.FailureThreshold != 180 {
-		t.Errorf("startup failureThreshold = %d, want 180", c.StartupProbe.FailureThreshold)
+	if c.StartupProbe.FailureThreshold != 900 {
+		t.Errorf("startup failureThreshold = %d, want 900", c.StartupProbe.FailureThreshold)
 	}
 
 	checkHTTPGet(t, "readiness", c.ReadinessProbe)

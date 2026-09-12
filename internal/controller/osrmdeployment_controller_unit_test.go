@@ -195,6 +195,7 @@ func ownedDataset(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDataset {
 			Profile:        dep.Spec.Dataset.Profile,
 			SourceDate:     dep.Spec.Dataset.SourceDate,
 			BackendVersion: dep.Spec.Dataset.BackendVersion,
+			Algorithm:      dep.Spec.Dataset.Algorithm,
 			Storage:        dep.Spec.Storage,
 		},
 	}
@@ -611,6 +612,7 @@ func markServed(dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset) 
 	dep.Status.Served.Dataset = ds.Name
 	dep.Status.Served.SourceDate = ds.Spec.SourceDate
 	dep.Status.Served.BackendVersion = ds.Spec.BackendVersion
+	dep.Status.Served.Algorithm = ds.Spec.AlgorithmOrDefault()
 	dep.Status.ServiceName = serving.GetServiceName(dep)
 }
 

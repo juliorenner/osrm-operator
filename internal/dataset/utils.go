@@ -44,14 +44,15 @@ const (
 // OSRMDeployment builds and serves: "<deploymentName>-<hash>", where the hash is the
 // first 10 hex chars of the SHA-256 of the identity tuple
 // "region|profile|sourceDate|backendVersion" plus the canonical encodings of the
-// spec.dataset.job scheduling pair and resources block, and the deployment name is truncated so the whole
-// name stays within 53 characters. Deterministic naming makes get-or-create
-// idempotent — a duplicate create collapses into AlreadyExists instead of a second
-// multi-hour compile.
+// algorithm, the spec.dataset.job scheduling pair and the resources block, and the
+// deployment name is truncated so the whole name stays within 53 characters.
+// Deterministic naming makes get-or-create idempotent — a duplicate create
+// collapses into AlreadyExists instead of a second multi-hour compile.
 func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
 	d := dep.Spec.Dataset
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s%s%s",
-		d.Region, d.Profile, d.SourceDate, d.BackendVersion, schedulingIdentity(d.Job), resourcesIdentity(d.Job)))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s%s%s%s",
+		d.Region, d.Profile, d.SourceDate, d.BackendVersion,
+		algorithmIdentity(d.Algorithm), schedulingIdentity(d.Job), resourcesIdentity(d.Job)))
 	hash := hex.EncodeToString(sum[:])[:datasetNameHashLen]
 
 	name := dep.Name
@@ -60,6 +61,18 @@ func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
 		name = strings.TrimRight(name[:maxPrefix], "-")
 	}
 	return name + "-" + hash
+}
+
+// algorithmIdentity is the hash-input suffix for spec.dataset.algorithm — part of
+// the dataset identity, because a compiled dataset holds the data of exactly one
+// algorithm. Same contract as schedulingIdentity: the default ("ch", or unset)
+// contributes NOTHING, so every dataset built before the field existed keeps its
+// byte-identical name on operator upgrade.
+func algorithmIdentity(algorithm string) string {
+	if algorithm == "" || algorithm == osrmv1alpha1.AlgorithmCH {
+		return ""
+	}
+	return "|algorithm:" + algorithm
 }
 
 // schedulingIdentity is the canonical hash-input suffix for the spec.dataset.job
@@ -167,6 +180,7 @@ func BuildTargetDataset(dep *osrmv1alpha1.OSRMDeployment, name string,
 			Profile:        dep.Spec.Dataset.Profile,
 			SourceDate:     dep.Spec.Dataset.SourceDate,
 			BackendVersion: dep.Spec.Dataset.BackendVersion,
+			Algorithm:      dep.Spec.Dataset.Algorithm,
 			Job:            dep.Spec.Dataset.Job,
 			Storage:        dep.Spec.Storage,
 		},

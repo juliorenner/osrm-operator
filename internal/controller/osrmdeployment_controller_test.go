@@ -204,6 +204,47 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
 		})
 
+		It("should reject an unknown algorithm or loadMode", func() {
+			deployment := newDeployment("bad-algorithm")
+			deployment.Spec.Dataset.Algorithm = "dijkstra"
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("algorithm"))
+
+			deployment = newDeployment("bad-load-mode")
+			deployment.Spec.Serving.LoadMode = "sharedMemory"
+			err = k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("loadMode"))
+		})
+
+		It("should default algorithm to ch and loadMode to heap", func() {
+			deployment := newDeployment("defaulted-serving-model")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: deployment.Name, Namespace: deployment.Namespace},
+				deployment)).To(Succeed())
+			Expect(deployment.Spec.Dataset.Algorithm).To(Equal(osrmv1alpha1.AlgorithmCH))
+			Expect(deployment.Spec.Serving.LoadMode).To(Equal(osrmv1alpha1.LoadModeHeap))
+		})
+
+		It("should accept updating spec.dataset.algorithm and spec.serving.loadMode", func() {
+			// Both are edits, not identity: the algorithm rebuilds and swaps, the
+			// load mode rolls in place — neither needs a recreate.
+			deployment := newDeployment("mutable-serving-model")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Spec.Dataset.Algorithm = osrmv1alpha1.AlgorithmMLD
+			deployment.Spec.Serving.LoadMode = osrmv1alpha1.LoadModeMmap
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
 		It("should accept updating spec.dataset.backendVersion", func() {
 			deployment := newDeployment("mutable-backend-version")
 			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())

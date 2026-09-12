@@ -153,9 +153,12 @@ each with a distinct reconcile response:
 
 | Class                  | Fields                                    | Trigger                     | Response                                                       |
 | ---------------------- | ----------------------------------------- | --------------------------- | -------------------------------------------------------------- |
-| **Dataset-definition** | `spec.dataset.backendVersion`, `spec.dataset.job.nodeSelector`, `spec.dataset.job.tolerations`, `spec.dataset.job.resources` | Spec edit (declared intent) | **Immediate** rebuild of the target dataset + safe swap        |
+| **Dataset-definition** | `spec.dataset.backendVersion`, `spec.dataset.algorithm`, `spec.dataset.job.nodeSelector`, `spec.dataset.job.tolerations`, `spec.dataset.job.resources` | Spec edit (declared intent) | **Immediate** rebuild of the target dataset + safe swap        |
 | **Data-freshness**     | the *served* date advancing               | `updateSchedule` tick only  | Resolve latest upstream date; swap only if newer than served   |
-| **Serving-config**     | `spec.serving.*`                          | Spec edit                   | In-place update of the serving Deployment/Service (SSA); never a swap |
+| **Serving-config**     | `spec.serving.*`, including `spec.serving.loadMode` | Spec edit                   | In-place update of the serving Deployment/Service (SSA); never a swap |
+
+*(`spec.dataset.algorithm` and `spec.serving.loadMode` were added by
+[proposal 0004](./0004-load-modes-and-algorithm.md).)*
 
 This is 0001's "data cadence vs. spec changes are separate paths" idea, made precise. Two points
 deserve emphasis:
@@ -230,7 +233,10 @@ supersedes that lock: the `OSRMDeployment` controller names the datasets it crea
 
 with an 8–10-character hex hash and the deployment name truncated so the total stays **≤ ~53
 characters** — the dataset name feeds both a label value and the `<name>-compile` Job name, so the
-binding limit is 63 and headroom is deliberate.
+binding limit is 63 and headroom is deliberate. Later fields joined the tuple under one rule — the
+default value contributes nothing, so existing names never move on upgrade: the `spec.dataset.job`
+scheduling pair and resources block, and `spec.dataset.algorithm` (`mld` only; see
+[proposal 0004](./0004-load-modes-and-algorithm.md)).
 
 The reason is a correctness bug in `generateName` + get-or-create. The controller's reconcile is
 "ensure the target dataset exists": with generated names there is no *get* that can find the object
@@ -270,6 +276,7 @@ Alongside the authoritative `Ready` condition, `OSRMDeployment.status` carries o
 | `servedDataset`        | Name of the `OSRMDataset` currently served                                                  |
 | `servedSourceDate`     | The served dataset's `sourceDate`                                                           |
 | `servedBackendVersion` | The engine version the served dataset was compiled with                                     |
+| `servedAlgorithm`      | The routing algorithm the served dataset was compiled for (`ch` \| `mld`; [proposal 0004](./0004-load-modes-and-algorithm.md)) |
 | `targetDataset`        | The `OSRMDataset` being built/rolled toward while a swap is pending; cleared once served == target |
 | `serviceName`          | The `ClusterIP` Service exposing the deployment                                             |
 | `observedGeneration`   | Spec generation this status reflects (ADR-0001)                                             |

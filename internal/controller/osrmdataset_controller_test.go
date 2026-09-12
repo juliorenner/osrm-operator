@@ -211,6 +211,21 @@ var _ = Describe("OSRMDataset Controller", func() {
 			Expect(err.Error()).To(ContainSubstring("spec is immutable"))
 		})
 
+		It("defaults algorithm to ch and rejects updating it via the whole-spec immutability rule", func() {
+			ds := newDataset("immutable-algorithm")
+			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
+			})
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ds), ds)).To(Succeed())
+			Expect(ds.Spec.Algorithm).To(Equal(osrmv1alpha1.AlgorithmCH))
+
+			ds.Spec.Algorithm = osrmv1alpha1.AlgorithmMLD
+			err := k8sClient.Update(ctx, ds)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec is immutable"))
+		})
+
 		It("rejects a toleration with an unknown operator or effect, and accepts a corrected one", func() {
 			// The imported Toleration type carries no enum markers, so the
 			// item-level CEL rules on the array are what reject bad enums.

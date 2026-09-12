@@ -57,6 +57,18 @@ type DatasetSpec struct {
 	// +required
 	BackendVersion string `json:"backendVersion"`
 
+	// Algorithm is the routing algorithm the dataset is compiled for: "ch"
+	// (contraction hierarchies, the default) or "mld" (multi-level Dijkstra).
+	// Dataset intent, like backendVersion: an edit builds a new dataset and
+	// swaps to it, and the serving pods always run the algorithm of the built
+	// dataset they serve (surfaced as status.served.algorithm). CH answers
+	// large distance matrices fastest; MLD preprocesses faster and is the
+	// upstream default for most other workloads.
+	// +kubebuilder:validation:Enum=ch;mld
+	// +kubebuilder:default=ch
+	// +optional
+	Algorithm string `json:"algorithm,omitempty"`
+
 	// SourceDate is the Geofabrik dated snapshot the dataset is built from, in
 	// YYMMDD format (e.g. "260801"). A set date is the pin: it freezes the
 	// deployment on that snapshot. The field is planned to become optional —
@@ -111,6 +123,20 @@ type ServingSpec struct {
 	// the serving containers run without requests or limits.
 	// +optional
 	Resources *ComputeResources `json:"resources,omitempty"`
+
+	// LoadMode is how osrm-routed holds the dataset: "heap" (the default)
+	// loads it into process memory; "mmap" maps the data files instead, so
+	// committed memory drops to the page cache the kernel keeps, which is
+	// reclaimable under pressure at the cost of paging. Serving config, like
+	// replicas: an edit rolls the serving Deployment in place, never a rebuild
+	// or dataset swap. mmap needs osrm-backend v5.23.0 or newer and keeps the
+	// backing disk in the hot path for the life of the pod, so pair it with an
+	// SSD-class storage class — chosen at creation, since spec.storage is
+	// immutable.
+	// +kubebuilder:validation:Enum=heap;mmap
+	// +kubebuilder:default=heap
+	// +optional
+	LoadMode string `json:"loadMode,omitempty"`
 }
 
 // OSRMDeploymentSpec defines the desired state of OSRMDeployment
@@ -147,6 +173,11 @@ type ServedStatus struct {
 	// (the desired build version).
 	// +optional
 	BackendVersion string `json:"backendVersion,omitempty"`
+
+	// Algorithm is the routing algorithm the served dataset was compiled for —
+	// the effective value, which lags spec.dataset.algorithm through a swap.
+	// +optional
+	Algorithm string `json:"algorithm,omitempty"`
 }
 
 // OSRMDeploymentStatus defines the observed state of OSRMDeployment.
@@ -185,8 +216,8 @@ type OSRMDeploymentStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// Served describes the dataset actually on the wire. Grouped for the same reason
-	// spec is: the three fields are one concept, and a flat triple invites them to be
-	// read or written apart.
+	// spec is: the fields are one concept, and flat siblings invite them to be read
+	// or written apart.
 	// +optional
 	Served ServedStatus `json:"served,omitzero"`
 
