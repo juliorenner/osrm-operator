@@ -9,6 +9,7 @@ discussed before implementation.
 | [0001](./0001-osrm-operator.md) | OSRM Operator | Provisional (superseded in part by 0002 and 0003) |
 | [0002](./0002-storage-strategy.md) | Storage strategy for v1 | Adopted (supersedes 0001's "Storage abstraction" section) |
 | [0003](./0003-osrmdeployment-api.md) | OSRMDeployment API: pinning, spec layout, and dataset naming | Provisional (supersedes 0001's pinning model, spec layout, and dataset naming) |
+| [0005](./0005-scheduled-dataset-upgrade.md) | Scheduled dataset upgrade: optional `sourceDate`, `spec.upgrade`, tick rule, upstream resolution | Provisional (supersedes 0003's optional-date note, `updateSchedule` sketch, and retention claim) |
 
 Future enhancements (MLD support, selectable load modes, non-GCP block storage, ingress examples,
 richer post-deploy validation) will be added here as their own numbered proposals rather than
