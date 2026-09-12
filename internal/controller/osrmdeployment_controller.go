@@ -144,9 +144,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	if tracked.Phase == upgrade.UpgradeUnresolved {
 		r.failTerminal(dep, osrmv1alpha1.DeployReasonUpstreamCheckFailed, EventUpstreamCheckFailed, tracked.FailureDetail)
-		r.recordUpgrade(dep, tracked)
-		r.setUpstreamTracking(dep, tracked)
-		dep.Status.ObservedGeneration = dep.Generation
+		r.recordTracking(dep, tracked)
 		return ctrl.Result{RequeueAfter: tracked.WakeAfter}, nil
 	}
 	if event, message := upstreamWarningFor(dep, tracked); event != "" {
@@ -155,9 +153,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if tracked.Upgrade.SourceDate != dep.Status.Upgrade.SourceDate {
 		r.releaseSwapVerdict(dep)
 	}
-	r.recordUpgrade(dep, tracked)
-	r.setUpstreamTracking(dep, tracked)
-	dep.Status.ObservedGeneration = dep.Generation
+	r.recordTracking(dep, tracked)
 
 	// Step 2 — the target dataset: storage prerequisite, get-or-create under the
 	// deterministic name, build phase. A target that is not ready never interrupts
@@ -450,10 +446,12 @@ func earliest(a, b time.Duration) time.Duration {
 	return min(a, b)
 }
 
-// recordUpgrade writes the tracking bookkeeping the handler decided on. The dataset
-// step reads the tracked date from here on the same pass.
-func (r *OSRMDeploymentReconciler) recordUpgrade(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) {
+// recordTracking writes what step 1 decided: the bookkeeping the dataset step reads
+// the tracked date from, the condition, and the generation this pass observed.
+func (r *OSRMDeploymentReconciler) recordTracking(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) {
 	dep.Status.Upgrade = tracked.Upgrade
+	r.setUpstreamTracking(dep, tracked)
+	dep.Status.ObservedGeneration = dep.Generation
 }
 
 // releaseSwapVerdict forgets a persisted SwapFailed when a tick moves the target:
@@ -480,11 +478,15 @@ func upstreamWarningFor(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.Upgrad
 }
 
 func persistedUpstreamTrackingReason(dep *osrmv1alpha1.OSRMDeployment) osrmv1alpha1.OSRMDeploymentConditionReason {
-	cond := meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionUpstreamTracking))
+	cond := persistedUpstreamTracking(dep)
 	if cond == nil {
 		return ""
 	}
 	return osrmv1alpha1.OSRMDeploymentConditionReason(cond.Reason)
+}
+
+func persistedUpstreamTracking(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
+	return meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionUpstreamTracking))
 }
 
 // classifyUpstreamTracking maps the tracking phase to the condition. A retry pass
@@ -507,7 +509,7 @@ func upstreamFailureMessage(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.Up
 	if tracked.FailureDetail != "" {
 		return fmt.Sprintf("Upstream check failed: %s", tracked.FailureDetail)
 	}
-	if cond := meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionUpstreamTracking)); cond != nil {
+	if cond := persistedUpstreamTracking(dep); cond != nil {
 		return cond.Message
 	}
 	return "Upstream check failed"
