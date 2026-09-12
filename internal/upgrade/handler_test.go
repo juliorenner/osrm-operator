@@ -1,0 +1,507 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package upgrade
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clocktesting "k8s.io/utils/clock/testing"
+
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+)
+
+const (
+	dailyAtThree = "0 3 * * *"
+	servedDate   = "260905"
+	newerDate    = "260910"
+	olderDate    = "260901"
+)
+
+// now is a Saturday noon in UTC; the next daily slot at 03:00 is the following day.
+var (
+	now      = time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC)
+	nextSlot = time.Date(2026, 9, 13, 3, 0, 0, 0, time.UTC)
+)
+
+type fakeResolver struct {
+	date  string
+	err   error
+	calls int
+}
+
+func (f *fakeResolver) LatestSourceDate(_ context.Context, _ string) (string, error) {
+	f.calls++
+	return f.date, f.err
+}
+
+func newHandler(resolver *fakeResolver) *UpgradeHandler {
+	return New(resolver, clocktesting.NewFakeClock(now))
+}
+
+func trackingDeployment() *osrmv1alpha1.OSRMDeployment {
+	return &osrmv1alpha1.OSRMDeployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "dep", Generation: 1},
+		Spec: osrmv1alpha1.OSRMDeploymentSpec{
+			Dataset: osrmv1alpha1.DatasetSpec{Region: "europe/monaco", BackendVersion: "v6.0.0"},
+			Upgrade: &osrmv1alpha1.UpgradeSpec{Schedule: dailyAtThree},
+		},
+		Status: osrmv1alpha1.OSRMDeploymentStatus{ObservedGeneration: 1},
+	}
+}
+
+func servingDeployment() *osrmv1alpha1.OSRMDeployment {
+	dep := trackingDeployment()
+	dep.Status.Served = osrmv1alpha1.ServedStatus{Dataset: "dep-abc", SourceDate: servedDate, BackendVersion: "v6.0.0"}
+	dep.Status.Upgrade = osrmv1alpha1.UpgradeStatus{
+		SourceDate:              servedDate,
+		LastCheckTime:           metaTime(now.Add(-24 * time.Hour)),
+		LastSuccessfulCheckTime: metaTime(now.Add(-24 * time.Hour)),
+		NextCheckTime:           metaTime(nextSlot),
+	}
+	return dep
+}
+
+func metaTime(t time.Time) *metav1.Time {
+	return &metav1.Time{Time: t}
+}
+
+func withUpToDateReason(dep *osrmv1alpha1.OSRMDeployment, reason osrmv1alpha1.OSRMDeploymentConditionReason) *osrmv1alpha1.OSRMDeployment {
+	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
+		Type:   string(osrmv1alpha1.DeployConditionDatasetUpToDate),
+		Status: metav1.ConditionFalse,
+		Reason: string(reason),
+	})
+	return dep
+}
+
+func reconcile(t *testing.T, h *UpgradeHandler, dep *osrmv1alpha1.OSRMDeployment) UpgradeOutcome {
+	t.Helper()
+	out, err := h.Reconcile(context.Background(), dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return out
+}
+
+func assertTime(t *testing.T, field string, got *metav1.Time, want time.Time) {
+	t.Helper()
+	if got == nil || !got.Time.Equal(want) {
+		t.Errorf("%s = %v, want %s", field, got, want)
+	}
+}
+
+func assertWakeAt(t *testing.T, out UpgradeOutcome, want time.Time) {
+	t.Helper()
+	if got := now.Add(out.WakeAfter); !got.Equal(want.Add(wakeSlack)) {
+		t.Errorf("WakeAfter wakes at %s, want %s plus the slack", got, want)
+	}
+}
+
+func TestReconcilePinnedIgnoresTheSchedule(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Spec.Dataset.SourceDate = olderDate
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if out.Phase != UpgradePinned {
+		t.Errorf("phase = %s, want Pinned", out.Phase)
+	}
+	if out.Upgrade != (osrmv1alpha1.UpgradeStatus{}) {
+		t.Errorf("Upgrade = %+v, want the block cleared", out.Upgrade)
+	}
+	if resolver.calls != 0 || out.WakeAfter != 0 {
+		t.Errorf("pinned pass called upstream %d times and wakes after %s; want neither", resolver.calls, out.WakeAfter)
+	}
+}
+
+func TestReconcileBootstrapResolvesOnceRegardlessOfSchedule(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		schedule  *osrmv1alpha1.UpgradeSpec
+		wantPhase UpgradePhase
+		wantNext  *time.Time
+	}{
+		{"no schedule freezes", nil, UpgradeFrozen, nil},
+		{"schedule arms the next slot", &osrmv1alpha1.UpgradeSpec{Schedule: dailyAtThree}, UpgradeTracking, &nextSlot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{date: newerDate}
+			dep := trackingDeployment()
+			dep.Spec.Upgrade = tc.schedule
+
+			out := reconcile(t, newHandler(resolver), dep)
+
+			if out.Phase != tc.wantPhase {
+				t.Errorf("phase = %s, want %s", out.Phase, tc.wantPhase)
+			}
+			if out.Upgrade.SourceDate != newerDate || resolver.calls != 1 {
+				t.Errorf("sourceDate = %q after %d calls, want %q after one call", out.Upgrade.SourceDate, resolver.calls, newerDate)
+			}
+			assertTime(t, "lastCheckTime", out.Upgrade.LastCheckTime, now)
+			assertTime(t, "lastSuccessfulCheckTime", out.Upgrade.LastSuccessfulCheckTime, now)
+			if tc.wantNext == nil {
+				if out.Upgrade.NextCheckTime != nil || out.WakeAfter != 0 {
+					t.Errorf("frozen pass armed %v and wakes after %s; want neither", out.Upgrade.NextCheckTime, out.WakeAfter)
+				}
+				return
+			}
+			assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, *tc.wantNext)
+			assertWakeAt(t, out, *tc.wantNext)
+		})
+	}
+}
+
+func TestReconcileBootstrapFailureRetriesForAnHourThenStops(t *testing.T) {
+	transport := errors.New("dial tcp: connection refused")
+	for _, tc := range []struct {
+		name         string
+		schedule     *osrmv1alpha1.UpgradeSpec
+		err          error
+		firstAttempt *metav1.Time
+		wantNext     *time.Time
+		wantWake     time.Duration
+	}{
+		{"first transport failure retries in five minutes", nil, transport, nil, &now, RetryInterval},
+		{"transport failure after the hour stops without a schedule", nil, transport, metaTime(now.Add(-2 * time.Hour)), nil, 0},
+		{"no dated file stops at once without a schedule", nil, ErrNoSnapshotFound, nil, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{err: tc.err}
+			dep := trackingDeployment()
+			dep.Spec.Upgrade = tc.schedule
+			dep.Status.Upgrade.NextCheckTime = tc.firstAttempt
+
+			out := reconcile(t, newHandler(resolver), dep)
+
+			if out.Phase != UpgradeUnresolved || out.Upgrade.SourceDate != "" {
+				t.Errorf("phase = %s with sourceDate %q, want Unresolved with no date", out.Phase, out.Upgrade.SourceDate)
+			}
+			if !strings.Contains(out.FailureDetail, tc.err.Error()) {
+				t.Errorf("FailureDetail = %q, want it to carry %q", out.FailureDetail, tc.err)
+			}
+			assertTime(t, "lastCheckTime", out.Upgrade.LastCheckTime, now)
+			if out.Upgrade.LastSuccessfulCheckTime != nil {
+				t.Errorf("lastSuccessfulCheckTime = %v, want unset", out.Upgrade.LastSuccessfulCheckTime)
+			}
+			if tc.wantNext == nil && out.Upgrade.NextCheckTime != nil && !out.Upgrade.NextCheckTime.Equal(tc.firstAttempt) {
+				t.Errorf("nextCheckTime = %v, want it left alone", out.Upgrade.NextCheckTime)
+			}
+			if tc.wantNext != nil {
+				assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, *tc.wantNext)
+			}
+			if out.WakeAfter != tc.wantWake {
+				t.Errorf("WakeAfter = %s, want %s", out.WakeAfter, tc.wantWake)
+			}
+		})
+	}
+}
+
+func TestReconcileBootstrapFailureWithAScheduleWaitsForTheNextSlot(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		err          error
+		firstAttempt *metav1.Time
+	}{
+		{"no dated file", ErrNoSnapshotFound, nil},
+		{"transport failure after the hour", errors.New("timeout"), metaTime(now.Add(-2 * time.Hour))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{err: tc.err}
+			dep := trackingDeployment()
+			dep.Status.Upgrade.NextCheckTime = tc.firstAttempt
+
+			out := reconcile(t, newHandler(resolver), dep)
+
+			if out.Phase != UpgradeUnresolved {
+				t.Errorf("phase = %s, want Unresolved", out.Phase)
+			}
+			assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, nextSlot)
+			assertWakeAt(t, out, nextSlot)
+		})
+	}
+}
+
+func TestReconcileFrozenNeverCallsUpstream(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Spec.Upgrade = nil
+	dep.Status.Upgrade.NextCheckTime = nil
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if out.Phase != UpgradeFrozen || resolver.calls != 0 || out.WakeAfter != 0 {
+		t.Errorf("phase %s, %d calls, wake %s; want Frozen, no call, no wake", out.Phase, resolver.calls, out.WakeAfter)
+	}
+	if out.Upgrade.SourceDate != servedDate {
+		t.Errorf("sourceDate = %q, want the known date %q kept", out.Upgrade.SourceDate, servedDate)
+	}
+}
+
+func TestReconcileUnpinnedSeedsFromTheServedDate(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Status.Upgrade = osrmv1alpha1.UpgradeStatus{}
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if out.Phase != UpgradeTracking || resolver.calls != 0 {
+		t.Errorf("phase %s after %d calls; want Tracking with no call", out.Phase, resolver.calls)
+	}
+	if out.Upgrade.SourceDate != servedDate {
+		t.Errorf("sourceDate = %q, want the served date %q", out.Upgrade.SourceDate, servedDate)
+	}
+	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, nextSlot)
+	assertWakeAt(t, out, nextSlot)
+}
+
+func TestReconcileKnownDateNeverFallsBelowTheServedDate(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Status.Upgrade.SourceDate = olderDate
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if out.Upgrade.SourceDate != servedDate || resolver.calls != 0 {
+		t.Errorf("sourceDate = %q after %d calls, want the served date %q with no call", out.Upgrade.SourceDate, resolver.calls, servedDate)
+	}
+}
+
+func TestReconcileTrackingNotDueOnlyWaits(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if out.Phase != UpgradeTracking || resolver.calls != 0 {
+		t.Errorf("phase %s after %d calls; want Tracking with no call", out.Phase, resolver.calls)
+	}
+	if out.Upgrade != dep.Status.Upgrade {
+		t.Errorf("Upgrade = %+v, want it unchanged", out.Upgrade)
+	}
+	assertWakeAt(t, out, nextSlot)
+}
+
+func TestReconcileLowersNextCheckWhenTheScheduleMovesEarlier(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Status.Upgrade.NextCheckTime = metaTime(nextSlot.Add(24 * time.Hour))
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, nextSlot)
+	if resolver.calls != 0 {
+		t.Errorf("lowering the anchor called upstream %d times, want none", resolver.calls)
+	}
+}
+
+func TestReconcileTickAdoptsANewerDate(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute))
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if out.Phase != UpgradeTracking || resolver.calls != 1 {
+		t.Errorf("phase %s after %d calls; want Tracking after one call", out.Phase, resolver.calls)
+	}
+	if out.Upgrade.SourceDate != newerDate {
+		t.Errorf("sourceDate = %q, want %q", out.Upgrade.SourceDate, newerDate)
+	}
+	assertTime(t, "lastCheckTime", out.Upgrade.LastCheckTime, now)
+	assertTime(t, "lastSuccessfulCheckTime", out.Upgrade.LastSuccessfulCheckTime, now)
+	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, nextSlot)
+	assertWakeAt(t, out, nextSlot)
+	if out.FailureDetail != "" {
+		t.Errorf("FailureDetail = %q, want empty", out.FailureDetail)
+	}
+}
+
+func TestReconcileTickKeepsTheKnownDateWhenUpstreamIsNotNewer(t *testing.T) {
+	for _, date := range []string{servedDate, olderDate} {
+		resolver := &fakeResolver{date: date}
+		dep := servingDeployment()
+		dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute))
+
+		out := reconcile(t, newHandler(resolver), dep)
+
+		if out.Upgrade.SourceDate != servedDate {
+			t.Errorf("resolved %q: sourceDate = %q, want %q kept", date, out.Upgrade.SourceDate, servedDate)
+		}
+		assertTime(t, "lastSuccessfulCheckTime", out.Upgrade.LastSuccessfulCheckTime, now)
+		assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, nextSlot)
+	}
+}
+
+func TestReconcileDueCheckWaitsWhileAnUpgradeIsInFlight(t *testing.T) {
+	for _, tc := range []struct {
+		reason    osrmv1alpha1.OSRMDeploymentConditionReason
+		wantCalls int
+	}{
+		{osrmv1alpha1.DeployReasonBuildingDataset, 0},
+		{osrmv1alpha1.DeployReasonRollingOut, 0},
+		{osrmv1alpha1.DeployReasonSwapFailed, 1},
+		{osrmv1alpha1.DeployReasonTargetDatasetFailed, 1},
+	} {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			resolver := &fakeResolver{date: newerDate}
+			dep := withUpToDateReason(servingDeployment(), tc.reason)
+			due := now.Add(-time.Minute)
+			dep.Status.Upgrade.NextCheckTime = metaTime(due)
+
+			out := reconcile(t, newHandler(resolver), dep)
+
+			if resolver.calls != tc.wantCalls {
+				t.Errorf("calls = %d, want %d", resolver.calls, tc.wantCalls)
+			}
+			if tc.wantCalls == 0 {
+				assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, due)
+				if out.WakeAfter != 0 || out.Phase != UpgradeTracking {
+					t.Errorf("deferred check wakes after %s in phase %s; want no wake, Tracking", out.WakeAfter, out.Phase)
+				}
+			}
+		})
+	}
+}
+
+func TestReconcileTickFailureRetriesForAnHourAfterItsSlot(t *testing.T) {
+	transport := errors.New("dial tcp: i/o timeout")
+	for _, tc := range []struct {
+		name     string
+		err      error
+		slot     time.Time
+		wantNext time.Time
+		wantWake time.Duration
+	}{
+		{"transport failure inside the hour keeps the slot", transport, now.Add(-time.Minute), now.Add(-time.Minute), RetryInterval},
+		{"transport failure after the hour moves to the next slot", transport, now.Add(-2 * time.Hour), nextSlot, nextSlot.Sub(now) + wakeSlack},
+		{"no dated file moves to the next slot at once", ErrNoSnapshotFound, now.Add(-time.Minute), nextSlot, nextSlot.Sub(now) + wakeSlack},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{err: tc.err}
+			dep := servingDeployment()
+			dep.Status.Upgrade.NextCheckTime = metaTime(tc.slot)
+			lastSuccess := dep.Status.Upgrade.LastSuccessfulCheckTime
+
+			out := reconcile(t, newHandler(resolver), dep)
+
+			if out.Phase != UpgradeCheckFailed || !strings.Contains(out.FailureDetail, tc.err.Error()) {
+				t.Errorf("phase %s with detail %q; want CheckFailed carrying %q", out.Phase, out.FailureDetail, tc.err)
+			}
+			if out.Upgrade.SourceDate != servedDate {
+				t.Errorf("sourceDate = %q, want %q kept", out.Upgrade.SourceDate, servedDate)
+			}
+			assertTime(t, "lastCheckTime", out.Upgrade.LastCheckTime, now)
+			assertTime(t, "lastSuccessfulCheckTime", out.Upgrade.LastSuccessfulCheckTime, lastSuccess.Time)
+			assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, tc.wantNext)
+			if out.WakeAfter != tc.wantWake {
+				t.Errorf("WakeAfter = %s, want %s", out.WakeAfter, tc.wantWake)
+			}
+		})
+	}
+}
+
+func TestReconcileMissedPeriodsRunOneCheck(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-72 * time.Hour))
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if resolver.calls != 1 {
+		t.Errorf("calls = %d, want one for three missed slots", resolver.calls)
+	}
+	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, nextSlot)
+}
+
+func TestReconcileEngineBumpRunsACheckAtOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		specEngine   string
+		generation   int64
+		inFlight     bool
+		wantCalls    int
+		wantNewDate  bool
+	}{
+		{"new generation with a different engine", "v6.1.0", 2, false, 1, true},
+		{"new generation with the same engine", "v6.0.0", 2, false, 0, false},
+		{"old generation with a different engine", "v6.1.0", 1, false, 0, false},
+		{"engine bump while a build is in flight", "v6.1.0", 2, true, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{date: newerDate}
+			dep := servingDeployment()
+			dep.Generation = tc.generation
+			dep.Spec.Dataset.BackendVersion = tc.specEngine
+			if tc.inFlight {
+				withUpToDateReason(dep, osrmv1alpha1.DeployReasonBuildingDataset)
+			}
+
+			out := reconcile(t, newHandler(resolver), dep)
+
+			if resolver.calls != tc.wantCalls {
+				t.Errorf("calls = %d, want %d", resolver.calls, tc.wantCalls)
+			}
+			if got := out.Upgrade.SourceDate == newerDate; got != tc.wantNewDate {
+				t.Errorf("sourceDate = %q, adopted newer = %v, want %v", out.Upgrade.SourceDate, got, tc.wantNewDate)
+			}
+		})
+	}
+}
+
+func TestReconcileInvalidScheduleArmsNothing(t *testing.T) {
+	for _, schedule := range []string{"0 0 31 2 *", "TZ=UTC 0 3 * * *"} {
+		resolver := &fakeResolver{date: newerDate}
+		dep := servingDeployment()
+		dep.Spec.Upgrade.Schedule = schedule
+
+		out := reconcile(t, newHandler(resolver), dep)
+
+		if out.Phase != UpgradeInvalidSchedule || out.FailureDetail == "" {
+			t.Errorf("%q: phase %s with detail %q; want InvalidSchedule with a detail", schedule, out.Phase, out.FailureDetail)
+		}
+		if out.Upgrade.NextCheckTime != nil || out.WakeAfter != 0 || resolver.calls != 0 {
+			t.Errorf("%q: armed %v, wake %s, calls %d; want none", schedule, out.Upgrade.NextCheckTime, out.WakeAfter, resolver.calls)
+		}
+		if out.Upgrade.SourceDate != servedDate {
+			t.Errorf("%q: sourceDate = %q, want %q kept", schedule, out.Upgrade.SourceDate, servedDate)
+		}
+	}
+}
+
+func TestUpgradeInFlight(t *testing.T) {
+	for reason, want := range map[osrmv1alpha1.OSRMDeploymentConditionReason]bool{
+		osrmv1alpha1.DeployReasonBuildingDataset:     true,
+		osrmv1alpha1.DeployReasonRollingOut:          true,
+		osrmv1alpha1.DeployReasonUpToDate:            false,
+		osrmv1alpha1.DeployReasonSwapFailed:          false,
+		osrmv1alpha1.DeployReasonTargetDatasetFailed: false,
+	} {
+		if got := UpgradeInFlight(withUpToDateReason(trackingDeployment(), reason)); got != want {
+			t.Errorf("UpgradeInFlight(%s) = %v, want %v", reason, got, want)
+		}
+	}
+	if UpgradeInFlight(trackingDeployment()) {
+		t.Error("UpgradeInFlight with no condition = true, want false")
+	}
+}
