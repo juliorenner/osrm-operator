@@ -26,7 +26,11 @@ resources (Job, PVC, VolumeSnapshot) are all in-cluster.
   reclaimed *during* reconcile (`StorageHandler.DeleteBuildPVC`), not left for owner-ref GC. **Ordering is
   deliberate: delete the PVC first, then set `Finished`.** If `Finished` were set first and the delete
   failed, the terminal short-circuit (ADR-0001) would strand a leaked PVC; ordering it before `Finished`
-  means a failed delete surfaces as `BuildVolumeCleanupFailed` and is retried.
+  means a failed delete surfaces as `BuildVolumeCleanupFailed` and is retried. **The same delete runs on
+  every terminal failure** (`CompileJobFailed`, `CompileOOMKilled`, `SourceNotFound`, `SnapshotFailed`):
+  the partial data is never reused (recovery is delete + recreate, ADR-0003), and a failed target dataset
+  is kept as the swap's tombstone until a human acts, so leaving the PVC would hold a region-sized disk
+  indefinitely. The compile Job is kept for diagnosis (ADR-0004).
 - **Owner refs are set even on the reclaimed PVC**, so if the dataset is deleted mid-build (before the
   explicit delete runs) the PVC is still GC'd.
 
