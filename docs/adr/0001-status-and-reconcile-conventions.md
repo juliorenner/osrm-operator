@@ -49,6 +49,22 @@ stop reconciling entirely, and status writes to be diff-based rather than full o
   intentional and fixes the "recompile after Job TTL" class of bugs.
 - New controllers (e.g. `OSRMDeployment`) should mirror this shape.
 
+## Amendment (2026-09-11): the schedule wake is a second time-based requeue
+
+Proposal 0005 adds scheduled upstream checks to the OSRMDeployment. The check has no watch to
+wake on, so the controller requeues for it. Two rules keep this within the ADR:
+
+- **The wake is derived from persisted state.** `status.upgrade.nextCheckTime` is the only anchor.
+  The handler returns the duration to it; the controller returns the earliest of that and
+  `terminalRequeueAfter`. A watch event that arrives first makes the extra pass a no-op, because
+  the anchor has not moved.
+- **The clock is injected** (`k8s.io/utils/clock`), so the pass stays testable with a fake clock.
+
+`UpstreamTracking` is a third condition with one writer, `setUpstreamTracking`, which also removes
+it when no schedule is set. `releaseSwapVerdict` is the one named exception to `setDatasetUpToDate`
+being that condition's only writer: a tick moves the target without a spec generation change, so
+the controller forgets a persisted `SwapFailed` on that pass and step 4 rewrites the condition.
+
 ## References
 
 - `internal/controller/osrmdataset_controller.go` (`Reconcile`, `setReady`, `isTerminal`, the deferred patch).

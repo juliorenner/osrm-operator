@@ -70,8 +70,11 @@ make kind-install-snapshot DEV_KIND_CLUSTER=osrm-dev
 #    DEV_KIND_CLUSTER defaults to "kind" — override it with your cluster's name.
 make kind-deploy DEV_KIND_CLUSTER=osrm-dev
 
-# 4. Apply an OSRMDeployment. `sourceDate` is a Geofabrik dated snapshot (YYMMDD, ~90-day
-#    retention); use a recent one — see https://download.geofabrik.de/europe/monaco.html
+# 4. Apply an OSRMDeployment. `sourceDate` is a Geofabrik dated snapshot (YYMMDD; daily files
+#    stay about a week, first-of-month files a few months); use a recent one — see
+#    https://download.geofabrik.de/europe/monaco.html. Leave it unset and add
+#    `spec.upgrade.schedule` to follow upstream automatically (the manager then needs
+#    outbound HTTPS to download.geofabrik.de).
 cat <<'EOF' | kubectl apply -f -
 apiVersion: osrm.juliorenner/v1alpha1
 kind: OSRMDeployment
@@ -148,11 +151,11 @@ The full local-verification runbook (including line-by-line debugging with Delve
 
 ## Status
 
-- [x] Design proposals (0001–0004) and ADRs (0001–0013)
+- [x] Design proposals (0001–0005) and ADRs (0001–0013)
 - [x] `OSRMDataset` controller — full build pipeline (build PVC → compile Job → VolumeSnapshot → cleanup)
 - [x] `OSRMDeployment` controller — serving baseline (Deployment + ClusterIP Service, snapshot-per-pod restore)
 - [x] Dataset swap — create-and-swap upgrades on spec edits, with retention-safe garbage collection
 - [x] Node scheduling — `nodeSelector`/`tolerations` for build and serving pods
 - [x] Serving model — `algorithm` (`ch` | `mld`) and `loadMode` (`heap` | `mmap`) per deployment
-- [ ] Automatic upgrade cadence (`updateInterval` / window)
+- [x] Scheduled automatic upgrade — opt-in `spec.upgrade.schedule` with an optional `sourceDate` pin
 - [ ] One-step rollback (today: rolling back rebuilds the previous dataset)

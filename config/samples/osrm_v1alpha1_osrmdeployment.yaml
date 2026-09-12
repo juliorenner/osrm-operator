@@ -12,6 +12,8 @@ spec:
     # Pinned build version — "latest" is rejected because a moving tag can break
     # the data/engine coupling (see proposal 0003).
     backendVersion: "v6.0.0"
+    # The pin: a Geofabrik dated snapshot (YYMMDD). Remove it to follow the newest
+    # upstream date; the data then moves only on the `upgrade` schedule below.
     sourceDate: "260815"
     # Routing algorithm the dataset is compiled for: ch (default) or mld. Part
     # of the dataset identity: an edit builds a new dataset and swaps to it,
@@ -33,6 +35,14 @@ spec:
     #   resources:
     #     requests: {cpu: "2", memory: 8Gi}
     #     limits: {cpu: "4", memory: 16Gi}
+  # Optional scheduled upgrade, only meaningful with sourceDate unset: on each slot
+  # the controller asks Geofabrik for the newest dated snapshot and, when it is
+  # newer than the served one, builds it and swaps with the safe swap. At most
+  # once a day (single minute and hour values); timeZone is an IANA name, default
+  # UTC. Editing this block never rebuilds or swaps by itself.
+  # upgrade:
+  #   schedule: "0 3 * * *"
+  #   timeZone: America/Vancouver
   serving:
     replicas: 1
     # How osrm-routed holds the dataset: heap (default, whole dataset in

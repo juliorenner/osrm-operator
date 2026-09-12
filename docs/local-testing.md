@@ -30,8 +30,8 @@ Use `kind-deploy` (not `kind-redeploy`) whenever `*_types.go`, markers, or RBAC 
 ## 3. Exercise it — happy path
 
 `sourceDate` is a Geofabrik dated snapshot (`YYMMDD`). Geofabrik publishes with a 1–2 day lag and keeps
-extracts ~90 days, so use **a date a few days in the past** (replace the example below), and a tiny region
-(`europe/monaco` compiles in seconds).
+daily extracts about a week (first-of-month ones a few months), so use **a date a few days in the past**
+(replace the example below), and a tiny region (`europe/monaco` compiles in seconds).
 
 ```bash
 cat <<'EOF' | kubectl --context kind-<name> apply -f -
@@ -130,7 +130,8 @@ again before the build finishes) is deleted the same way, cancelling its compile
 
 > **Rollback is a rebuild.** After a completed swap the old dataset and snapshot are gone: patching
 > back to the previous `sourceDate` starts a full rebuild, and terminally fails once that date has
-> left Geofabrik's ~90-day window — verify the date is still published before relying on it.
+> left Geofabrik's one-week window for daily files — verify the date is still published before
+> relying on it.
 
 ### Variant: MLD algorithm and mmap load mode
 
@@ -253,6 +254,52 @@ which self-heals and is not a defect.
 > **A cluster-side fix alone does not re-arm the swap.** Restoring capacity or uncordoning changes
 > neither the spec nor the dataset, so the suppression holds until you touch the spec (any field) or
 > delete the dataset. Editing the spec is the cheap path — it reuses the dataset already built.
+
+## 4d. Exercise it — scheduled upgrade (opt-in tracking)
+
+With no `spec.dataset.sourceDate`, the deployment follows Geofabrik's newest dated extract on
+`spec.upgrade.schedule` (proposal 0005). The manager makes outbound HTTPS calls to
+`download.geofabrik.de` for this. On a cluster with default-deny egress, allow TCP 443 plus DNS from
+the operator namespace, or `UpstreamTracking` reports `UpstreamCheckFailed`.
+
+Start pinned on an old date that is still published (a first-of-month file survives for months),
+then unpin with a slot a couple of minutes ahead in UTC:
+
+```bash
+kubectl --context kind-<name> apply -f config/samples/osrm_v1alpha1_osrmdeployment.yaml
+# sourceDate: a first-of-month date from https://download.geofabrik.de/europe/monaco.html
+kubectl --context kind-<name> get osrmdeployments -w    # wait for READY=True, DATASETUPTODATE=True
+
+# unpin and schedule one check two minutes from now: a single minute and hour, in UTC
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type json -p '[
+  {"op":"remove","path":"/spec/dataset/sourceDate"},
+  {"op":"add","path":"/spec/upgrade","value":{"schedule":"<MM> <HH> * * *"}}]'
+kubectl --context kind-<name> get osrmdeployments -o wide -w
+```
+
+Expect, in order:
+
+1. Right after the patch: `TRACKING=Tracking`, `NEXTCHECK` at the slot, `SOURCEDATE` empty,
+   `SERVING` unchanged. No request is sent: unpinning seeds the served date.
+2. At the slot: a second `OSRMDataset` for the newest date appears; `DATASETUPTODATE=False`
+   (`BuildingDataset`) while the old one keeps serving; `status.upgrade.sourceDate` is the new
+   date; `NEXTCHECK` moved to the next day.
+3. Then the swap from section 4b: `RollingOut`, `SERVING` flips, the old dataset is collected.
+4. Pin again (`patch ... {"spec":{"dataset":{"sourceDate":"<YYMMDD>"}}}`): `TRACKING=Pinned`,
+   `status.upgrade` empty, and a swap toward the pin when it differs from the served date.
+
+Other cases worth one apply each:
+
+- `schedule: "0,30 3 * * *"`, `"@hourly"`, or `timeZone: Nope/Zone` are rejected at apply time.
+- No `spec.upgrade` and no `sourceDate`: one resolution at creation, then frozen. No
+  `UpstreamTracking` condition, no further requests.
+- A frozen deployment whose resolved date fails to build never re-resolves: pin a date that
+  builds; unpinning afterwards freezes on it.
+- A bad `status.upgrade.sourceDate` after a hand edit of status: `kubectl edit --subresource=status`.
+
+> **A failed check keeps serving.** `READY` stays `True`, `UpstreamTracking=False`
+> (`UpstreamCheckFailed`) with a Warning event; retries run every five minutes for one hour after
+> the slot, then at the next slot. A region with no dated file waits for the next slot at once.
 
 ## 5. Check for RBAC gaps
 

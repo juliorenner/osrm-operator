@@ -2,7 +2,7 @@
 
 |                          |                                                                                              |
 | ------------------------ | -------------------------------------------------------------------------------------------- |
-| **Status**               | Provisional (draft for discussion)                                                           |
+| **Status**               | Adopted                                                                                      |
 | **Authors**              | @juliorenner                                                                                 |
 | **Created**              | 2026-09-11                                                                                   |
 | **Supersedes (in part)** | [Proposal 0003](./0003-osrmdeployment-api.md) — the "planned optional `sourceDate`" note, the `updateSchedule` sketch, and the "~90 days" retention claim |

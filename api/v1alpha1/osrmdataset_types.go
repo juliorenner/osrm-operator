@@ -38,9 +38,9 @@ type OSRMDatasetSpec struct {
 
 	// SourceDate is the Geofabrik snapshot date the dataset is built from, in
 	// YYMMDD format (e.g. "260711"). The download URL is derived as
-	// {region}-<SourceDate>.osm.pbf — an immutable dated snapshot retained by
-	// Geofabrik for ~90 days. Populated by the OSRMDeployment reconciler at
-	// Create time.
+	// {region}-<SourceDate>.osm.pbf — an immutable dated snapshot. Geofabrik keeps
+	// daily snapshots for about a week and first-of-month ones for a few months.
+	// Populated by the OSRMDeployment reconciler at Create time.
 	// +kubebuilder:validation:Pattern=`^[0-9]{6}$`
 	// +required
 	SourceDate string `json:"sourceDate"`

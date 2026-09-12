@@ -58,6 +58,15 @@ The decomposition extends unchanged to the second controller:
   but each controller file's markers must list exactly what *that* controller calls, so a future
   ServiceAccount split inherits correct least-privilege grants (ADR-0006).
 
+## Amendment (2026-09-11): a domain package that talks to an external service
+
+`internal/upgrade` (proposal 0005) owns the scheduled upstream check. It follows the `Handler`
+shape but has no `k8sHandler` and no `Build*`: it talks to Geofabrik over HTTP, not to the API
+server, and returns an outcome the controller records. It imports only the API types and the
+clock. Two related readers live elsewhere: `dataset.EffectiveSourceDate` reads `status.upgrade`
+and `status.served` to name the target when the spec has no date, and `upgrade.UpgradeInFlight`
+reads the `DatasetUpToDate` reason through the API constants (ADR-0013 §6).
+
 ## References
 
 - `internal/storage/`, `internal/compiler/`, `internal/snapshot/` (`handler.go`, `kubernetes.go`).
