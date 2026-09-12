@@ -44,6 +44,11 @@ spec:
     # pod that fails to start leaves the old pods serving and the CR Ready;
     # the cause is on the serving Deployment's Progressing condition.
     # loadMode: mmap
+    # Extra osrm-routed arguments, passed through verbatim. Rolls out in place.
+    # The flags the operator owns (algorithm, mmap, port, ip, dataset path, ...)
+    # are rejected at admission. osrm-routed caps /table requests at 100
+    # coordinates by default; matrix workloads raise it here.
+    # extraArgs: ["--max-table-size", "8000"]
     # Optional serving-pod scheduling. Reconciles in place (rolling update, never a
     # dataset swap). A selector that no node satisfies leaves the new pod Pending
     # while old pods keep serving — a stalled rollout surfaces as

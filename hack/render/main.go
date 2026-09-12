@@ -117,6 +117,7 @@ func run(outDir string) error {
 			Serving: osrmv1alpha1.ServingSpec{
 				Replicas:     ptr.To(int32(1)),
 				LoadMode:     osrmv1alpha1.LoadModeMmap,
+				ExtraArgs:    []string{"--max-table-size", "8000"},
 				NodeSelector: map[string]string{"node-pool": "osrm-serve"},
 				Tolerations: []corev1.Toleration{{
 					Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "osrm-serve",

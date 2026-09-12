@@ -137,6 +137,23 @@ type ServingSpec struct {
 	// +kubebuilder:default=heap
 	// +optional
 	LoadMode string `json:"loadMode,omitempty"`
+
+	// ExtraArgs are additional osrm-routed command-line arguments, passed
+	// through as given (for example ["--max-table-size", "8000"] to raise the
+	// default cap of 100 coordinates per table request). They are placed
+	// before the arguments the operator sets itself, and the flags the
+	// operator owns are rejected: the algorithm and load mode come from the
+	// dataset and loadMode, shared memory is not supported, and the port,
+	// bind address and dataset path are what the Service and probes rely on.
+	// Serving config, like loadMode: an edit rolls the serving Deployment in
+	// place. An argument osrm-routed rejects leaves the new pod crash-looping
+	// while the old pods keep serving; the cause is on the serving
+	// Deployment's Progressing condition.
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=256
+	// +kubebuilder:validation:XValidation:rule="self.all(a, !(a in ['--algorithm', '-a', '--mmap', '-m', '--memory_file', '--shared-memory', '-s', '--dataset-name', '--port', '-p', '--ip', '-i', '--trial', '-t', '--help', '-h', '--version', '-v']) && !a.startsWith('--algorithm=') && !a.startsWith('--mmap=') && !a.startsWith('--memory_file=') && !a.startsWith('--shared-memory=') && !a.startsWith('--dataset-name=') && !a.startsWith('--port=') && !a.startsWith('--ip=') && !a.startsWith('--trial=') && !a.endsWith('.osrm'))",message="extraArgs must not set an argument the operator owns (algorithm, mmap/memory_file, shared-memory, dataset-name, port, ip, trial, help, version) or a dataset path"
+	// +optional
+	ExtraArgs []string `json:"extraArgs,omitempty"`
 }
 
 // OSRMDeploymentSpec defines the desired state of OSRMDeployment

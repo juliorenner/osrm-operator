@@ -245,6 +245,32 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
 		})
 
+		It("should reject extraArgs that set an operator-owned flag or a dataset path", func() {
+			for _, args := range [][]string{
+				{"--algorithm=mld"}, {"-a", "mld"}, {"--mmap=true"}, {"-p", "8080"}, {"--port=8080"},
+				{"--shared-memory"}, {"/data/other.osrm"}, {"--trial"},
+			} {
+				deployment := newDeployment("bad-extra-args")
+				deployment.Spec.Serving.ExtraArgs = args
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "extraArgs %v should be rejected", args)
+				Expect(err.Error()).To(ContainSubstring("extraArgs must not set an argument the operator owns"))
+			}
+		})
+
+		It("should accept and round-trip pass-through extraArgs", func() {
+			deployment := newDeployment("extra-args")
+			deployment.Spec.Serving.ExtraArgs = []string{"--max-table-size", "8000", "--threads", "4"}
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: deployment.Name, Namespace: deployment.Namespace},
+				deployment)).To(Succeed())
+			Expect(deployment.Spec.Serving.ExtraArgs).To(Equal([]string{"--max-table-size", "8000", "--threads", "4"}))
+		})
+
 		It("should accept updating spec.dataset.backendVersion", func() {
 			deployment := newDeployment("mutable-backend-version")
 			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())

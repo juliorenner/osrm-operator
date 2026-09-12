@@ -26,8 +26,9 @@ Geofabrik **`sourceDate`** (a dated `YYMMDD` snapshot); editing any dataset-iden
 new one and swaps to it once built. Two knobs pick the serving model per deployment:
 `spec.dataset.algorithm` (`ch`, the default, or `mld`; a rebuild + swap) and `spec.serving.loadMode`
 (`heap`, the default, or `mmap`, which maps the data files instead of loading them into memory; rolls
-in place). Exposure beyond the ClusterIP Service (Ingress/Gateway, DNS, TLS) is deliberately left to
-your platform (ADR-0010).
+in place). Other `osrm-routed` arguments pass through `spec.serving.extraArgs` (for example
+`--max-table-size`), with the flags the operator owns rejected at admission. Exposure beyond the
+ClusterIP Service (Ingress/Gateway, DNS, TLS) is deliberately left to your platform (ADR-0010).
 
 ```mermaid
 flowchart TD
