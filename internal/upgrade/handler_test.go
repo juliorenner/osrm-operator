@@ -35,6 +35,8 @@ const (
 	servedDate   = "260905"
 	newerDate    = "260910"
 	olderDate    = "260901"
+	servedEngine = "v6.0.0"
+	bumpedEngine = "v6.1.0"
 )
 
 // now is a Saturday noon in UTC; the next daily slot at 03:00 is the following day.
@@ -62,7 +64,7 @@ func trackingDeployment() *osrmv1alpha1.OSRMDeployment {
 	return &osrmv1alpha1.OSRMDeployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "dep", Generation: 1},
 		Spec: osrmv1alpha1.OSRMDeploymentSpec{
-			Dataset: osrmv1alpha1.DatasetSpec{Region: "europe/monaco", BackendVersion: "v6.0.0"},
+			Dataset: osrmv1alpha1.DatasetSpec{Region: "europe/monaco", BackendVersion: servedEngine},
 			Upgrade: &osrmv1alpha1.UpgradeSpec{Schedule: dailyAtThree},
 		},
 		Status: osrmv1alpha1.OSRMDeploymentStatus{ObservedGeneration: 1},
@@ -71,7 +73,7 @@ func trackingDeployment() *osrmv1alpha1.OSRMDeployment {
 
 func servingDeployment() *osrmv1alpha1.OSRMDeployment {
 	dep := trackingDeployment()
-	dep.Status.Served = osrmv1alpha1.ServedStatus{Dataset: "dep-abc", SourceDate: servedDate, BackendVersion: "v6.0.0"}
+	dep.Status.Served = osrmv1alpha1.ServedStatus{Dataset: "dep-abc", SourceDate: servedDate, BackendVersion: servedEngine}
 	dep.Status.Upgrade = osrmv1alpha1.UpgradeStatus{
 		SourceDate:              servedDate,
 		LastCheckTime:           metaTime(now.Add(-24 * time.Hour)),
@@ -436,17 +438,17 @@ func TestReconcileMissedPeriodsRunOneCheck(t *testing.T) {
 
 func TestReconcileEngineBumpRunsACheckAtOnce(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		specEngine   string
-		generation   int64
-		inFlight     bool
-		wantCalls    int
-		wantNewDate  bool
+		name        string
+		specEngine  string
+		generation  int64
+		inFlight    bool
+		wantCalls   int
+		wantNewDate bool
 	}{
-		{"new generation with a different engine", "v6.1.0", 2, false, 1, true},
-		{"new generation with the same engine", "v6.0.0", 2, false, 0, false},
-		{"old generation with a different engine", "v6.1.0", 1, false, 0, false},
-		{"engine bump while a build is in flight", "v6.1.0", 2, true, 0, false},
+		{"new generation with a different engine", bumpedEngine, 2, false, 1, true},
+		{"new generation with the same engine", servedEngine, 2, false, 0, false},
+		{"old generation with a different engine", bumpedEngine, 1, false, 0, false},
+		{"engine bump while a build is in flight", bumpedEngine, 2, true, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := &fakeResolver{date: newerDate}
