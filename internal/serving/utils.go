@@ -71,6 +71,20 @@ const (
 	servingProgressDeadlineSeconds             = startupProbePeriodSeconds*startupProbeFailureThreshold +
 		servingProgressDeadlineMarginSeconds
 
+	// Graceful shutdown. A terminating pod is removed from the Service's endpoints
+	// asynchronously, so for a few seconds after SIGTERM the proxies in front
+	// (kube-proxy, an Envoy or HAProxy ingress) still send it requests; a process
+	// that exits at once turns each of those into a connection error during every
+	// rolling update. The preStop sleep holds the container up while the endpoint
+	// removal propagates, and only then does the kubelet send SIGTERM. It uses the
+	// native sleep lifecycle action (Kubernetes 1.30+), which needs no binary in
+	// the image and no writable filesystem. The grace period is derived from the
+	// sleep so the two cannot drift: the remainder is what osrm-routed gets to
+	// exit, which it does immediately.
+	preStopSleepSeconds                  int64 = 10
+	terminationGraceMarginSeconds        int64 = 20
+	servingTerminationGracePeriodSeconds       = preStopSleepSeconds + terminationGraceMarginSeconds
+
 	// snapshotAPIGroup / volumeSnapshotKind identify the VolumeSnapshot dataSource of
 	// the serving pods' ephemeral volume. Shared by the builder and by
 	// ServedSnapshotName so the writer and the reader can never disagree on what a
