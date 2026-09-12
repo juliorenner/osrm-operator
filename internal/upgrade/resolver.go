@@ -57,14 +57,16 @@ type GeofabrikResolver struct {
 	ProbeDays int
 }
 
-// NewGeofabrikResolver probes DefaultProbeDays back from today. A nil client gets
-// one that does not follow redirects, so a mirror bounce surfaces as an error
-// instead of a dateless file.
+// NewGeofabrikResolver probes DefaultProbeDays back from today with a copy of
+// client that does not follow redirects, so a mirror bounce surfaces as an error
+// instead of a dateless file. A nil client means the default one.
 func NewGeofabrikResolver(client *http.Client, baseURL string, c clock.Clock) *GeofabrikResolver {
 	if client == nil {
-		client = &http.Client{CheckRedirect: stopRedirects}
+		client = &http.Client{}
 	}
-	return &GeofabrikResolver{Client: client, BaseURL: baseURL, Clock: c, ProbeDays: DefaultProbeDays}
+	direct := *client
+	direct.CheckRedirect = stopRedirects
+	return &GeofabrikResolver{Client: &direct, BaseURL: baseURL, Clock: c, ProbeDays: DefaultProbeDays}
 }
 
 func stopRedirects(*http.Request, []*http.Request) error {

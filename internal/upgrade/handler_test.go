@@ -507,3 +507,20 @@ func TestUpgradeInFlight(t *testing.T) {
 		t.Error("UpgradeInFlight with no condition = true, want false")
 	}
 }
+
+func TestReconcileFailedCheckWaitsForTheRetryInterval(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Status.Upgrade.LastCheckTime = metaTime(now.Add(-time.Minute))
+	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-6 * time.Minute))
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if resolver.calls != 0 || out.Phase != UpgradeCheckFailed || out.FailureDetail != "" {
+		t.Errorf("%d calls, phase %s, detail %q; want no call, CheckFailed, no new detail", resolver.calls, out.Phase, out.FailureDetail)
+	}
+	if out.WakeAfter != RetryInterval-time.Minute {
+		t.Errorf("WakeAfter = %s, want the rest of the retry interval", out.WakeAfter)
+	}
+	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, now.Add(-6*time.Minute))
+}

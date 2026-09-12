@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -38,6 +39,7 @@ import (
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
+	"github.com/juliorenner/osrm-operator/internal/upgrade"
 )
 
 var _ = Describe("OSRMDeployment Controller", func() {
@@ -96,6 +98,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
 				// envtest has no informer cache in play.
 				ServingHandler: serving.New(k8sClient),
+				UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown}, clocktesting.NewFakeClock(trackingNow)),
 				Recorder:       events.NewFakeRecorder(10),
 			}
 

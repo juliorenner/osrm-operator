@@ -58,6 +58,10 @@ const (
 
 	// wakeSlack keeps a requeue from waking a hair before the slot it targets.
 	wakeSlack = 100 * time.Millisecond
+
+	// checkBudget bounds one whole check, all probes included, so a slow upstream
+	// holds a reconcile worker for at most a minute.
+	checkBudget = time.Minute
 )
 
 var errNoSlot = errors.New("schedule has no slot within the next five years")
@@ -120,10 +124,25 @@ func (h *UpgradeHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 	if !due {
 		return UpgradeOutcome{Phase: UpgradeTracking, Upgrade: upgrade, WakeAfter: wakeAfter(now, upgrade.NextCheckTime.Time)}, nil
 	}
+	if retryAt, waiting := retryPending(upgrade, now); waiting {
+		return UpgradeOutcome{Phase: UpgradeCheckFailed, Upgrade: upgrade, WakeAfter: retryAt.Sub(now)}, nil
+	}
 	if UpgradeInFlight(dep) {
 		return UpgradeOutcome{Phase: UpgradeTracking, Upgrade: upgrade}, nil
 	}
 	return h.check(ctx, dep, upgrade, now, next), nil
+}
+
+// retryPending is true between a failed check and its retry, so a pass woken by
+// a watch event does not probe upstream again early. The last check failed when
+// it is later than the last successful one.
+func retryPending(upgrade osrmv1alpha1.UpgradeStatus, now time.Time) (time.Time, bool) {
+	last, success := upgrade.LastCheckTime, upgrade.LastSuccessfulCheckTime
+	if last == nil || (success != nil && !last.After(success.Time)) {
+		return time.Time{}, false
+	}
+	retryAt := last.Add(RetryInterval)
+	return retryAt, now.Before(retryAt)
 }
 
 // bootstrap resolves the first date for a deployment that has nothing served
@@ -131,7 +150,7 @@ func (h *UpgradeHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 func (h *UpgradeHandler) bootstrap(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	upgrade *osrmv1alpha1.UpgradeStatus, now time.Time) error {
 	upgrade.LastCheckTime = &metav1.Time{Time: now}
-	date, err := h.Resolver.LatestSourceDate(ctx, dep.Spec.Dataset.Region)
+	date, err := h.resolve(ctx, dep)
 	if err != nil {
 		return err
 	}
@@ -166,7 +185,7 @@ func (h *UpgradeHandler) unresolved(dep *osrmv1alpha1.OSRMDeployment, upgrade os
 func (h *UpgradeHandler) check(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	upgrade osrmv1alpha1.UpgradeStatus, now, next time.Time) UpgradeOutcome {
 	upgrade.LastCheckTime = &metav1.Time{Time: now}
-	date, err := h.Resolver.LatestSourceDate(ctx, dep.Spec.Dataset.Region)
+	date, err := h.resolve(ctx, dep)
 	if err != nil {
 		out := UpgradeOutcome{Phase: UpgradeCheckFailed, FailureDetail: err.Error()}
 		if retryable(err, upgrade.NextCheckTime.Time, now) {
@@ -182,6 +201,12 @@ func (h *UpgradeHandler) check(ctx context.Context, dep *osrmv1alpha1.OSRMDeploy
 	upgrade.LastSuccessfulCheckTime = &metav1.Time{Time: now}
 	upgrade.NextCheckTime = &metav1.Time{Time: next}
 	return UpgradeOutcome{Phase: UpgradeTracking, Upgrade: upgrade, WakeAfter: wakeAfter(now, next)}
+}
+
+func (h *UpgradeHandler) resolve(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkBudget)
+	defer cancel()
+	return h.Resolver.LatestSourceDate(ctx, dep.Spec.Dataset.Region)
 }
 
 // retryable is true for a transport or status failure still inside the retry
