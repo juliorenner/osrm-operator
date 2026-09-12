@@ -18,8 +18,8 @@ const (
 	// one at runtime (apt-get) would require running the container as root.
 	curlImage = "curlimages/curl:8.11.1"
 
-	// geofabrikBaseURL is the host serving the immutable dated PBF snapshots.
-	geofabrikBaseURL = "https://download.geofabrik.de"
+	// GeofabrikBaseURL is the host serving the immutable dated PBF snapshots.
+	GeofabrikBaseURL = "https://download.geofabrik.de"
 
 	// dataMountPath is where the build PVC is mounted inside the compile Job.
 	dataMountPath = "/data"
@@ -140,7 +140,7 @@ fetch() {
 fetch "%[4]s/${%[2]s}-${%[3]s}.osm.pbf"     "${PBF}"
 fetch "%[4]s/${%[2]s}-${%[3]s}.osm.pbf.md5" "${PBF}.md5"
 md5sum -c "${PBF}.md5"
-`, dataMountPath, envRegion, envSourceDate, geofabrikBaseURL, sourceNotFoundExitCode)
+`, dataMountPath, envRegion, envSourceDate, GeofabrikBaseURL, sourceNotFoundExitCode)
 }
 
 // buildCompileScript returns the POSIX sh script run by the main compile container. The
