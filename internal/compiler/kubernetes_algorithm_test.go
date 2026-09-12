@@ -47,3 +47,18 @@ func TestBuildCompileJobScriptBranchesOnAlgorithm(t *testing.T) {
 		t.Errorf("osrm-extract must run before the algorithm branch:\n%s", script)
 	}
 }
+
+// The source extract is dead weight once compiled — osrm-routed never opens it — so
+// the script must delete it after the last preprocessing step, or every snapshot
+// and per-pod restore carries a file nearly as big as the compiled data.
+func TestBuildCompileJobScriptDropsSourceExtract(t *testing.T) {
+	script := compileContainerOf(t, newOSRMDataset()).Command[2]
+
+	rm := strings.Index(script, `rm -f "${PBF}" "${PBF}.md5"`)
+	if rm < 0 {
+		t.Fatalf("script does not delete the source extract:\n%s", script)
+	}
+	if rm < strings.Index(script, "esac") {
+		t.Errorf("the source extract must be deleted only after preprocessing succeeded:\n%s", script)
+	}
+}

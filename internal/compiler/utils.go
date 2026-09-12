@@ -146,8 +146,11 @@ md5sum -c "${PBF}.md5"
 // buildCompileScript returns the POSIX sh script run by the main compile container. The
 // download initContainer has already staged the verified .pbf in /data, so this only
 // runs osrm-extract and then the ALGORITHM's preprocessing into /data: osrm-contract
-// for CH, osrm-partition then osrm-customize for MLD. The script text is the same for
-// every dataset; only the env var differs. It must stay /bin/sh-compatible: recent
+// for CH, osrm-partition then osrm-customize for MLD, and finally deletes the source
+// extract: osrm-routed never reads the .pbf, and leaving it in /data would put a file
+// nearly as big as the compiled data itself into every snapshot and per-pod restore.
+// The script text is the same for every dataset; only the env var differs. It must
+// stay /bin/sh-compatible: recent
 // osrm-backend images (e.g. v6.0.0) ship no bash, and the script has no pipelines, so
 // `set -eu` gives the same failure semantics.
 func buildCompileScript() string {
@@ -167,5 +170,6 @@ case "${%[5]s}" in
     osrm-contract "${BASENAME}.osrm"
     ;;
 esac
+rm -f "${PBF}" "${PBF}.md5"
 `, dataMountPath, envRegion, envProfile, envSourceDate, envAlgorithm, v1alpha1.AlgorithmMLD)
 }
