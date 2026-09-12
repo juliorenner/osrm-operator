@@ -1,6 +1,10 @@
 package compiler
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/juliorenner/osrm-operator/api/v1alpha1"
+)
 
 const (
 	compileJobNamePattern = "%s-compile"
@@ -29,6 +33,7 @@ const (
 	envRegion     = "REGION"
 	envProfile    = "PROFILE"
 	envSourceDate = "SOURCE_DATE"
+	envAlgorithm  = "ALGORITHM"
 
 	// buildVolumeName is the pod volume name referencing the build PVC.
 	buildVolumeName = "osrm-build-data"
@@ -140,7 +145,12 @@ md5sum -c "${PBF}.md5"
 
 // buildCompileScript returns the POSIX sh script run by the main compile container. The
 // download initContainer has already staged the verified .pbf in /data, so this only
-// runs osrm-extract + osrm-contract into /data. It must stay /bin/sh-compatible: recent
+// runs osrm-extract and then the ALGORITHM's preprocessing into /data: osrm-contract
+// for CH, osrm-partition then osrm-customize for MLD, and finally deletes the source
+// extract: osrm-routed never reads the .pbf, and leaving it in /data would put a file
+// nearly as big as the compiled data itself into every snapshot and per-pod restore.
+// The script text is the same for every dataset; only the env var differs. It must
+// stay /bin/sh-compatible: recent
 // osrm-backend images (e.g. v6.0.0) ship no bash, and the script has no pipelines, so
 // `set -eu` gives the same failure semantics.
 func buildCompileScript() string {
@@ -151,6 +161,15 @@ BASENAME="${%[2]s##*/}-${%[4]s}"
 PBF="${BASENAME}.osm.pbf"
 
 osrm-extract -p "/opt/${%[3]s}.lua" "${PBF}"
-osrm-contract "${BASENAME}.osrm"
-`, dataMountPath, envRegion, envProfile, envSourceDate)
+case "${%[5]s}" in
+  %[6]s)
+    osrm-partition "${BASENAME}.osrm"
+    osrm-customize "${BASENAME}.osrm"
+    ;;
+  *)
+    osrm-contract "${BASENAME}.osrm"
+    ;;
+esac
+rm -f "${PBF}" "${PBF}.md5"
+`, dataMountPath, envRegion, envProfile, envSourceDate, envAlgorithm, v1alpha1.AlgorithmMLD)
 }

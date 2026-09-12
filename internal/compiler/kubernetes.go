@@ -144,6 +144,7 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 								{Name: envRegion, Value: ds.Spec.Region},
 								{Name: envProfile, Value: ds.Spec.Profile},
 								{Name: envSourceDate, Value: ds.Spec.SourceDate},
+								{Name: envAlgorithm, Value: ds.Spec.AlgorithmOrDefault()},
 							},
 							Resources:    compileResourceRequirements(jobCfg.Resources),
 							VolumeMounts: volumeMounts,

@@ -132,6 +132,34 @@ again before the build finishes) is deleted the same way, cancelling its compile
 > back to the previous `sourceDate` starts a full rebuild, and terminally fails once that date has
 > left Geofabrik's ~90-day window — verify the date is still published before relying on it.
 
+### Variant: MLD algorithm and mmap load mode
+
+The two serving-model knobs (proposal 0004) sit in different edit classes. `loadMode` is serving
+config and rolls the pods in place; `algorithm` is dataset intent and goes through the swap above.
+
+```bash
+# loadMode: a rolling update only — no new OSRMDataset, DATASETUPTODATE stays True.
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"serving":{"loadMode":"mmap"}}}'
+kubectl --context kind-<name> get osrmdatasets                 # unchanged
+kubectl --context kind-<name> get deploy osrmdeployment-sample \
+  -o jsonpath='{.spec.template.spec.containers[0].command}{"\n"}'   # ... --mmap=true ...
+
+# algorithm: a second OSRMDataset builds (osrm-partition + osrm-customize), then swaps in.
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"dataset":{"algorithm":"mld"}}}'
+kubectl --context kind-<name> get osrmdatasets -w
+kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample \
+  -o jsonpath='{.status.served.algorithm}{"\n"}'              # ch until the swap completes, then mld
+kubectl --context kind-<name> get deploy osrmdeployment-sample \
+  -o jsonpath='{.spec.template.spec.containers[0].command}{"\n"}'   # --algorithm mld --mmap=true
+
+# The pods must answer in every combination:
+kubectl --context kind-<name> port-forward svc/osrmdeployment-sample 8080:80 &
+curl -s 'http://localhost:8080/nearest/v1/driving/7.4197,43.7307' | head -c 200; echo
+curl -s 'http://localhost:8080/table/v1/driving/7.4197,43.7307;7.4283,43.7420' | head -c 200; echo
+```
+
 ## 4c. Exercise it — stalled swap auto-reverts (safe swap)
 
 A swap whose rollout can never finish is reverted to the dataset already being served, and reported
@@ -144,8 +172,8 @@ node, which would disrupt anything else running there.
 
 **Shorten the deadline first.** The progress deadline is derived from the startup-probe ceiling
 (`servingProgressDeadlineSeconds` in `internal/serving/utils.go`), so a real attempt takes ~35
-minutes. For a dev build only, drop `startupProbeFailureThreshold` to something like `6` (≈1 min
-ceiling) and redeploy. Patching the live Deployment instead does **not** work — the next
+minutes. For a dev build only, drop `startupProbeFailureThreshold` to something like `30` (≈1 min
+ceiling at the 2s period) and redeploy. Patching the live Deployment instead does **not** work — the next
 server-side apply restores it. Revert the constant before committing.
 
 ```bash

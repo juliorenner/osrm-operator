@@ -194,7 +194,7 @@ func servingPodSpec(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
 	labels map[string]string) *corev1ac.PodSpecApplyConfiguration {
 	serving := dep.Spec.Serving
 
-	container := servingContainer(ds)
+	container := servingContainer(ds, serving.LoadMode)
 	if requirements := resourceRequirementsApplyConfiguration(serving.Resources); requirements != nil {
 		container.WithResources(requirements)
 	}
@@ -325,13 +325,11 @@ func isVolumeSnapshotRef(apiGroup *string, kind string) bool {
 
 // servingContainer runs osrm-routed against the restored dataset, with the engine
 // version the dataset was built with and the read-only data mount.
-func servingContainer(ds *v1alpha1.OSRMDataset) *corev1ac.ContainerApplyConfiguration {
-	datasetPath := dataMountPath + "/" + DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + ".osrm"
-
+func servingContainer(ds *v1alpha1.OSRMDataset, loadMode string) *corev1ac.ContainerApplyConfiguration {
 	return corev1ac.Container().
 		WithName(servingContainerName).
 		WithImage(compiler.GetOSRMImage(ds.Spec.BackendVersion)).
-		WithCommand("osrm-routed", "--algorithm", "ch", datasetPath).
+		WithCommand(servingCommand(ds, loadMode)...).
 		WithPorts(corev1ac.ContainerPort().
 			WithContainerPort(servingPort).
 			WithName("http")).
@@ -341,11 +339,29 @@ func servingContainer(ds *v1alpha1.OSRMDataset) *corev1ac.ContainerApplyConfigur
 			WithMountPath(dataMountPath).
 			WithReadOnly(true)).
 		// The startup window covers dataset load plus lazy snapshot
-		// hydration (~30 min ceiling); liveness and readiness only
+		// hydration (~30 min ceiling, polled every 2s); liveness and readiness only
 		// start once startup has passed.
 		WithStartupProbe(probe(startupProbePeriodSeconds, startupProbeFailureThreshold)).
 		WithLivenessProbe(probe(probePeriodSeconds, probeFailureThreshold)).
 		WithReadinessProbe(probe(probePeriodSeconds, probeFailureThreshold))
+}
+
+// servingCommand is the osrm-routed command line. The algorithm comes from the
+// DATASET, never from spec.dataset.algorithm: compiled data holds exactly one
+// algorithm's files, and osrm-routed aborts at startup on a mismatch, so during a
+// swap the old pods must keep the old dataset's flag while the new ones get the new
+// (the same desired-vs-effective rule as the image tag). The load mode comes from
+// spec.serving.loadMode: --mmap maps the data files instead of loading them into
+// process memory, and a change here is the only thing an edit moves in the pod
+// template, so it rolls in place.
+func servingCommand(ds *v1alpha1.OSRMDataset, loadMode string) []string {
+	datasetPath := dataMountPath + "/" + DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + ".osrm"
+
+	command := []string{servingBinary, algorithmFlag, ds.Spec.AlgorithmOrDefault()}
+	if loadMode == v1alpha1.LoadModeMmap {
+		command = append(command, mmapFlag)
+	}
+	return append(command, datasetPath)
 }
 
 // BuildServingService constructs the apply configuration for the ClusterIP Service in

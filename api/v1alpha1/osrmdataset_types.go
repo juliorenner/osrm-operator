@@ -51,6 +51,16 @@ type OSRMDatasetSpec struct {
 	// +optional
 	BackendVersion string `json:"backendVersion,omitempty"`
 
+	// Algorithm is the routing algorithm the dataset is compiled for: "ch"
+	// (contraction hierarchies, the default) or "mld" (multi-level Dijkstra).
+	// A compiled dataset holds the data of exactly one algorithm, so the
+	// serving pods pass this value to osrm-routed. Populated by the
+	// OSRMDeployment reconciler at Create time.
+	// +kubebuilder:validation:Enum=ch;mld
+	// +kubebuilder:default=ch
+	// +optional
+	Algorithm string `json:"algorithm,omitempty"`
+
 	// Storage defines the storage configuration for the OSRMDataset.
 	// +required
 	Storage StorageSpec `json:"storage"`

@@ -20,7 +20,20 @@ import (
 // pre-scheduling algorithm emitted for this pinned tuple — never recompute it
 // from the code under test.
 func TestGetTargetDatasetNameStableWithoutScheduling(t *testing.T) {
-	dep := &osrmv1alpha1.OSRMDeployment{
+	dep := stableNameDeployment()
+
+	// sha256("europe/croatia|car|260711|v6.1.0")[:10] as of the pre-scheduling algorithm.
+	const want = "croatia-routing-796e214268"
+	if got := GetTargetDatasetName(dep); got != want {
+		t.Errorf("GetTargetDatasetName = %q, want the pre-scheduling literal %q "+
+			"(a change re-mints every fleet's dataset on upgrade)", got, want)
+	}
+}
+
+// stableNameDeployment is the pinned identity tuple whose dataset name the
+// upgrade-stability tests guard byte for byte.
+func stableNameDeployment() *osrmv1alpha1.OSRMDeployment {
+	return &osrmv1alpha1.OSRMDeployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "croatia-routing"},
 		Spec: osrmv1alpha1.OSRMDeploymentSpec{
 			Dataset: osrmv1alpha1.DatasetSpec{
@@ -30,13 +43,6 @@ func TestGetTargetDatasetNameStableWithoutScheduling(t *testing.T) {
 				BackendVersion: "v6.1.0",
 			},
 		},
-	}
-
-	// sha256("europe/croatia|car|260711|v6.1.0")[:10] as of the pre-scheduling algorithm.
-	const want = "croatia-routing-796e214268"
-	if got := GetTargetDatasetName(dep); got != want {
-		t.Errorf("GetTargetDatasetName = %q, want the pre-scheduling literal %q "+
-			"(a change re-mints every fleet's dataset on upgrade)", got, want)
 	}
 }
 

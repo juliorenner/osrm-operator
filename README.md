@@ -23,8 +23,11 @@ OSM extract, provisioning storage, rolling out the `osrm-routed` servers behind 
 Service, swapping to a new dataset when you edit the spec, and cleaning up old data. Internally an
 `OSRMDataset` custom resource represents each immutable build of the map data, identified by its
 Geofabrik **`sourceDate`** (a dated `YYMMDD` snapshot); editing any dataset-identity field mints a
-new one and swaps to it once built. Exposure beyond the ClusterIP Service (Ingress/Gateway, DNS,
-TLS) is deliberately left to your platform (ADR-0010).
+new one and swaps to it once built. Two knobs pick the serving model per deployment:
+`spec.dataset.algorithm` (`ch`, the default, or `mld`; a rebuild + swap) and `spec.serving.loadMode`
+(`heap`, the default, or `mmap`, which maps the data files instead of loading them into memory; rolls
+in place). Exposure beyond the ClusterIP Service (Ingress/Gateway, DNS, TLS) is deliberately left to
+your platform (ADR-0010).
 
 ```mermaid
 flowchart TD
@@ -136,17 +139,19 @@ The full local-verification runbook (including line-by-line debugging with Delve
 - **[Proposals](./docs/proposals/)** — forward-looking designs, reviewed before implementation:
   [0001](./docs/proposals/0001-osrm-operator.md) overall architecture and lifecycle,
   [0002](./docs/proposals/0002-storage-strategy.md) snapshot-per-pod storage strategy,
-  [0003](./docs/proposals/0003-osrmdeployment-api.md) the `OSRMDeployment` API.
+  [0003](./docs/proposals/0003-osrmdeployment-api.md) the `OSRMDeployment` API,
+  [0004](./docs/proposals/0004-load-modes-and-algorithm.md) serving load modes and routing algorithm.
 - **[ADRs](./docs/adr/)** — the binding decisions already shipped (status conventions, immutability,
   pod security, RBAC, server-side apply, exposure boundary, …). Read these before extending the
   operator.
 
 ## Status
 
-- [x] Design proposals (0001–0003) and ADRs (0001–0013)
+- [x] Design proposals (0001–0004) and ADRs (0001–0013)
 - [x] `OSRMDataset` controller — full build pipeline (build PVC → compile Job → VolumeSnapshot → cleanup)
 - [x] `OSRMDeployment` controller — serving baseline (Deployment + ClusterIP Service, snapshot-per-pod restore)
 - [x] Dataset swap — create-and-swap upgrades on spec edits, with retention-safe garbage collection
 - [x] Node scheduling — `nodeSelector`/`tolerations` for build and serving pods
+- [x] Serving model — `algorithm` (`ch` | `mld`) and `loadMode` (`heap` | `mmap`) per deployment
 - [ ] Automatic upgrade cadence (`updateInterval` / window)
 - [ ] One-step rollback (today: rolling back rebuilds the previous dataset)
