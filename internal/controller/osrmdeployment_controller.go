@@ -144,7 +144,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	if tracked.Phase == upgrade.UpgradeUnresolved {
 		r.setReady(dep, deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonUpstreamCheckFailed,
-			upstreamFailureMessage(dep, tracked)})
+			upgrade.FailureMessage(dep, tracked)})
 		if tracked.FailureDetail != "" {
 			r.triggerWarningEvent(dep, EventUpstreamCheckFailed, tracked.FailureDetail)
 		}
@@ -474,61 +474,11 @@ func upstreamWarningFor(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.Upgrad
 			return EventUpstreamCheckFailed, tracked.FailureDetail
 		}
 	case upgrade.UpgradeInvalidSchedule:
-		if reason := persistedUpstreamTrackingReason(dep); reason != osrmv1alpha1.DeployReasonInvalidSchedule {
+		if cond := upgrade.PersistedTracking(dep); cond == nil || cond.Reason != string(osrmv1alpha1.DeployReasonInvalidSchedule) {
 			return EventInvalidUpgradeSchedule, tracked.FailureDetail
 		}
 	}
 	return "", ""
-}
-
-func persistedUpstreamTrackingReason(dep *osrmv1alpha1.OSRMDeployment) osrmv1alpha1.OSRMDeploymentConditionReason {
-	cond := persistedUpstreamTracking(dep)
-	if cond == nil {
-		return ""
-	}
-	return osrmv1alpha1.OSRMDeploymentConditionReason(cond.Reason)
-}
-
-func persistedUpstreamTracking(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
-	return meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionUpstreamTracking))
-}
-
-// classifyUpstreamTracking maps the tracking phase to the condition. A retry pass
-// carries no new detail, so the failure message it keeps is the persisted one.
-func classifyUpstreamTracking(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) deployCondition {
-	switch tracked.Phase {
-	case upgrade.UpgradePinned:
-		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonPinned,
-			"spec.dataset.sourceDate is set; the schedule is inert until it is removed"}
-	case upgrade.UpgradeInvalidSchedule:
-		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonInvalidSchedule, tracked.FailureDetail}
-	case upgrade.UpgradeCheckFailed, upgrade.UpgradeUnresolved:
-		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonUpstreamCheckFailed,
-			upstreamFailureMessage(dep, tracked)}
-	}
-	return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonTracking, trackingMessage(tracked.Upgrade)}
-}
-
-func upstreamFailureMessage(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) string {
-	if tracked.FailureDetail != "" {
-		return fmt.Sprintf("Upstream check failed: %s", tracked.FailureDetail)
-	}
-	for _, name := range []osrmv1alpha1.OSRMDeploymentConditionName{
-		osrmv1alpha1.DeployConditionUpstreamTracking, osrmv1alpha1.DeployConditionReady} {
-		cond := meta.FindStatusCondition(dep.Status.Conditions, string(name))
-		if cond != nil && cond.Reason == string(osrmv1alpha1.DeployReasonUpstreamCheckFailed) {
-			return cond.Message
-		}
-	}
-	return "Upstream check failed"
-}
-
-func trackingMessage(tracked osrmv1alpha1.UpgradeStatus) string {
-	if tracked.NextCheckTime == nil {
-		return fmt.Sprintf("Tracking upstream; latest known date %s", tracked.SourceDate)
-	}
-	return fmt.Sprintf("Tracking upstream; latest known date %s; next check at %s",
-		tracked.SourceDate, tracked.NextCheckTime.UTC().Format(time.RFC3339))
 }
 
 // setUpstreamTracking is the only writer of the UpstreamTracking condition. It
@@ -538,12 +488,12 @@ func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDep
 		meta.RemoveStatusCondition(&dep.Status.Conditions, string(osrmv1alpha1.DeployConditionUpstreamTracking))
 		return
 	}
-	c := classifyUpstreamTracking(dep, tracked)
+	status, reason, message := upgrade.Condition(dep, tracked)
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionUpstreamTracking),
-		Reason:             string(c.reason),
-		Message:            c.message,
-		Status:             c.status,
+		Reason:             string(reason),
+		Message:            message,
+		Status:             status,
 		ObservedGeneration: dep.Generation,
 	})
 }

@@ -64,6 +64,13 @@ This ADR says how a controller and its handlers split the work.
 - Changing the OSRMDeployment pass means changing the contract table pinned by `TestDeploy*`
   first (see PR #47), then the handler, then the mapping.
 
+## Amendment (2026-09-12): a package may word its own condition
+
+Rule 5 says the controller maps a phase to a reason and a message. For a condition that reports
+only one package's concern, that mapping may live in the package (`upgrade.Condition` maps its
+outcome to `UpstreamTracking`). The controller keeps the single writer, the event choice, and the
+`Ready` / `DatasetUpToDate` mapping, which combine several packages' outcomes.
+
 ## References
 
 - ADR-0001 (status conventions), ADR-0002 (package layout), ADR-0012 (readability).
