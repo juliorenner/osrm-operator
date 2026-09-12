@@ -201,6 +201,7 @@ func servingPodSpec(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
 
 	spec := corev1ac.PodSpec().
 		WithSecurityContext(podSecurityContext()).
+		WithTerminationGracePeriodSeconds(servingTerminationGracePeriodSeconds).
 		WithVolumes(datasetVolume(dep, ds, labels)).
 		WithContainers(container)
 
@@ -334,6 +335,9 @@ func servingContainer(ds *v1alpha1.OSRMDataset, loadMode string) *corev1ac.Conta
 			WithContainerPort(servingPort).
 			WithName("http")).
 		WithSecurityContext(containerSecurityContext()).
+		WithLifecycle(corev1ac.Lifecycle().
+			WithPreStop(corev1ac.LifecycleHandler().
+				WithSleep(corev1ac.SleepAction().WithSeconds(preStopSleepSeconds)))).
 		WithVolumeMounts(corev1ac.VolumeMount().
 			WithName(dataVolumeName).
 			WithMountPath(dataMountPath).
