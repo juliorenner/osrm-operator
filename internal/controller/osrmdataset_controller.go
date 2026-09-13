@@ -201,19 +201,13 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCompiling, "Compiling data")
 		return ctrl.Result{}, nil
 	case compiler.JobFailed:
-		msg := compileJobFailedMsg(jobOutcome.FailureDetail)
-		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCompileJobFailed, msg)
-		r.triggerWarningEvent(ds, EventCompileJobFailed, msg)
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.failBuild(ctx, ds, osrmv1alpha1.ReasonCompileJobFailed, EventCompileJobFailed,
+			compileJobFailedMsg(jobOutcome.FailureDetail))
 	case compiler.JobCompileOOMKilled:
-		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCompileOOMKilled, compileOOMKilledMsg)
-		r.triggerWarningEvent(ds, EventCompileOOMKilled, compileOOMKilledMsg)
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.failBuild(ctx, ds, osrmv1alpha1.ReasonCompileOOMKilled, EventCompileOOMKilled, compileOOMKilledMsg)
 	case compiler.JobSourceNotFound:
-		msg := fmt.Sprintf("No source extract found for region %q at date %q", ds.Spec.Region, ds.Spec.SourceDate)
-		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonSourceNotFound, msg)
-		r.triggerWarningEvent(ds, EventSourceNotFound, msg)
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.failBuild(ctx, ds, osrmv1alpha1.ReasonSourceNotFound, EventSourceNotFound,
+			fmt.Sprintf("No source extract found for region %q at date %q", ds.Spec.Region, ds.Spec.SourceDate))
 	}
 
 	// Step 3 — Snapshot the build PVC once the Job has succeeded. The snapshot is the
@@ -240,24 +234,50 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCreatingSnapshot, "Waiting for the snapshot to be ready")
 		return ctrl.Result{}, nil
 	case snapshot.SnapshotFailed:
-		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonSnapshotFailed, "Snapshot failed")
-		r.triggerWarningEvent(ds, EventSnapshotFailed, "Snapshot failed")
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.failBuild(ctx, ds, osrmv1alpha1.ReasonSnapshotFailed, EventSnapshotFailed, "Snapshot failed")
 	}
 
 	// Step 4 — Snapshot is readyToUse, so the data is durably captured and independent of the
-	// source PVC. Reclaim the build PVC, then mark the dataset terminal. Delete *before* setting
-	// Finished: if we marked Finished first and failed the delete, the terminal short-circuit
-	// above would block any retry and the PVC would leak. On a delete failure we back off and
-	// retry — the snapshot still exists, so the next reconcile returns SnapshotReady again.
-	if err := r.StorageHandler.DeleteBuildPVC(ctx, ds); err != nil {
-		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeCleanupFailed, err.Error())
-		r.triggerWarningEvent(ds, EventBuildVolumeCleanupFailed, err.Error())
-		return ctrl.Result{}, fmt.Errorf("deleting build PVC: %w", err)
+	// source PVC. Reclaim the build PVC, then mark the dataset terminal. On a delete failure we
+	// back off and retry — the snapshot still exists, so the next reconcile returns
+	// SnapshotReady again.
+	if err := r.reclaimBuildPVC(ctx, ds); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	r.setReady(ds, metav1.ConditionTrue, osrmv1alpha1.ReasonSucceeded, "Dataset is ready")
 	return ctrl.Result{}, nil
+}
+
+// reclaimBuildPVC deletes the build PVC ahead of the terminal condition, on success and
+// failure alike. Delete *before* setting Finished: if Finished were set first and the
+// delete failed, the terminal short-circuit above would block any retry and the PVC — and
+// the cloud disk behind it, sized for a whole region — would leak. A failed delete
+// surfaces as BuildVolumeCleanupFailed (not terminal) and returns an error so the pass
+// is retried with backoff.
+func (r *OSRMDatasetReconciler) reclaimBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
+	if err := r.StorageHandler.DeleteBuildPVC(ctx, ds); err != nil {
+		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeCleanupFailed, err.Error())
+		r.triggerWarningEvent(ds, EventBuildVolumeCleanupFailed, err.Error())
+		return fmt.Errorf("deleting build PVC: %w", err)
+	}
+	return nil
+}
+
+// failBuild records a terminal build failure: the build PVC is reclaimed first, then the
+// named Ready=False reason (which isTerminal turns into Finished=True) and its warning
+// event. The partial data on the PVC is never reused — recovery from a terminal failure
+// is always delete + recreate — and a failed target dataset stays around as the swap's
+// tombstone until a human acts, so without this the disk would be held indefinitely. The
+// compile Job stays: its logs and exit code are the diagnosis.
+func (r *OSRMDatasetReconciler) failBuild(ctx context.Context, ds *osrmv1alpha1.OSRMDataset,
+	reason osrmv1alpha1.OSRMDatasetConditionReason, event OSRMDatasetEvent, msg string) error {
+	if err := r.reclaimBuildPVC(ctx, ds); err != nil {
+		return err
+	}
+	r.setReady(ds, metav1.ConditionFalse, reason, msg)
+	r.triggerWarningEvent(ds, event, msg)
+	return nil
 }
 
 // checkBuildPrereqs validates the build-time prerequisites the dataset consumes —

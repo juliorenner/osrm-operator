@@ -122,7 +122,7 @@ func TestReconcileCompileOOMKilled(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, failedDatasetCompileJob(ds), failedPod, wffcStorageClass(), defaultSnapshotClass()).
+		WithObjects(ds, failedDatasetCompileJob(ds), failedPod, ownedBuildPVC(ds), wffcStorageClass(), defaultSnapshotClass()).
 		Build()
 
 	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
@@ -134,6 +134,7 @@ func TestReconcileCompileOOMKilled(t *testing.T) {
 	if result != (ctrl.Result{}) {
 		t.Errorf("result = %+v, want no requeue (terminal failure)", result)
 	}
+	assertBuildPVCGone(t, c, ds)
 
 	msg := readyMessage(t, c, ds, osrmv1alpha1.ReasonCompileOOMKilled)
 	if !strings.Contains(msg, "spec.job.resources.limits.memory") {
