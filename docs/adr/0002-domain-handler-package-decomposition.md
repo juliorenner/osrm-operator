@@ -62,8 +62,9 @@ The decomposition extends unchanged to the second controller:
 
 `internal/upgrade` (proposal 0005) owns the scheduled upstream check. It follows the `Handler`
 shape but has no `k8sHandler` and no `Build*`: it talks to Geofabrik over HTTP, not to the API
-server, and returns an outcome the controller records. It imports only the API types and the
-clock. Two related readers live elsewhere: `dataset.EffectiveSourceDate` reads `status.upgrade`
+server, and returns an outcome the controller records. It has no Kubernetes client: it depends on
+the API types, the condition helpers, a clock, `net/http` and the cron library. Two related readers
+live elsewhere: `dataset.EffectiveSourceDate` reads `status.upgrade`
 and `status.served` to name the target when the spec has no date, and `upgrade.UpgradeInFlight`
 reads the `DatasetUpToDate` reason through the API constants (ADR-0013 §6).
 

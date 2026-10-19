@@ -11,9 +11,10 @@ serving, zero-downtime dataset upgrades, and garbage collection.
 > end-to-end (build volume → compile Job → VolumeSnapshot → cleanup), and the `OSRMDeployment`
 > controller serves compiled datasets (Deployment + Service) with **create-and-swap upgrades**: edit
 > the spec and a new dataset builds in the background while the old one keeps serving, then traffic
-> swaps over and superseded datasets are garbage-collected. Not there yet: automatic upgrade cadence
-> (today an upgrade is a `sourceDate`/`backendVersion` edit) and one-step rollback (rolling back
-> rebuilds the previous dataset). See the [status checklist](#status).
+> swaps over and superseded datasets are garbage-collected. Upgrades are a `sourceDate` or
+> `backendVersion` edit, or automatic on an opt-in `spec.upgrade.schedule`. Not there yet:
+> one-step rollback (rolling back rebuilds the previous dataset). See the
+> [status checklist](#status).
 
 ## What it does
 
@@ -70,11 +71,11 @@ make kind-install-snapshot DEV_KIND_CLUSTER=osrm-dev
 #    DEV_KIND_CLUSTER defaults to "kind" — override it with your cluster's name.
 make kind-deploy DEV_KIND_CLUSTER=osrm-dev
 
-# 4. Apply an OSRMDeployment. `sourceDate` is a Geofabrik dated snapshot (YYMMDD; daily files
-#    stay about a week, first-of-month files a few months); use a recent one — see
-#    https://download.geofabrik.de/europe/monaco.html. Leave it unset and add
-#    `spec.upgrade.schedule` to follow upstream automatically (the manager then needs
-#    outbound HTTPS to download.geofabrik.de).
+# 4. Apply an OSRMDeployment pinned to a Geofabrik dated snapshot (`sourceDate`, YYMMDD; daily
+#    files stay about a week, first-of-month files a few months); use a recent one — see
+#    https://download.geofabrik.de/europe/monaco.html. Alternative, not shown here: leave
+#    `sourceDate` unset and add `spec.upgrade.schedule` to follow upstream automatically
+#    (the manager then needs outbound HTTPS to download.geofabrik.de; see docs/local-testing.md 4d).
 cat <<'EOF' | kubectl apply -f -
 apiVersion: osrm.juliorenner/v1alpha1
 kind: OSRMDeployment

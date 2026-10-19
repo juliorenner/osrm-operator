@@ -321,7 +321,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 		It("should reject a schedule that is malformed or fires more than once a day", func() {
 			for i, schedule := range []string{
 				"", "0 3 * *", "61 3 * * *", "0 24 * * *", "0,30 3 * * *", "0 */6 * * *",
-				"* 3 * * *", "@hourly", "@every 2h", "TZ=UTC 0 3 * * *",
+				"* 3 * * *", "0 3 */0 * *", "@hourly", "@every 2h", "TZ=UTC 0 3 * * *",
 			} {
 				deployment := newDeployment(fmt.Sprintf("bad-schedule-%d", i))
 				deployment.Spec.Upgrade = &osrmv1alpha1.UpgradeSpec{Schedule: schedule}

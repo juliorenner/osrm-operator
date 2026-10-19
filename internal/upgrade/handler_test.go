@@ -647,3 +647,27 @@ func TestReconcileRetriesStopAnHourAfterTheSlot(t *testing.T) {
 	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, nextSlot)
 	assertWakeAt(t, out, nextSlot)
 }
+
+func TestReconcileFrozenEngineBumpSurvivesDeferral(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonBuildingDataset)
+	dep.Spec.Upgrade = nil
+	dep.Status.Upgrade.NextCheckTime = nil
+	dep.Generation = 2
+	dep.Spec.Dataset.BackendVersion = bumpedEngine
+
+	out := reconcile(t, newHandler(resolver), dep)
+	if resolver.calls != 0 || out.Phase != UpgradeFrozen {
+		t.Fatalf("deferred frozen bump: %d calls, phase %s; want no call, Frozen", resolver.calls, out.Phase)
+	}
+	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, now)
+
+	dep.Status.Upgrade = out.Upgrade
+	dep.Status.ObservedGeneration = 2
+	dep.Status.Conditions = nil
+	out = reconcile(t, newHandler(resolver), dep)
+	if resolver.calls != 1 || out.Upgrade.SourceDate != newerDate || out.Upgrade.NextCheckTime != nil {
+		t.Errorf("next free pass: %d calls, sourceDate %q, anchor %v; want one call adopting %q and no anchor",
+			resolver.calls, out.Upgrade.SourceDate, out.Upgrade.NextCheckTime, newerDate)
+	}
+}

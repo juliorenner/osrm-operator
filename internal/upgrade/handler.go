@@ -59,9 +59,10 @@ const (
 	// wakeSlack keeps a requeue from waking a hair before the slot it targets.
 	wakeSlack = 100 * time.Millisecond
 
-	// checkBudget bounds one whole check, all probes included, so a slow upstream
-	// holds a reconcile worker for at most a minute.
-	checkBudget = time.Minute
+	// checkBudget bounds one whole check, all probes included: ten probes at ten
+	// seconds each fit, so a slow but reachable upstream still reaches an older
+	// date that exists.
+	checkBudget = 2 * time.Minute
 )
 
 var errNoSlot = errors.New("schedule has no slot within the next five years")
@@ -139,11 +140,12 @@ func (h *UpgradeHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 	return h.check(ctx, dep, upgrade, now, next), nil
 }
 
-// frozen is the no-schedule pass. Only an engine bump makes it check upstream;
-// otherwise a leftover anchor from a removed schedule is cleared.
+// frozen is the no-schedule pass. A due anchor here is an engine bump still
+// owed a check, kept until the check runs so a deferral or a failed attempt does
+// not lose it. A future anchor is a removed schedule's slot and is cleared.
 func (h *UpgradeHandler) frozen(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	upgrade osrmv1alpha1.UpgradeStatus, now time.Time) UpgradeOutcome {
-	if !engineBumped(dep) {
+	if upgrade.NextCheckTime == nil || now.Before(upgrade.NextCheckTime.Time) {
 		upgrade.NextCheckTime = nil
 		return UpgradeOutcome{Phase: UpgradeFrozen, Upgrade: upgrade}
 	}

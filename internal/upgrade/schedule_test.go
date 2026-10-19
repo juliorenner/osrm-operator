@@ -73,7 +73,7 @@ func TestNextStaysDailyAcrossDaylightSavingTransitions(t *testing.T) {
 		time.Date(2026, 3, 7, 12, 0, 0, 0, time.UTC),   // spring forward on 2026-03-08 at 02:00
 		time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC), // fall back on 2026-11-01 at 02:00
 	} {
-		first := vancouver.Next(day)
+		first := vancouver.Next(day.Add(-24 * time.Hour))
 		second := vancouver.Next(first)
 		if gap := second.Sub(first); gap < 23*time.Hour || gap > 25*time.Hour {
 			t.Errorf("slots around %s are %s apart, want about one day", day.Format(time.DateOnly), gap)

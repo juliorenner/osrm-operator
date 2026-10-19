@@ -119,7 +119,7 @@ one case CEL cannot see: a schedule with no next slot within five years, such as
 | Field | Rule | Rejected examples | Accepted examples |
 | --- | --- | --- | --- |
 | `spec.dataset.sourceDate` | optional; pattern `^[0-9]{6}$` unchanged | `26091` | unset, `260911` |
-| `spec.upgrade.schedule` | required in the group; five fields with a **single number** for minute and hour, full syntax for day, month, weekday; or `@daily`, `@weekly`, `@monthly`, `@yearly`; max 128 chars | `0,30 3 * * *`, `0 */6 * * *`, `* 3 * * *`, `@hourly`, `@every 2h`, `TZ=UTC 0 3 * * *`, `61 3 * * *` | `0 3 * * *`, `30 2 * * 1`, `0 3 1 * *`, `@daily` |
+| `spec.upgrade.schedule` | required in the group; five fields with a **single number** for minute and hour, full syntax for day, month, weekday; or `@daily`, `@weekly`, `@monthly`, `@yearly`; max 128 chars | `0,30 3 * * *`, `0 */6 * * *`, `0 3 */0 * *`, `* 3 * * *`, `@hourly`, `@every 2h`, `TZ=UTC 0 3 * * *`, `61 3 * * *` | `0 3 * * *`, `30 2 * * 1`, `0 3 1 * *`, `@daily` |
 | `spec.upgrade.timeZone` | optional; max 64 chars; shape pattern that excludes `Local` and offsets; CEL `timestamp('2020-01-01T00:00:00Z').getHours(self.timeZone) >= 0`, which the API server evaluates against its own zone database | `Nope/Zone`, `Local`, `+05:00` | `UTC`, `Europe/Berlin`, `America/Vancouver` |
 | `status.upgrade.sourceDate` | pattern `^[0-9]{6}$` | | |
 
@@ -210,7 +210,7 @@ mirror host with no date for large regions, and `state.txt` trails the filename 
 The resolver sends `HEAD` requests for the dated file from today in UTC back ten days and takes
 the first `200`. A `404` continues. Any other status, a redirect, or a transport error fails the
 check. Ten probes always cover the one-week daily window. Requests carry a descriptive
-`User-Agent`, a ten-second timeout each, and a sixty-second budget per check.
+`User-Agent`, a ten-second timeout each, and a two-minute budget per check.
 
 Geofabrik's `robots.txt` disallows crawlers on `*.osm.pbf`. Up to ten `HEAD` requests per
 deployment per day, with an identifying `User-Agent`, is the documented divergence. The tick
@@ -231,7 +231,7 @@ Events alone were rejected because they expire after one hour.
 
 | Status | Reason | Meaning |
 | --- | --- | --- |
-| True | `Tracking` | Unpinned, schedule valid, and the last check succeeded |
+| True | `Tracking` | Unpinned, schedule valid, last check succeeded or none has failed |
 | False | `Pinned` | `sourceDate` is set; the schedule is inert |
 | False | `UpstreamCheckFailed` | The last check failed; serving is untouched; message carries the error |
 | False | `InvalidSchedule` | No next slot within five years |
