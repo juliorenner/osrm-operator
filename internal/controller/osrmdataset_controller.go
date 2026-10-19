@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
@@ -68,11 +67,6 @@ const (
 	EventBuildVolumeCleanupFailed  OSRMDatasetEvent = "BuildVolumeCleanupFailed"
 	EventSourceNotFound            OSRMDatasetEvent = "SourceNotFound"
 )
-
-// terminalRequeueAfter is the poll interval for terminal, human-fixable conditions
-// (a conflicting build PVC, a missing snapshot class): we set a condition and re-check
-// after this delay to recover once the operator's user fixes it, rather than backing off.
-const terminalRequeueAfter = 5 * time.Minute
 
 // snapshotAPIMissingMsg is the condition message for a cluster without the
 // external-snapshotter CRDs.
@@ -335,12 +329,6 @@ func snapshotClassNotFoundMsg(spec osrmv1alpha1.StorageSpec) string {
 func (r *OSRMDatasetReconciler) triggerWarningEvent(ds *osrmv1alpha1.OSRMDataset,
 	event OSRMDatasetEvent, msg string) {
 	triggerWarningEvent(r.Recorder, ds, string(event), msg)
-}
-
-// triggerWarningEvent emits a Warning event through the shared recorder shape both
-// reconcilers use (ADR-0001: warning-only events, one helper).
-func triggerWarningEvent(rec events.EventRecorder, obj runtime.Object, reason, msg string) {
-	rec.Eventf(obj, nil, corev1.EventTypeWarning, reason, "Syncing", "%s", msg)
 }
 
 func (r *OSRMDatasetReconciler) setReady(ds *osrmv1alpha1.OSRMDataset,

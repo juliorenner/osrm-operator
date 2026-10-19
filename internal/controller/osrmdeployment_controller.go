@@ -439,17 +439,6 @@ func blockerPoll(target dataset.TargetOutcome, outcome serving.ServingOutcome) t
 	return terminalRequeueAfter
 }
 
-// earliest is the smaller non-zero duration; zero means "no requeue" on both sides.
-func earliest(a, b time.Duration) time.Duration {
-	switch {
-	case a == 0:
-		return b
-	case b == 0:
-		return a
-	}
-	return min(a, b)
-}
-
 // recordTracking writes what step 1 decided: the bookkeeping the dataset step reads
 // the tracked date from, the condition, and the generation this pass observed.
 func (r *OSRMDeploymentReconciler) recordTracking(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) {
