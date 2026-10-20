@@ -175,6 +175,9 @@ func TestDeployTickAndAPersistedSwapVerdict(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
+		if resolver.calls != 1 {
+			t.Fatalf("upstream called %d times, want the due check to run", resolver.calls)
+		}
 		assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
 		if got := servingSnapshotRef(t, c, dep); got != snapshot.GetSnapshotName(servedDS.Name) {
 			t.Errorf("serving template restores %q, want the served dataset kept", got)

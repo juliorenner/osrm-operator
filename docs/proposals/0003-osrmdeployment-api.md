@@ -40,7 +40,7 @@ adopted in proposal 0002; this proposal only fixes where the fields live and fla
   - [Product scope and defaults](#product-scope-and-defaults)
   - [Grouped spec layout](#grouped-spec-layout)
   - [Pinning: `sourceDate` is the pin](#pinning-sourcedate-is-the-pin)
-  - [Three edit classes](#three-edit-classes)
+  - [Edit classes](#edit-classes)
     - [Where `spec.storage` fits (open question)](#where-specstorage-fits-open-question)
   - [Desired vs. effective backend version](#desired-vs-effective-backend-version)
     - [No `latest` on OSRMDeployment](#no-latest-on-osrmdeployment)
@@ -74,7 +74,7 @@ on the delivery slices (tracked as GitHub issues under the "OSRMDeployment v1" m
   (replicas, resources) never triggers a dataset upgrade; upgrades happen only when the upgrade
   schedule fires — with one deliberate exception: editing a dataset-definition field
   (`backendVersion`) rebuilds immediately, because that is the user explicitly asking for a new
-  dataset (see [Three edit classes](#three-edit-classes)).
+  dataset (see [Edit classes](#edit-classes)).
 - **Automatic upgrade is opt-in and off by default.** An `OSRMDeployment` with no schedule
   configured serves its pinned dataset indefinitely.
 - **Fallback defaults to auto-revert to the last-known-good dataset.** Matches the replaced tool's
