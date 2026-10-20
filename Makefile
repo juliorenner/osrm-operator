@@ -78,7 +78,9 @@ KIND_CLUSTER ?= osrm-operator-test-e2e
 # cluster would hijack the caller's current context for the rest of their session. The
 # suite's own kubectl calls inherit KUBECONFIG from the `test-e2e` recipe, so they follow
 # the same pin.
-E2E_KUBECONFIG ?= $(LOCALBIN)/kubeconfig-$(KIND_CLUSTER)
+# The `.kubeconfig` suffix is deliberate: it is what .gitignore's credential rule matches,
+# so the file cannot be committed even if the blanket bin/ ignore is ever narrowed.
+E2E_KUBECONFIG ?= $(LOCALBIN)/$(KIND_CLUSTER).kubeconfig
 
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
@@ -274,11 +276,11 @@ kind-install-snapshot: ## Install the snapshot stack (external-snapshotter + csi
 			-c advice.detachedHead=false \
 			https://github.com/kubernetes-csi/csi-driver-host-path.git "$$tmpdir" && \
 		"$$tmpdir/deploy/kubernetes-latest/deploy.sh"
-	# The StorageClass + VolumeSnapshotClass our sample datasets reference. The driver already
-	# ships an identical csi-hostpath-snapclass, so that apply is a harmless no-op; the StorageClass
-	# is the piece deploy.sh omits.
+	# The StorageClass our sample datasets reference — the piece deploy.sh omits. The
+	# VolumeSnapshotClass is deliberately NOT applied here: deploy.sh already created an
+	# equivalent csi-hostpath-snapclass, and re-applying our label-less copy over it strips
+	# the driver's app.kubernetes.io labels, which is how its own teardown selects the class.
 	"$(KUBECTL)" apply -f config/samples/csi_hostpath_storageclass.yaml
-	"$(KUBECTL)" apply -f config/samples/snapshot_v1_volumesnapshotclass.yaml
 
 ##@ Dependencies
 

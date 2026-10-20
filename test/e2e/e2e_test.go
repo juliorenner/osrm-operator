@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -281,19 +282,49 @@ var _ = Describe("Manager", Ordered, func() {
 		const datasetName = "e2e-monaco"
 		const datasetLabelSelector = "osrm.juliorenner/dataset=" + datasetName
 
+		// createdDatasetNamespace gates the teardown below, mirroring the suite's
+		// shouldCleanupCertManager: only remove what this run created.
+		var createdDatasetNamespace bool
+
 		BeforeAll(func() {
 			By("creating the dataset namespace")
 			cmd := exec.Command("kubectl", "create", "ns", datasetNamespace)
 			_, err := utils.Run(cmd)
 			Expect(err).NotTo(HaveOccurred(), "Failed to create the dataset namespace")
+			createdDatasetNamespace = true
 		})
 
-		// Waits for the namespace to actually go away: on a retained cluster, the next
-		// run's BeforeAll would otherwise hit AlreadyExists while it is still Terminating.
+		// Ginkgo runs AfterAll even when BeforeAll failed, so a pre-existing namespace of
+		// the same name — a developer's own, or a previous aborted run's — would otherwise
+		// be deleted here along with its datasets, PVCs and snapshots. Deleting without
+		// --wait keeps a retained cluster reusable: the next run's create would hit
+		// AlreadyExists while the namespace was still Terminating.
 		AfterAll(func() {
+			if !createdDatasetNamespace {
+				return
+			}
 			By("removing the dataset namespace")
 			cmd := exec.Command("kubectl", "delete", "ns", datasetNamespace, "--ignore-not-found")
 			_, _ = utils.Run(cmd)
+		})
+
+		// The suite-level AfterEach dumps only the operator's namespace, so a failure here
+		// would otherwise surface with nothing from the dataset's own namespace.
+		AfterEach(func() {
+			if !CurrentSpecReport().Failed() {
+				return
+			}
+			for _, args := range [][]string{
+				{"describe", "osrmdataset", datasetName, "-n", datasetNamespace},
+				{"get", "pods,pvc,job,volumesnapshot", "-n", datasetNamespace},
+				{"get", "events", "-n", datasetNamespace, "--sort-by=.lastTimestamp"},
+			} {
+				out, err := utils.Run(exec.Command("kubectl", args...))
+				if err != nil {
+					out = err.Error()
+				}
+				_, _ = fmt.Fprintf(GinkgoWriter, "kubectl %s:\n%s\n", strings.Join(args, " "), out)
+			}
 		})
 
 		It("should clear the build-prereq gate and create the compile Job", func() {
