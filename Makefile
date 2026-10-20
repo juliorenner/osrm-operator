@@ -71,28 +71,52 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 # - CERT_MANAGER_INSTALL_SKIP=true
 KIND_CLUSTER ?= osrm-operator-test-e2e
 
+# E2E_KUBECONFIG pins every e2e command to the test cluster in a file of its own, instead
+# of going through the caller's kubectl context. Two reasons: the already-exists branch
+# below leaves that context alone, so a re-run would otherwise deploy the operator — and
+# install a CSI driver — into whichever cluster the caller last used; and creating the
+# cluster would hijack the caller's current context for the rest of their session. The
+# suite's own kubectl calls inherit KUBECONFIG from the `test-e2e` recipe, so they follow
+# the same pin.
+# The `.kubeconfig` suffix is deliberate: it is what .gitignore's credential rule matches,
+# so the file cannot be committed even if the blanket bin/ ignore is ever narrowed.
+E2E_KUBECONFIG ?= $(LOCALBIN)/$(KIND_CLUSTER).kubeconfig
+
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 	@command -v $(KIND) >/dev/null 2>&1 || { \
 		echo "Kind is not installed. Please install Kind manually."; \
 		exit 1; \
 	}
-	@case "$$($(KIND) get clusters)" in \
-		*"$(KIND_CLUSTER)"*) \
-			echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; \
-		*) \
-			echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-			$(KIND) create cluster --name $(KIND_CLUSTER) ;; \
-	esac
+	@mkdir -p "$(dir $(E2E_KUBECONFIG))"
+	# Match the listed cluster names exactly: a substring match would treat a
+	# `foo-$(KIND_CLUSTER)` cluster as ours, skip creation, and then fail on the
+	# exact-name kubeconfig lookup below.
+	@if $(KIND) get clusters 2>/dev/null | grep -qxF "$(KIND_CLUSTER)"; then \
+		echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation."; \
+	else \
+		echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
+		umask 077 && $(KIND) create cluster --name $(KIND_CLUSTER) --kubeconfig "$(E2E_KUBECONFIG)"; \
+	fi
+	# The kubeconfig carries cluster credentials, so keep it owner-only — the redirect
+	# would otherwise create it with the caller's umask, commonly world-readable.
+	@umask 077 && $(KIND) get kubeconfig --name $(KIND_CLUSTER) > "$(E2E_KUBECONFIG)"
+	@chmod 600 "$(E2E_KUBECONFIG)"
+	# The dataset controller watches VolumeSnapshot and every build ends in one, so the
+	# snapshot stack is a prerequisite for exercising an OSRMDataset at all — not an
+	# optional extra. Installed here, before the suite deploys the manager.
+	KUBECONFIG="$(E2E_KUBECONFIG)" $(MAKE) kind-install-snapshot
 
 .PHONY: test-e2e
 test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
-	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -ginkgo.v
+	KUBECONFIG="$(E2E_KUBECONFIG)" KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) \
+		go test -tags=e2e ./test/e2e/ -v -ginkgo.v
 	$(MAKE) cleanup-test-e2e
 
 .PHONY: cleanup-test-e2e
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
 	@$(KIND) delete cluster --name $(KIND_CLUSTER)
+	@rm -f "$(E2E_KUBECONFIG)"
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
@@ -239,7 +263,7 @@ SNAPSHOTTER_VERSION ?= v8.2.0
 CSI_HOSTPATH_VERSION ?= v1.15.0
 
 .PHONY: kind-install-snapshot
-kind-install-snapshot: ## Install the snapshot stack (external-snapshotter + csi-driver-host-path) into the Kind cluster for local testing.
+kind-install-snapshot: ## Install the snapshot stack (external-snapshotter + csi-driver-host-path) into the cluster the current kubeconfig points at.
 	# external-snapshotter: CRDs + snapshot-controller
 	"$(KUBECTL)" apply -k "https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=$(SNAPSHOTTER_VERSION)"
 	"$(KUBECTL)" apply -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=$(SNAPSHOTTER_VERSION)"
@@ -252,11 +276,11 @@ kind-install-snapshot: ## Install the snapshot stack (external-snapshotter + csi
 			-c advice.detachedHead=false \
 			https://github.com/kubernetes-csi/csi-driver-host-path.git "$$tmpdir" && \
 		"$$tmpdir/deploy/kubernetes-latest/deploy.sh"
-	# The StorageClass + VolumeSnapshotClass our sample datasets reference. The driver already
-	# ships an identical csi-hostpath-snapclass, so that apply is a harmless no-op; the StorageClass
-	# is the piece deploy.sh omits.
+	# The StorageClass our sample datasets reference — the piece deploy.sh omits. The
+	# VolumeSnapshotClass is deliberately NOT applied here: deploy.sh already created an
+	# equivalent csi-hostpath-snapclass, and re-applying our label-less copy over it strips
+	# the driver's app.kubernetes.io labels, which is how its own teardown selects the class.
 	"$(KUBECTL)" apply -f config/samples/csi_hostpath_storageclass.yaml
-	"$(KUBECTL)" apply -f config/samples/snapshot_v1_volumesnapshotclass.yaml
 
 ##@ Dependencies
 

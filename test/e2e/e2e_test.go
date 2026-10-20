@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -269,18 +270,128 @@ var _ = Describe("Manager", Ordered, func() {
 		})
 
 		// +kubebuilder:scaffold:e2e-webhooks-checks
+	})
 
-		// TODO: Customize the e2e test suite with scenarios specific to your project.
-		// Consider applying sample/CR(s) and check their status and/or verifying
-		// the reconciliation by using the metrics, i.e.:
-		// metricsOutput, err := getMetricsOutput()
-		// Expect(err).NotTo(HaveOccurred(), "Failed to retrieve logs from curl pod")
-		// Expect(metricsOutput).To(ContainSubstring(
-		//    fmt.Sprintf(`controller_runtime_reconcile_total{controller="%s",result="success"} 1`,
-		//    strings.ToLower(<Kind>),
-		// ))
+	// Reaching Compiling is the cheapest end-to-end proof that the cluster's snapshot
+	// stack is installed: Step 0's build-prereq gate resolves both the StorageClass and
+	// the VolumeSnapshotClass before anything is provisioned, so a dataset past that gate
+	// has cleared both. It also needs no source extract — the compile Job only has to
+	// exist for the handler to report JobRunning — so the spec stays fast and offline.
+	Context("OSRMDataset", func() {
+		const datasetNamespace = "osrm-e2e"
+		const datasetName = "e2e-monaco"
+		const datasetLabelSelector = "osrm.juliorenner/dataset=" + datasetName
+
+		// createdDatasetNamespace gates the teardown below, mirroring the suite's
+		// shouldCleanupCertManager: only remove what this run created.
+		var createdDatasetNamespace bool
+
+		BeforeAll(func() {
+			By("creating the dataset namespace")
+			cmd := exec.Command("kubectl", "create", "ns", datasetNamespace)
+			_, err := utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred(), "Failed to create the dataset namespace")
+			createdDatasetNamespace = true
+		})
+
+		// Ginkgo runs AfterAll even when BeforeAll failed, so a pre-existing namespace of
+		// the same name — a developer's own, or a previous aborted run's — would otherwise
+		// be deleted here along with its datasets, PVCs and snapshots. Deleting without
+		// --wait keeps a retained cluster reusable: the next run's create would hit
+		// AlreadyExists while the namespace was still Terminating.
+		AfterAll(func() {
+			if !createdDatasetNamespace {
+				return
+			}
+			By("removing the dataset namespace")
+			cmd := exec.Command("kubectl", "delete", "ns", datasetNamespace, "--ignore-not-found")
+			_, _ = utils.Run(cmd)
+		})
+
+		// The suite-level AfterEach dumps only the operator's namespace, so a failure here
+		// would otherwise surface with nothing from the dataset's own namespace.
+		AfterEach(func() {
+			if !CurrentSpecReport().Failed() {
+				return
+			}
+			for _, args := range [][]string{
+				{"describe", "osrmdataset", datasetName, "-n", datasetNamespace},
+				{"get", "pods,pvc,job,volumesnapshot", "-n", datasetNamespace},
+				{"get", "events", "-n", datasetNamespace, "--sort-by=.lastTimestamp"},
+			} {
+				out, err := utils.Run(exec.Command("kubectl", args...))
+				if err != nil {
+					out = err.Error()
+				}
+				_, _ = fmt.Fprintf(GinkgoWriter, "kubectl %s:\n%s\n", strings.Join(args, " "), out)
+			}
+		})
+
+		It("should clear the build-prereq gate and create the compile Job", func() {
+			By("applying an OSRMDataset")
+			manifest := filepath.Join(GinkgoT().TempDir(), "osrmdataset.yaml")
+			Expect(os.WriteFile(manifest, []byte(datasetManifest(datasetName)), os.FileMode(0o644))).
+				To(Succeed(), "Failed to write the OSRMDataset manifest")
+			cmd := exec.Command("kubectl", "apply", "-n", datasetNamespace, "-f", manifest)
+			_, err := utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred(), "Failed to apply the OSRMDataset")
+
+			By("waiting for the dataset to report Ready=False with reason Compiling")
+			verifyCompiling := func(g Gomega) {
+				cmd := exec.Command("kubectl", "get", "osrmdataset", datasetName,
+					"-n", datasetNamespace,
+					"-o", "jsonpath={.status.conditions[?(@.type=='Ready')].reason}")
+				output, err := utils.Run(cmd)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(output).To(Equal("Compiling"),
+					"dataset did not reach Compiling; a StorageClassNotFound, SnapshotAPIMissing or "+
+						"SnapshotClassNotFound reason means the cluster's snapshot stack is missing")
+			}
+			Eventually(verifyCompiling, 2*time.Minute).Should(Succeed())
+
+			By("verifying the compile Job was created")
+			cmd = exec.Command("kubectl", "get", "job", "-n", datasetNamespace,
+				"-l", datasetLabelSelector, "-o", "jsonpath={.items[*].metadata.name}")
+			output, err := utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(output).To(Equal(datasetName+"-compile"), "expected exactly one compile Job")
+
+			By("verifying the build PVC was created")
+			cmd = exec.Command("kubectl", "get", "pvc", "-n", datasetNamespace,
+				"-l", datasetLabelSelector, "-o", "jsonpath={.items[*].metadata.name}")
+			output, err = utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(output).NotTo(BeEmpty(), "expected a build PVC for the dataset")
+		})
+
+		It("should reconcile without hitting an RBAC denial", func() {
+			cmd := exec.Command("kubectl", "logs", controllerPodName, "-n", namespace)
+			output, err := utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred(), "Failed to get controller logs")
+			Expect(output).NotTo(ContainSubstring("is forbidden"),
+				"the controller hit an RBAC denial, so its markers are missing a verb (ADR-0006)")
+		})
 	})
 })
+
+// datasetManifest returns an OSRMDataset that references the snapshot-capable storage
+// `make kind-install-snapshot` provisions. The size is the smallest the build PVC needs,
+// since the compile never runs to completion here.
+func datasetManifest(name string) string {
+	return fmt.Sprintf(`apiVersion: osrm.juliorenner/v1alpha1
+kind: OSRMDataset
+metadata:
+  name: %s
+spec:
+  region: "europe/monaco"
+  profile: "car"
+  sourceDate: "260815"
+  storage:
+    storageClassName: csi-hostpath-sc
+    snapshotClassName: csi-hostpath-snapclass
+    size: 1Gi
+`, name)
+}
 
 // serviceAccountToken returns a token for the specified service account in the given namespace.
 // It uses the Kubernetes TokenRequest API to generate a token by directly sending a request
