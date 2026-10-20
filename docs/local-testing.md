@@ -76,9 +76,14 @@ EOF
 
 kubectl --context kind-<name> wait --for=condition=Finished osrmdataset/baddate --timeout=120s
 kubectl --context kind-<name> get osrmdataset baddate       # FINISHED=True, REASON=SourceNotFound
+kubectl --context kind-<name> get pvc baddate-build         # NotFound: reclaimed on the terminal failure
 ```
 
-Expect the download initContainer to exit `44` and the main container to never start (single pod, no retries).
+Expect the download initContainer to exit `44` and the main container to never start (single pod, no
+retries). The build PVC is reclaimed on every terminal failure, not only on success, so a failed build
+never holds its disk (ADR-0009); the compile Job and its pod stay for diagnosis. A StorageClass with
+`reclaimPolicy: Retain` would still leak the backing disk behind the deleted PVC — the sample
+`csi-hostpath-sc` uses `Delete`.
 
 ## 4b. Exercise it — dataset swap (OSRMDeployment)
 

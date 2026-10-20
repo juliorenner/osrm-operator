@@ -38,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -150,7 +151,7 @@ func TestReconcileJobFailed(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, failedJob, wffcStorageClass(), defaultSnapshotClass()).
+		WithObjects(ds, failedJob, ownedBuildPVC(ds), wffcStorageClass(), defaultSnapshotClass()).
 		Build()
 
 	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
@@ -168,8 +169,107 @@ func TestReconcileJobFailed(t *testing.T) {
 	if e := drainEvent(rec); !strings.Contains(e, string(EventCompileJobFailed)) {
 		t.Errorf("event %q should mention %q", e, EventCompileJobFailed)
 	}
-	// A failed compile is a terminal failure: Finished=True (Ready stays False).
+	// A failed compile is a terminal failure: Finished=True (Ready stays False), and
+	// the build PVC is reclaimed — the partial data is never reused.
 	assertFinished(t, c, ds, metav1.ConditionTrue)
+	assertBuildPVCGone(t, c, ds)
+}
+
+// assertBuildPVCGone checks the build PVC was reclaimed: on every terminal outcome the
+// disk behind it must not outlive the build.
+func assertBuildPVCGone(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset) {
+	t.Helper()
+	pvc := &corev1.PersistentVolumeClaim{}
+	err := c.Get(context.Background(),
+		types.NamespacedName{Name: storage.GetBuildStorageName(ds.Name), Namespace: ds.Namespace}, pvc)
+	if !apierrors.IsNotFound(err) {
+		t.Errorf("build PVC should be deleted on a terminal outcome, get err = %v", err)
+	}
+}
+
+// failedSnapshot is the dataset's VolumeSnapshot after the CSI driver reported an error.
+func failedSnapshot(ds *osrmv1alpha1.OSRMDataset) *snapshotv1.VolumeSnapshot {
+	snap := readySnapshot(ds)
+	snap.Status = &snapshotv1.VolumeSnapshotStatus{Error: &snapshotv1.VolumeSnapshotError{
+		Message: ptr.To("snapshot controller: failed to create snapshot content"),
+	}}
+	return snap
+}
+
+// A failed snapshot is terminal like a failed compile, and reclaims the build PVC the
+// same way.
+func TestReconcileSnapshotFailedReclaimsBuildPVC(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+
+	s := unitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds), failedSnapshot(ds), ownedBuildPVC(ds), wffcStorageClass(), defaultSnapshotClass()).
+		Build()
+
+	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue (terminal failure)", result)
+	}
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonSnapshotFailed) {
+		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonSnapshotFailed)
+	}
+	assertFinished(t, c, ds, metav1.ConditionTrue)
+	assertBuildPVCGone(t, c, ds)
+}
+
+// A terminal failure whose PVC delete fails must not become Finished: the terminal
+// short-circuit would strand the leaked disk. It surfaces BuildVolumeCleanupFailed and
+// returns an error so the pass — and the delete — is retried.
+func TestReconcileTerminalFailureCleanupFailedIsNotTerminal(t *testing.T) {
+	ctx := context.Background()
+	ds := unitDataset()
+	failedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            compiler.GetCompileJobName(ds.Name),
+			Namespace:       ds.Namespace,
+			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
+		},
+		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
+			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
+		}},
+	}
+
+	s := unitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, failedJob, ownedBuildPVC(ds), wffcStorageClass(), defaultSnapshotClass()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+				opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+					return apierrors.NewInternalError(errors.New("boom"))
+				}
+				return cl.Delete(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	_, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err == nil {
+		t.Fatal("expected an error so the cleanup is retried with backoff")
+	}
+	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonBuildVolumeCleanupFailed) {
+		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonBuildVolumeCleanupFailed)
+	}
+	assertFinished(t, c, ds, metav1.ConditionFalse)
 }
 
 func TestReconcileSourceNotFound(t *testing.T) {
@@ -193,7 +293,7 @@ func TestReconcileSourceNotFound(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, failedJob, failedPod, wffcStorageClass(), defaultSnapshotClass()).
+		WithObjects(ds, failedJob, failedPod, ownedBuildPVC(ds), wffcStorageClass(), defaultSnapshotClass()).
 		Build()
 
 	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
@@ -212,8 +312,11 @@ func TestReconcileSourceNotFound(t *testing.T) {
 		t.Errorf("event %q should mention %q", e, EventSourceNotFound)
 	}
 	// SourceNotFound is terminal: Finished=True so the short-circuit stops any further
-	// work (incl. a recompile after the failed Job's TTL fires).
+	// work (incl. a recompile after the failed Job's TTL fires). The build PVC is
+	// reclaimed: a failed target is kept as the swap's tombstone until a human acts, and
+	// its disk must not be held for that long.
 	assertFinished(t, c, ds, metav1.ConditionTrue)
+	assertBuildPVCGone(t, c, ds)
 }
 
 func TestReconcileTransientBuildVolumeError(t *testing.T) {
