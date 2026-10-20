@@ -8,6 +8,10 @@ Before extending the operator, read the ADRs in [`docs/adr/`](./docs/adr/) (inde
 [`docs/adr/README.md`](./docs/adr/README.md)) and follow them — they capture the status/reconcile,
 package-layout, immutability, Job-failure, pod-security, and RBAC conventions this codebase commits to.
 
+A proposal in [`docs/proposals/`](./docs/proposals/) is the design of record, not the plan. The implementation
+plan is a separate, more detailed artifact kept on the tracking issue, never in the repo. The `osrm-slice`
+skill lists the artifacts and the gates between them.
+
 ## Verifying changes
 
 Tests alone aren't enough — verify real behavior on a Kind cluster. The runbook is
