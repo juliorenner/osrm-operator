@@ -87,14 +87,19 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 		exit 1; \
 	}
 	@mkdir -p "$(dir $(E2E_KUBECONFIG))"
-	@case "$$($(KIND) get clusters)" in \
-		*"$(KIND_CLUSTER)"*) \
-			echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; \
-		*) \
-			echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-			$(KIND) create cluster --name $(KIND_CLUSTER) --kubeconfig "$(E2E_KUBECONFIG)" ;; \
-	esac
-	$(KIND) get kubeconfig --name $(KIND_CLUSTER) > "$(E2E_KUBECONFIG)"
+	# Match the listed cluster names exactly: a substring match would treat a
+	# `foo-$(KIND_CLUSTER)` cluster as ours, skip creation, and then fail on the
+	# exact-name kubeconfig lookup below.
+	@if $(KIND) get clusters 2>/dev/null | grep -qxF "$(KIND_CLUSTER)"; then \
+		echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation."; \
+	else \
+		echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
+		umask 077 && $(KIND) create cluster --name $(KIND_CLUSTER) --kubeconfig "$(E2E_KUBECONFIG)"; \
+	fi
+	# The kubeconfig carries cluster credentials, so keep it owner-only — the redirect
+	# would otherwise create it with the caller's umask, commonly world-readable.
+	@umask 077 && $(KIND) get kubeconfig --name $(KIND_CLUSTER) > "$(E2E_KUBECONFIG)"
+	@chmod 600 "$(E2E_KUBECONFIG)"
 	# The dataset controller watches VolumeSnapshot and every build ends in one, so the
 	# snapshot stack is a prerequisite for exercising an OSRMDataset at all — not an
 	# optional extra. Installed here, before the suite deploys the manager.

@@ -288,10 +288,11 @@ var _ = Describe("Manager", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred(), "Failed to create the dataset namespace")
 		})
 
+		// Waits for the namespace to actually go away: on a retained cluster, the next
+		// run's BeforeAll would otherwise hit AlreadyExists while it is still Terminating.
 		AfterAll(func() {
 			By("removing the dataset namespace")
-			cmd := exec.Command("kubectl", "delete", "ns", datasetNamespace,
-				"--ignore-not-found", "--wait=false")
+			cmd := exec.Command("kubectl", "delete", "ns", datasetNamespace, "--ignore-not-found")
 			_, _ = utils.Run(cmd)
 		})
 
