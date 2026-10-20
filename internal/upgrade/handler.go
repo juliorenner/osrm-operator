@@ -142,10 +142,13 @@ func (h *UpgradeHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 
 // frozen is the no-schedule pass. A due anchor here is an engine bump still
 // owed a check, kept until the check runs so a deferral or a failed attempt does
-// not lose it. A future anchor is a removed schedule's slot and is cleared.
+// not lose it. A removed schedule can leave an anchor too; the spec edit that
+// removed it is visible as a generation change with no engine bump, and that
+// pass drops the anchor so disabling the schedule never starts an upgrade.
 func (h *UpgradeHandler) frozen(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	upgrade osrmv1alpha1.UpgradeStatus, now time.Time) UpgradeOutcome {
-	if upgrade.NextCheckTime == nil || now.Before(upgrade.NextCheckTime.Time) {
+	specEdited := dep.Generation != dep.Status.ObservedGeneration && !engineBumped(dep)
+	if upgrade.NextCheckTime == nil || now.Before(upgrade.NextCheckTime.Time) || specEdited {
 		upgrade.NextCheckTime = nil
 		return UpgradeOutcome{Phase: UpgradeFrozen, Upgrade: upgrade}
 	}

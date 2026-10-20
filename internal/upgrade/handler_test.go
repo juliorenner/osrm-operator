@@ -671,3 +671,17 @@ func TestReconcileFrozenEngineBumpSurvivesDeferral(t *testing.T) {
 			resolver.calls, out.Upgrade.SourceDate, out.Upgrade.NextCheckTime, newerDate)
 	}
 }
+
+func TestReconcileRemovingTheScheduleDropsADeferredSlot(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonRollingOut)
+	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute)) // a tick deferred by the rollout
+	dep.Spec.Upgrade = nil
+	dep.Generation = 2 // the edit that removed the schedule
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if resolver.calls != 0 || out.Phase != UpgradeFrozen || out.Upgrade.NextCheckTime != nil {
+		t.Errorf("%d calls, phase %s, anchor %v; want no call, Frozen, anchor dropped", resolver.calls, out.Phase, out.Upgrade.NextCheckTime)
+	}
+}
