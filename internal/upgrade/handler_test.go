@@ -685,3 +685,38 @@ func TestReconcileRemovingTheScheduleDropsADeferredSlot(t *testing.T) {
 		t.Errorf("%d calls, phase %s, anchor %v; want no call, Frozen, anchor dropped", resolver.calls, out.Phase, out.Upgrade.NextCheckTime)
 	}
 }
+
+func TestReconcileGivenUpBootstrapWaits(t *testing.T) {
+	failed := osrmv1alpha1.UpgradeStatus{LastCheckTime: metaTime(now.Add(-RetryInterval))}
+	for _, tc := range []struct {
+		name      string
+		schedule  *osrmv1alpha1.UpgradeSpec
+		anchor    *metav1.Time
+		gen       int64
+		wantCalls int
+		wantWake  time.Duration
+	}{
+		{"no schedule waits for a spec edit", nil, nil, 1, 0, 0},
+		{"no schedule, spec edited, resolves again", nil, nil, 2, 1, 0},
+		{"schedule waits for the next slot", &osrmv1alpha1.UpgradeSpec{Schedule: dailyAtThree}, metaTime(nextSlot), 1, 0, nextSlot.Sub(now) + wakeSlack},
+		{"schedule, slot reached, resolves again", &osrmv1alpha1.UpgradeSpec{Schedule: dailyAtThree}, metaTime(now.Add(-time.Minute)), 1, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{err: ErrNoSnapshotFound}
+			dep := trackingDeployment()
+			dep.Spec.Upgrade = tc.schedule
+			dep.Generation = tc.gen
+			dep.Status.Upgrade = failed
+			dep.Status.Upgrade.NextCheckTime = tc.anchor
+
+			out := reconcile(t, newHandler(resolver), dep)
+
+			if resolver.calls != tc.wantCalls || out.Phase != UpgradeUnresolved {
+				t.Errorf("%d calls, phase %s; want %d calls, Unresolved", resolver.calls, out.Phase, tc.wantCalls)
+			}
+			if tc.wantCalls == 0 && out.WakeAfter != tc.wantWake {
+				t.Errorf("WakeAfter = %s, want %s", out.WakeAfter, tc.wantWake)
+			}
+		})
+	}
+}

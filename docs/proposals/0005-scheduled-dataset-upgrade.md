@@ -120,7 +120,7 @@ one case CEL cannot see: a schedule with no next slot within five years, such as
 | --- | --- | --- | --- |
 | `spec.dataset.sourceDate` | optional; pattern `^[0-9]{6}$` unchanged | `26091` | unset, `260911` |
 | `spec.upgrade.schedule` | required in the group; five fields with a **single number** for minute and hour, full syntax for day, month, weekday; or `@daily`, `@weekly`, `@monthly`, `@yearly`; max 128 chars | `0,30 3 * * *`, `0 */6 * * *`, `0 3 */0 * *`, `* 3 * * *`, `@hourly`, `@every 2h`, `TZ=UTC 0 3 * * *`, `61 3 * * *` | `0 3 * * *`, `30 2 * * 1`, `0 3 1 * *`, `@daily` |
-| `spec.upgrade.timeZone` | optional; max 64 chars; shape pattern that excludes `Local` and offsets; CEL `timestamp('2020-01-01T00:00:00Z').getHours(self.timeZone) >= 0`, which the API server evaluates against its own zone database | `Nope/Zone`, `Local`, `+05:00` | `UTC`, `Europe/Berlin`, `America/Vancouver` |
+| `spec.upgrade.timeZone` | optional; max 64 chars; shape pattern that excludes offsets; a CEL rule rejects `Local`; CEL `timestamp('2020-01-01T00:00:00Z').getHours(self.timeZone) >= 0`, which the API server evaluates against its own zone database | `Nope/Zone`, `Local`, `+05:00` | `UTC`, `Europe/Berlin`, `America/Vancouver` |
 | `status.upgrade.sourceDate` | pattern `^[0-9]{6}$` | | |
 
 The single-number rule for minute and hour is what makes "at most once a day" a property of the
@@ -212,10 +212,11 @@ the first `200`. A `404` continues. Any other status, a redirect, or a transport
 check. Ten probes always cover the one-week daily window. Requests carry a descriptive
 `User-Agent`, a ten-second timeout each, and a two-minute budget per check.
 
-Geofabrik's `robots.txt` disallows crawlers on `*.osm.pbf`. Up to ten `HEAD` requests per
-deployment per day, with an identifying `User-Agent`, is the documented divergence. The tick
-rules above bound the worst case: a failed check retries for one hour, a missing file waits a
-day, and a schedule cannot fire more than once a day.
+Geofabrik's `robots.txt` disallows crawlers on `*.osm.pbf`. Bounded `HEAD` requests with an
+identifying `User-Agent` are the documented divergence. A check sends at most ten; a failed check
+retries every five minutes for one hour, so a day with an outage can reach 130 requests per
+deployment. A missing file waits for the next slot, and a schedule cannot fire more than once a
+day, not even on a day whose daylight-saving change repeats an hour.
 
 The manager makes its first outbound HTTPS call with this proposal. On clusters with default-deny
 egress the operator namespace needs TCP 443 to `download.geofabrik.de` plus DNS, or tracking
@@ -439,7 +440,7 @@ the rule `timestamp('2020-01-01T00:00:00Z').getHours(self) >= 0`:
 | --- | --- |
 | `UTC`, `America/Vancouver`, `Europe/Berlin`, `EST5EDT` | accepted |
 | `Nope/Zone` | rejected: "unknown time zone Nope/Zone" |
-| `Local`, `+05:00` | accepted by the rule; excluded by the shape pattern |
+| `Local`, `+05:00` | accepted by the rule; `Local` is rejected by its own CEL rule and `+05:00` by the shape pattern, both covered by the envtest specs of the final schema |
 
 **Cron library**, `github.com/robfig/cron/v3` v3.0.1: `ParseStandard` accepts five fields and the
 descriptors; it strips a `TZ=`/`CRON_TZ=` prefix and bakes that zone into the schedule; `Next(t)`

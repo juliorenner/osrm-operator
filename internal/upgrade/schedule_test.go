@@ -68,15 +68,34 @@ func TestNextIsEvaluatedInTheDeclaredZone(t *testing.T) {
 }
 
 func TestNextStaysDailyAcrossDaylightSavingTransitions(t *testing.T) {
-	vancouver := mustParse(t, "0 3 * * *", "America/Vancouver")
+	newYork := mustParse(t, "0 3 * * *", "America/New_York")
 	for _, day := range []time.Time{
 		time.Date(2026, 3, 7, 12, 0, 0, 0, time.UTC),   // spring forward on 2026-03-08 at 02:00
 		time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC), // fall back on 2026-11-01 at 02:00
 	} {
-		first := vancouver.Next(day.Add(-24 * time.Hour))
-		second := vancouver.Next(first)
+		first := newYork.Next(day.Add(-24 * time.Hour))
+		second := newYork.Next(first)
 		if gap := second.Sub(first); gap < 23*time.Hour || gap > 25*time.Hour {
 			t.Errorf("slots around %s are %s apart, want about one day", day.Format(time.DateOnly), gap)
+		}
+	}
+}
+
+// The repeated hour of a fall-back day must not fire the slot twice.
+func TestNextSkipsTheRepeatedHourOfAFallBackDay(t *testing.T) {
+	for _, tc := range []struct {
+		zone, schedule string
+		start, want    time.Time
+	}{
+		{"America/New_York", "0 1 * * *", time.Date(2026, 11, 1, 5, 0, 30, 0, time.UTC), time.Date(2026, 11, 2, 6, 0, 0, 0, time.UTC)},
+		{"Europe/Berlin", "0 2 * * *", time.Date(2026, 10, 25, 0, 0, 30, 0, time.UTC), time.Date(2026, 10, 26, 1, 0, 0, 0, time.UTC)},
+	} {
+		s := mustParse(t, tc.schedule, tc.zone)
+		if got := s.Next(tc.start); !got.Equal(tc.want) {
+			t.Errorf("%s %q after the first slot: Next = %s, want the next day's %s", tc.zone, tc.schedule, got.UTC(), tc.want)
+		}
+		if got := s.Next(tc.start.Add(-2 * time.Hour)); !got.Equal(tc.start.Add(-30 * time.Second)) {
+			t.Errorf("%s %q before the first slot: Next = %s, want the first occurrence", tc.zone, tc.schedule, got.UTC())
 		}
 	}
 }

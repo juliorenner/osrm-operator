@@ -12,7 +12,8 @@ serving, zero-downtime dataset upgrades, and garbage collection.
 > controller serves compiled datasets (Deployment + Service) with **create-and-swap upgrades**: edit
 > the spec and a new dataset builds in the background while the old one keeps serving, then traffic
 > swaps over and superseded datasets are garbage-collected. Upgrades are a `sourceDate` or
-> `backendVersion` edit, or automatic on an opt-in `spec.upgrade.schedule`. Not there yet:
+> `backendVersion` edit, or automatic on an opt-in `spec.upgrade.schedule` when `sourceDate` is
+> left unset (a set date pins the deployment and the schedule stays inert). Not there yet:
 > one-step rollback (rolling back rebuilds the previous dataset). See the
 > [status checklist](#status).
 

@@ -146,19 +146,20 @@ A future **optional `spec.pinnedDataset` by-name override** — pin to a specifi
 narrow case of "freeze on exactly this materialized artifact". It is an addition, not the primary
 model, and nothing in this proposal blocks it (`+optional` field, non-breaking).
 
-## Three edit classes
+## Edit classes
 
-With the grouped spec, every possible edit to an `OSRMDeployment` falls into one of three classes,
-each with a distinct reconcile response. [Proposal 0005](./0005-scheduled-dataset-upgrade.md) adds a
-fourth, **upgrade policy** (`spec.upgrade.*`: applies in place, never a rebuild or swap), and
-refines the engine-version row: on an unpinned deployment a `backendVersion` edit checks upstream
-on the same pass and builds the newest date on the new engine.
+With the grouped spec, every possible edit to an `OSRMDeployment` falls into one of these classes,
+each with a distinct reconcile response. This section first named three; [proposal
+0005](./0005-scheduled-dataset-upgrade.md) added the fourth, **upgrade policy**, and refined the
+engine-version behavior: on an unpinned deployment a `backendVersion` edit checks upstream on the
+same pass and builds the newest date on the new engine.
 
 | Class                  | Fields                                    | Trigger                     | Response                                                       |
 | ---------------------- | ----------------------------------------- | --------------------------- | -------------------------------------------------------------- |
-| **Dataset-definition** | `spec.dataset.backendVersion`, `spec.dataset.algorithm`, `spec.dataset.job.nodeSelector`, `spec.dataset.job.tolerations`, `spec.dataset.job.resources` | Spec edit (declared intent) | **Immediate** rebuild of the target dataset + safe swap        |
+| **Dataset-definition** | `spec.dataset.sourceDate`, `spec.dataset.backendVersion`, `spec.dataset.algorithm`, `spec.dataset.job.nodeSelector`, `spec.dataset.job.tolerations`, `spec.dataset.job.resources` | Spec edit (declared intent) | **Immediate** rebuild of the target dataset + safe swap        |
 | **Data-freshness**     | the *served* date advancing               | `spec.upgrade.schedule` tick only | Resolve latest upstream date; swap only if newer than served |
 | **Serving-config**     | `spec.serving.*`, including `spec.serving.loadMode` | Spec edit                   | In-place update of the serving Deployment/Service (SSA); never a swap |
+| **Upgrade policy**     | `spec.upgrade.*`                          | Spec edit                   | Applies in place; never a rebuild or swap                      |
 
 *(`spec.dataset.algorithm` and `spec.serving.loadMode` were added by
 [proposal 0004](./0004-load-modes-and-algorithm.md).)*

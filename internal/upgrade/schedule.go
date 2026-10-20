@@ -72,7 +72,18 @@ func hasZonePrefix(schedule string) bool {
 }
 
 // Next is the first slot strictly after now, or the zero time when the schedule
-// has no slot within the next five years.
+// has no slot within the next five years. A schedule fires at most once per
+// local day: when daylight saving time repeats an hour, the library yields the
+// slot twice, and the second one is skipped.
 func (s Schedule) Next(now time.Time) time.Time {
-	return s.spec.Next(now.In(s.zone))
+	next := s.spec.Next(now.In(s.zone))
+	if next.IsZero() {
+		return next
+	}
+	year, month, day := next.Date()
+	dayStart := time.Date(year, month, day, 0, 0, 0, 0, s.zone)
+	if first := s.spec.Next(dayStart.Add(-time.Second)); first.Before(next) {
+		return s.spec.Next(next)
+	}
+	return next
 }

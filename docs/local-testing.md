@@ -300,7 +300,9 @@ Other cases worth one apply each:
   `UpstreamTracking` condition, no further requests.
 - A frozen deployment whose resolved date fails to build never re-resolves: pin a date that
   builds; unpinning afterwards freezes on it.
-- A bad `status.upgrade.sourceDate` after a hand edit of status: `kubectl edit --subresource=status`.
+- A hand-edited `status.upgrade.sourceDate` below the served date (`kubectl edit osrmdeployment
+  <name> --subresource=status`): the next pass rewrites it to the served date and builds nothing.
+  A malformed value is rejected by the CRD pattern.
 
 > **A failed check keeps serving.** `READY` stays `True`, `UpstreamTracking=False`
 > (`UpstreamCheckFailed`) with a Warning event; retries run every five minutes for one hour after

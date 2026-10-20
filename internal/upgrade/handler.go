@@ -106,6 +106,9 @@ func (h *UpgradeHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 		return UpgradeOutcome{Phase: phaseWhileFailed(upgrade), Upgrade: upgrade, WakeAfter: retryAt.Sub(now)}, nil
 	}
 	if upgrade.SourceDate == "" {
+		if wake, waiting := bootstrapWaiting(dep, upgrade, now); waiting {
+			return UpgradeOutcome{Phase: UpgradeUnresolved, Upgrade: upgrade, WakeAfter: wake}, nil
+		}
 		if err := h.bootstrap(ctx, dep, &upgrade, now); err != nil {
 			return h.unresolved(dep, upgrade, now, err), nil
 		}
@@ -175,6 +178,23 @@ func (h *UpgradeHandler) bootstrap(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 	upgrade.LastSuccessfulCheckTime = &metav1.Time{Time: now}
 	upgrade.NextCheckTime = nil
 	return nil
+}
+
+// bootstrapWaiting is true after a failed bootstrap gave up on its retry window:
+// the next attempt waits for the next slot, or for a spec edit when there is no
+// schedule. A missing extract is a wrong region until someone edits the spec.
+func bootstrapWaiting(dep *osrmv1alpha1.OSRMDeployment, upgrade osrmv1alpha1.UpgradeStatus,
+	now time.Time) (time.Duration, bool) {
+	if !lastCheckFailed(upgrade) {
+		return 0, false
+	}
+	if upgrade.NextCheckTime == nil {
+		return 0, dep.Generation == dep.Status.ObservedGeneration
+	}
+	if now.Before(upgrade.NextCheckTime.Time) {
+		return wakeAfter(now, upgrade.NextCheckTime.Time), true
+	}
+	return 0, false
 }
 
 // unresolved reports a failed bootstrap. The first attempt is the slot the retry
