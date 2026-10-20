@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -26,8 +27,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	clocktesting "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,6 +39,7 @@ import (
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
+	"github.com/juliorenner/osrm-operator/internal/upgrade"
 )
 
 var _ = Describe("OSRMDeployment Controller", func() {
@@ -93,6 +98,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
 				// envtest has no informer cache in play.
 				ServingHandler: serving.New(k8sClient),
+				UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown}, clocktesting.NewFakeClock(trackingNow)),
 				Recorder:       events.NewFakeRecorder(10),
 			}
 
@@ -280,6 +286,81 @@ var _ = Describe("OSRMDeployment Controller", func() {
 
 			deployment.Spec.Dataset.BackendVersion = "v6.1.0"
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
+		It("should accept removing and re-adding spec.dataset.sourceDate", func() {
+			deployment := newDeployment("optional-source-date")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Spec.Dataset.SourceDate = ""
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+			deployment.Spec.Dataset.SourceDate = "260801"
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
+		It("should accept a tracking resource: no sourceDate, a daily schedule, with or without a time zone", func() {
+			for i, upgrade := range []osrmv1alpha1.UpgradeSpec{
+				{Schedule: "0 3 * * *"},
+				{Schedule: "30 2 * * 1", TimeZone: "UTC"},
+				{Schedule: "0 3 1 * *", TimeZone: "Europe/Berlin"},
+				{Schedule: "5 23 1-15/2 jan-jun mon,wed", TimeZone: "America/Vancouver"},
+				{Schedule: "@daily"},
+				{Schedule: "@weekly"},
+			} {
+				deployment := newDeployment(fmt.Sprintf("tracking-%d", i))
+				deployment.Spec.Dataset.SourceDate = ""
+				deployment.Spec.Upgrade = &upgrade
+				Expect(k8sClient.Create(ctx, deployment)).To(Succeed(), upgrade.Schedule)
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			}
+		})
+
+		It("should reject a schedule that is malformed or fires more than once a day", func() {
+			for i, schedule := range []string{
+				"", "0 3 * *", "61 3 * * *", "0 24 * * *", "0,30 3 * * *", "0 */6 * * *",
+				"* 3 * * *", "0 3 */0 * *", "@hourly", "@every 2h", "TZ=UTC 0 3 * * *",
+			} {
+				deployment := newDeployment(fmt.Sprintf("bad-schedule-%d", i))
+				deployment.Spec.Upgrade = &osrmv1alpha1.UpgradeSpec{Schedule: schedule}
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), schedule)
+				Expect(err.Error()).To(ContainSubstring("spec.upgrade.schedule"), schedule)
+			}
+		})
+
+		It("should reject a time zone that is unknown, Local, or a fixed offset", func() {
+			for i, tc := range []struct{ zone, message string }{
+				{"Nope/Zone", "must be a valid IANA time zone name"},
+				{"Local", "not Local"},
+				{"+05:00", "spec.upgrade.timeZone"},
+			} {
+				deployment := newDeployment(fmt.Sprintf("bad-zone-%d", i))
+				deployment.Spec.Upgrade = &osrmv1alpha1.UpgradeSpec{Schedule: "0 3 * * *", TimeZone: tc.zone}
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), tc.zone)
+				Expect(err.Error()).To(ContainSubstring(tc.message), tc.zone)
+			}
+		})
+
+		It("should store no null timestamps when only the tracked date is set in status", func() {
+			deployment := newDeployment("upgrade-status-shape")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Status.Upgrade = osrmv1alpha1.UpgradeStatus{SourceDate: "260911"}
+			Expect(k8sClient.Status().Update(ctx, deployment)).To(Succeed())
+
+			stored := &unstructured.Unstructured{}
+			stored.SetGroupVersionKind(osrmv1alpha1.SchemeGroupVersion.WithKind("OSRMDeployment"))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deployment), stored)).To(Succeed())
+			upgrade, _, err := unstructured.NestedMap(stored.Object, "status", "upgrade")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(upgrade).To(Equal(map[string]any{"sourceDate": "260911"}))
 		})
 
 		It("should accept updating spec.dataset.job.nodeSelector", func() {

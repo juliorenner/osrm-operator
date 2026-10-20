@@ -81,10 +81,11 @@ func decideSwap(dep *v1alpha1.OSRMDeployment, served, target *v1alpha1.OSRMDatas
 // to the current target that a previous pass gave up on, and nil otherwise. Two
 // clauses: the reason carries the verdict, and the condition's observedGeneration
 // still matches the spec, so any spec edit re-arms the swap. The generation clause
-// also scopes the verdict to the dataset it was about, because the target name is a
-// pure function of the spec and cannot change without the generation moving. It is
-// what makes a stall the user can fix recoverable — unschedulable pods, a selector
-// that matches no node — without paying a full recompile.
+// also scopes the verdict to the dataset it was about: a spec edit is the only way
+// the target moves, except a scheduled upgrade, and the controller forgets the
+// verdict itself on the pass a tick moves the tracked date. It is what makes a
+// stall the user can fix recoverable — unschedulable pods, a selector that matches
+// no node — without paying a full recompile.
 //
 // Single owner of that encoding: the controller writes the condition and reads this
 // for the message it keeps.

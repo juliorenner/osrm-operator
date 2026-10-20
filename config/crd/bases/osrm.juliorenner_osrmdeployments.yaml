@@ -39,6 +39,14 @@ spec:
     - jsonPath: .status.served.sourceDate
       name: Serving
       type: string
+    - jsonPath: .status.conditions[?(@.type=="UpstreamTracking")].reason
+      name: Tracking
+      priority: 1
+      type: string
+    - jsonPath: .status.upgrade.nextCheckTime
+      name: NextCheck
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -276,14 +284,15 @@ spec:
                     description: |-
                       SourceDate is the Geofabrik dated snapshot the dataset is built from, in
                       YYMMDD format (e.g. "260801"). A set date is the pin: it freezes the
-                      deployment on that snapshot. The field is planned to become optional —
-                      unset will mean "track the latest upstream date on the opt-in schedule".
+                      deployment on that snapshot. Unset means the controller tracks the newest
+                      upstream date: it resolves one when nothing is served yet, and afterwards
+                      moves only on a spec.upgrade schedule tick. The tracked date is reported
+                      in status.upgrade.sourceDate.
                     pattern: ^[0-9]{6}$
                     type: string
                 required:
                 - backendVersion
                 - region
-                - sourceDate
                 type: object
               serving:
                 description: Serving defines how the dataset is served.
@@ -508,6 +517,42 @@ spec:
                 - message: spec.storage is immutable for now; recreate the OSRMDeployment
                     to change it
                   rule: self == oldSelf
+              upgrade:
+                description: |-
+                  Upgrade opts in to scheduled upstream checks. Unset means the served data
+                  never moves on its own.
+                properties:
+                  schedule:
+                    description: |-
+                      Schedule is a five-field cron expression, or one of @daily, @weekly,
+                      @monthly, @yearly. The minute and hour fields take a single number, so a
+                      schedule fires at most once a day; the day, month and weekday fields take
+                      the full cron syntax. Evaluated in TimeZone. A TZ= or CRON_TZ= prefix is
+                      not accepted: the zone is a separate field.
+                    maxLength: 128
+                    pattern: ^(?i)(@(yearly|annually|monthly|weekly|daily|midnight)|([0-5]?[0-9])
+                      ([01]?[0-9]|2[0-3]) ((\*|\?|([1-9]|[12][0-9]|3[01])(-([1-9]|[12][0-9]|3[01]))?)(/(0*[1-9][0-9]*))?)(,(\*|\?|([1-9]|[12][0-9]|3[01])(-([1-9]|[12][0-9]|3[01]))?)(/(0*[1-9][0-9]*))?)*
+                      ((\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/(0*[1-9][0-9]*))?)(,(\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/(0*[1-9][0-9]*))?)*
+                      ((\*|\?|([0-6]|sun|mon|tue|wed|thu|fri|sat)(-([0-6]|sun|mon|tue|wed|thu|fri|sat))?)(/(0*[1-9][0-9]*))?)(,(\*|\?|([0-6]|sun|mon|tue|wed|thu|fri|sat)(-([0-6]|sun|mon|tue|wed|thu|fri|sat))?)(/(0*[1-9][0-9]*))?)*)$
+                    type: string
+                  timeZone:
+                    description: |-
+                      TimeZone is the IANA time zone the schedule is evaluated in, such as
+                      "Europe/Berlin". Defaults to UTC.
+                    maxLength: 64
+                    pattern: ^[A-Za-z][A-Za-z0-9_-]*(/[A-Za-z0-9_+-]+)*$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: spec.upgrade.timeZone must name an IANA zone, not Local
+                      rule: self != 'Local'
+                required:
+                - schedule
+                type: object
+                x-kubernetes-validations:
+                - message: spec.upgrade.timeZone must be a valid IANA time zone name
+                    such as UTC or Europe/Berlin
+                  rule: '!has(self.timeZone) || timestamp(''2020-01-01T00:00:00Z'').getHours(self.timeZone)
+                    >= 0'
             required:
             - dataset
             - storage
@@ -533,6 +578,11 @@ spec:
                     "SwapFailed" means a swap rollout was given up on and the serving pods were
                     pointed back at the dataset they were already serving; it persists until the
                     target dataset is rebuilt or spec.dataset names a different one.
+                  - "UpstreamTracking": present only while spec.upgrade is set. True with
+                    reason "Tracking" while checks run on the schedule; False with reason
+                    "Pinned" while spec.dataset.sourceDate is set, "UpstreamCheckFailed" after
+                    a failed check (serving is untouched), or "InvalidSchedule" when the
+                    schedule has no next slot.
 
                   There is no "Finished" condition: the OSRMDeployment is a long-lived resource
                   that keeps reconciling for as long as it exists, unlike the one-shot
@@ -629,6 +679,34 @@ spec:
               serviceName:
                 description: ServiceName is the name of the Service exposing the deployment.
                 type: string
+              upgrade:
+                description: |-
+                  Upgrade is the upstream tracking bookkeeping: the tracked date and the
+                  check timestamps. Absent while pinned.
+                properties:
+                  lastCheckTime:
+                    description: LastCheckTime is when the last upstream check ran,
+                      successful or not.
+                    format: date-time
+                    type: string
+                  lastSuccessfulCheckTime:
+                    description: LastSuccessfulCheckTime is when the last upstream
+                      check succeeded.
+                    format: date-time
+                    type: string
+                  nextCheckTime:
+                    description: NextCheckTime is when the next upstream check is
+                      due.
+                    format: date-time
+                    type: string
+                  sourceDate:
+                    description: |-
+                      SourceDate is the newest upstream date a check has found (YYMMDD). It is the
+                      date the deployment builds while spec.dataset.sourceDate is unset, and it
+                      never decreases.
+                    pattern: ^[0-9]{6}$
+                    type: string
+                type: object
             type: object
         required:
         - spec

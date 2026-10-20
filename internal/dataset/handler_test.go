@@ -437,9 +437,10 @@ func namesOf(list []*osrmv1alpha1.OSRMDataset) []string {
 func TestSupersededDatasets(t *testing.T) {
 	list, targetName := gcFixture(t, newDeployment())
 
-	// Rule 1 only: the abandoned build goes; finished datasets wait for the target.
-	if got := namesOf(SupersededDatasets(list, targetName, false)); !reflect.DeepEqual(got, []string{abandonedDatasetName}) {
-		t.Errorf("target not served: superseded = %v, want only the abandoned build", got)
+	// Rule 1: the abandoned build and the failed build go; a built dataset waits for
+	// the target, because it may be the one serving.
+	if got := namesOf(SupersededDatasets(list, targetName, false)); !reflect.DeepEqual(got, []string{abandonedDatasetName, failedDatasetName}) {
+		t.Errorf("target not served: superseded = %v, want the abandoned and the failed builds", got)
 	}
 	// Rule 2: once the target is served, every non-target dataset goes.
 	want := []string{abandonedDatasetName, servedDatasetName, failedDatasetName}
@@ -472,11 +473,11 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := namesOf(deleted); !reflect.DeepEqual(got, []string{abandonedDatasetName}) {
-		t.Errorf("deleted = %v, want the abandoned build reported back", got)
+	if got := namesOf(deleted); !reflect.DeepEqual(got, []string{abandonedDatasetName, failedDatasetName}) {
+		t.Errorf("deleted = %v, want the abandoned and the failed builds reported back", got)
 	}
 	for name, want := range map[string]bool{
-		targetName: true, abandonedDatasetName: false, servedDatasetName: true, failedDatasetName: true,
+		targetName: true, abandonedDatasetName: false, servedDatasetName: true, failedDatasetName: false,
 	} {
 		if got := datasetExists(t, h, dep.Namespace, name); got != want {
 			t.Errorf("after GC with target unserved, %q exists = %v, want %v", name, got, want)
@@ -487,7 +488,7 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	for name, want := range map[string]bool{
-		targetName: true, servedDatasetName: false, failedDatasetName: false,
+		targetName: true, servedDatasetName: false,
 	} {
 		if got := datasetExists(t, h, dep.Namespace, name); got != want {
 			t.Errorf("after GC with target served, %q exists = %v, want %v", name, got, want)
@@ -582,5 +583,26 @@ func TestReconcileReportsBuildPhase(t *testing.T) {
 	target, err = setup(t, dep, wffcStorageClass(), failed).Reconcile(ctx, dep)
 	if err != nil || target.Phase != TargetFailed || target.Servable() != nil || target.Ready == nil {
 		t.Errorf("failed target: outcome = %+v, err = %v, want Failed, not servable, Ready condition relayed", target, err)
+	}
+}
+
+// Without a pin, a tracked date, or a served date there is nothing to name: the
+// upgrade step is expected to have resolved one first, so this is a programming
+// fault, not a phase.
+func TestReconcileFailsWithoutAnEffectiveDate(t *testing.T) {
+	dep := newDeployment()
+	dep.Spec.Dataset.SourceDate = ""
+	h := setup(t, dep, wffcStorageClass())
+
+	_, err := h.Reconcile(context.Background(), dep)
+	if err == nil {
+		t.Fatal("expected an error for a deployment with no effective source date")
+	}
+	list := &osrmv1alpha1.OSRMDatasetList{}
+	if err := h.k8s.client.List(context.Background(), list); err != nil {
+		t.Fatalf("list datasets: %v", err)
+	}
+	if len(list.Items) != 0 {
+		t.Errorf("created %d datasets, want none", len(list.Items))
 	}
 }

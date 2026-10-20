@@ -40,7 +40,7 @@ adopted in proposal 0002; this proposal only fixes where the fields live and fla
   - [Product scope and defaults](#product-scope-and-defaults)
   - [Grouped spec layout](#grouped-spec-layout)
   - [Pinning: `sourceDate` is the pin](#pinning-sourcedate-is-the-pin)
-  - [Three edit classes](#three-edit-classes)
+  - [Edit classes](#edit-classes)
     - [Where `spec.storage` fits (open question)](#where-specstorage-fits-open-question)
   - [Desired vs. effective backend version](#desired-vs-effective-backend-version)
     - [No `latest` on OSRMDeployment](#no-latest-on-osrmdeployment)
@@ -74,7 +74,7 @@ on the delivery slices (tracked as GitHub issues under the "OSRMDeployment v1" m
   (replicas, resources) never triggers a dataset upgrade; upgrades happen only when the upgrade
   schedule fires — with one deliberate exception: editing a dataset-definition field
   (`backendVersion`) rebuilds immediately, because that is the user explicitly asking for a new
-  dataset (see [Three edit classes](#three-edit-classes)).
+  dataset (see [Edit classes](#edit-classes)).
 - **Automatic upgrade is opt-in and off by default.** An `OSRMDeployment` with no schedule
   configured serves its pinned dataset indefinitely.
 - **Fallback defaults to auto-revert to the last-known-good dataset.** Matches the replaced tool's
@@ -135,27 +135,31 @@ Rollout across slices:
 
 - **Slice 1 (serving baseline)**: `sourceDate` is **required** — a deployment fully specifies the
   dataset it serves. There is no upgrade machinery yet, so there is nothing for "unset" to mean.
-- **Later (scheduled upgrades)**: `sourceDate` becomes **optional**. Unset means *track latest on
-  the opt-in schedule* — on an `updateSchedule` tick the controller resolves the current upstream
-  date and swaps if newer. Setting a date at any point freezes the deployment there (and doubles as
-  manual rollback: set the previous date, the controller swaps back through the same safe-swap
-  path).
+- **Scheduled upgrades** ([proposal 0005](./0005-scheduled-dataset-upgrade.md), shipped):
+  `sourceDate` is **optional**. Unset means *track latest on the opt-in schedule* — on a
+  `spec.upgrade.schedule` tick the controller resolves the newest upstream date and swaps if newer.
+  Setting a date at any point freezes the deployment there (and doubles as manual rollback: set the
+  previous date, the controller swaps back through the same safe-swap path).
 
 A future **optional `spec.pinnedDataset` by-name override** — pin to a specific retained
 `OSRMDataset` object, ignoring `spec.dataset` entirely while set — remains on the backlog for the
 narrow case of "freeze on exactly this materialized artifact". It is an addition, not the primary
 model, and nothing in this proposal blocks it (`+optional` field, non-breaking).
 
-## Three edit classes
+## Edit classes
 
-With the grouped spec, every possible edit to an `OSRMDeployment` falls into one of three classes,
-each with a distinct reconcile response:
+With the grouped spec, every possible edit to an `OSRMDeployment` falls into one of these classes,
+each with a distinct reconcile response. This section first named three; [proposal
+0005](./0005-scheduled-dataset-upgrade.md) added the fourth, **upgrade policy**, and refined the
+engine-version behavior: on an unpinned deployment a `backendVersion` edit checks upstream on the
+same pass and builds the newest date on the new engine.
 
 | Class                  | Fields                                    | Trigger                     | Response                                                       |
 | ---------------------- | ----------------------------------------- | --------------------------- | -------------------------------------------------------------- |
-| **Dataset-definition** | `spec.dataset.backendVersion`, `spec.dataset.algorithm`, `spec.dataset.job.nodeSelector`, `spec.dataset.job.tolerations`, `spec.dataset.job.resources` | Spec edit (declared intent) | **Immediate** rebuild of the target dataset + safe swap        |
-| **Data-freshness**     | the *served* date advancing               | `updateSchedule` tick only  | Resolve latest upstream date; swap only if newer than served   |
+| **Dataset-definition** | `spec.dataset.sourceDate`, `spec.dataset.backendVersion`, `spec.dataset.algorithm`, `spec.dataset.job.nodeSelector`, `spec.dataset.job.tolerations`, `spec.dataset.job.resources` | Spec edit (declared intent) | **Immediate** rebuild of the target dataset + safe swap        |
+| **Data-freshness**     | the *served* date advancing               | `spec.upgrade.schedule` tick only | Resolve latest upstream date; swap only if newer than served |
 | **Serving-config**     | `spec.serving.*`, including `spec.serving.loadMode` | Spec edit                   | In-place update of the serving Deployment/Service (SSA); never a swap |
+| **Upgrade policy**     | `spec.upgrade.*`                          | Spec edit                   | Applies in place; never a rebuild or swap                      |
 
 *(`spec.dataset.algorithm` and `spec.serving.loadMode` were added by
 [proposal 0004](./0004-load-modes-and-algorithm.md).)*
@@ -170,7 +174,7 @@ deserve emphasis:
   [Upstream retention × pin-by-date](#upstream-retention--pin-by-date)). Only an *unset*
   `sourceDate` ever moves on the schedule.
 - **Data-freshness is the only class gated by the schedule**, and the schedule is opt-in: with no
-  `updateSchedule` set, the served data never moves on its own.
+  `spec.upgrade` set, the served data never moves on its own.
 
 ### Where `spec.storage` fits (open question)
 
@@ -310,8 +314,10 @@ status patch, `observedGeneration`, `Owns`-driven watches, warning-only events.
 
 ## Upstream retention × pin-by-date
 
-Geofabrik retains dated snapshots for roughly 90 days. Pin-by-date interacts with that window in a
-way worth stating explicitly:
+Geofabrik keeps daily extracts for about **one week**, first-of-month extracts for a few months,
+and 1 January extracts indefinitely (verified in [proposal 0005](./0005-scheduled-dataset-upgrade.md);
+this section first said "roughly 90 days", which was wrong). Pin-by-date interacts with that
+window in a way worth stating explicitly:
 
 - **Serving is unaffected.** A deployment pinned to a date older than the retention window keeps
   serving indefinitely — the data lives on the operator's durable `VolumeSnapshot`, and per-pod
@@ -323,14 +329,14 @@ way worth stating explicitly:
   the dataset's reason; once serving, it surfaces as `DatasetUpToDate=False,
   Reason=TargetDatasetFailed` while `Ready` stays `True` — the pinned data keeps serving, and
   Ready means "serving traffic".
-- **Recovery is advancing `sourceDate`.** There is no way to rebuild bytes the upstream no longer
-  publishes; the fix is a spec edit to a date within the window (or unsetting the pin, once
-  schedule-tracking exists). The operator never silently substitutes different bytes — the same
-  principle behind 0001's `DataLost` terminality.
+- **Recovery is advancing `sourceDate`, or unpinning.** There is no way to rebuild bytes the
+  upstream no longer publishes; the fix is a spec edit to a date within the window, or removing the
+  pin so a schedule tracks upstream. The operator never silently substitutes different bytes — the
+  same principle behind 0001's `DataLost` terminality.
 
-The practical guidance for users: a pin is safe for *serving* forever, but a pin older than ~90
-days has lost its rebuild path — treat engine upgrades on old pins as "advance the date at the same
-time".
+The practical guidance for users: a pin is safe for *serving* forever, but a pin older than a week
+has usually lost its rebuild path. Use `spec.upgrade` to follow upstream, or pin to a first-of-month
+date when a stable rebuild path matters more than freshness.
 
 ## Storage: snapshot-per-pod confirmed
 

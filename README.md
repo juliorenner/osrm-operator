@@ -11,9 +11,11 @@ serving, zero-downtime dataset upgrades, and garbage collection.
 > end-to-end (build volume → compile Job → VolumeSnapshot → cleanup), and the `OSRMDeployment`
 > controller serves compiled datasets (Deployment + Service) with **create-and-swap upgrades**: edit
 > the spec and a new dataset builds in the background while the old one keeps serving, then traffic
-> swaps over and superseded datasets are garbage-collected. Not there yet: automatic upgrade cadence
-> (today an upgrade is a `sourceDate`/`backendVersion` edit) and one-step rollback (rolling back
-> rebuilds the previous dataset). See the [status checklist](#status).
+> swaps over and superseded datasets are garbage-collected. Upgrades are a `sourceDate` or
+> `backendVersion` edit, or automatic on an opt-in `spec.upgrade.schedule` when `sourceDate` is
+> left unset (a set date pins the deployment and the schedule stays inert). Not there yet:
+> one-step rollback (rolling back rebuilds the previous dataset). See the
+> [status checklist](#status).
 
 ## What it does
 
@@ -70,8 +72,11 @@ make kind-install-snapshot DEV_KIND_CLUSTER=osrm-dev
 #    DEV_KIND_CLUSTER defaults to "kind" — override it with your cluster's name.
 make kind-deploy DEV_KIND_CLUSTER=osrm-dev
 
-# 4. Apply an OSRMDeployment. `sourceDate` is a Geofabrik dated snapshot (YYMMDD, ~90-day
-#    retention); use a recent one — see https://download.geofabrik.de/europe/monaco.html
+# 4. Apply an OSRMDeployment pinned to a Geofabrik dated snapshot (`sourceDate`, YYMMDD; daily
+#    files stay about a week, first-of-month files a few months); use a recent one — see
+#    https://download.geofabrik.de/europe/monaco.html. Alternative, not shown here: leave
+#    `sourceDate` unset and add `spec.upgrade.schedule` to follow upstream automatically
+#    (the manager then needs outbound HTTPS to download.geofabrik.de; see docs/local-testing.md 4d).
 cat <<'EOF' | kubectl apply -f -
 apiVersion: osrm.juliorenner/v1alpha1
 kind: OSRMDeployment
@@ -148,11 +153,11 @@ The full local-verification runbook (including line-by-line debugging with Delve
 
 ## Status
 
-- [x] Design proposals (0001–0004) and ADRs (0001–0013)
+- [x] Design proposals (0001–0005) and ADRs (0001–0013)
 - [x] `OSRMDataset` controller — full build pipeline (build PVC → compile Job → VolumeSnapshot → cleanup)
 - [x] `OSRMDeployment` controller — serving baseline (Deployment + ClusterIP Service, snapshot-per-pod restore)
 - [x] Dataset swap — create-and-swap upgrades on spec edits, with retention-safe garbage collection
 - [x] Node scheduling — `nodeSelector`/`tolerations` for build and serving pods
 - [x] Serving model — `algorithm` (`ch` | `mld`) and `loadMode` (`heap` | `mmap`) per deployment
-- [ ] Automatic upgrade cadence (`updateInterval` / window)
+- [x] Scheduled automatic upgrade — opt-in `spec.upgrade.schedule` with an optional `sourceDate` pin
 - [ ] One-step rollback (today: rolling back rebuilds the previous dataset)

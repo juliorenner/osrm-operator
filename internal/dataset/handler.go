@@ -128,6 +128,9 @@ func (o TargetOutcome) Servable() *osrmv1alpha1.OSRMDataset {
 // deterministic name. A same-named dataset we do not own is a conflict, never an
 // adoption.
 func (h *Handler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment) (TargetOutcome, error) {
+	if EffectiveSourceDate(dep) == "" {
+		return TargetOutcome{}, fmt.Errorf("dataset for %q: no effective source date", dep.Name)
+	}
 	scName := dep.Spec.Storage.StorageClassName
 	err := h.storage.CheckServingStorageClass(ctx, scName)
 	switch {
@@ -210,20 +213,16 @@ func BuildPhaseOf(ds *osrmv1alpha1.OSRMDataset) (BuildPhase, *metav1.Condition) 
 // SupersededDatasets selects the owned datasets an OSRMDeployment no longer needs.
 // The target is never selected. Beyond that, two rules:
 //
-//  1. An unfinished dataset that is not the target is a superseded build. Its compile
-//     Job is burning compute for a dataset nobody will serve, and it has never had
-//     serving pods — the pod template only repoints to a dataset once it is built —
-//     so it is always safe to delete. This keeps at most one dataset in flight per
-//     deployment, and fires on the pass where the target moved.
-//  2. Everything else is selected only once targetServed: the caller observed a
-//     complete rollout of the target, so every replica runs the current template and
-//     no pod can still restore from another dataset. Until then the served dataset, a
-//     failed swap's target, and a terminal tombstone the user may want to inspect all
-//     stay put.
-//
-// Terminally failed datasets are deliberately not caught by rule 1: their Job is
-// already dead, so there is no compute to reclaim, and the recovery path asks the
-// user to look at them.
+//  1. A dataset that is not built and not the target goes on any pass. An unfinished
+//     one is a superseded build: its compile Job is burning compute for a dataset
+//     nobody will serve, and it has never had serving pods, because the pod template
+//     only repoints to a dataset once it is built. A failed one is a tombstone that
+//     would otherwise pile up, one per failed scheduled upgrade; the failed target
+//     itself stays until the target moves on, so the user can inspect it.
+//  2. A built dataset that is not the target is selected only once targetServed: the
+//     caller observed a complete rollout of the target, so every replica runs the
+//     current template and no pod can still restore from another dataset. Until then
+//     the served dataset and a failed swap's target stay put.
 func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, targetName string,
 	targetServed bool) []*osrmv1alpha1.OSRMDataset {
 	var superseded []*osrmv1alpha1.OSRMDataset
@@ -232,8 +231,8 @@ func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, targetName string,
 		if ds.Name == targetName {
 			continue
 		}
-		finished := meta.IsStatusConditionTrue(ds.Status.Conditions, string(osrmv1alpha1.ConditionFinished))
-		if finished && !targetServed {
+		phase, _ := BuildPhaseOf(ds)
+		if phase == BuildSucceeded && !targetServed {
 			continue
 		}
 		superseded = append(superseded, ds)

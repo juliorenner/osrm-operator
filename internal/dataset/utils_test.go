@@ -401,3 +401,73 @@ func TestGetTargetDatasetNameTrimsTrailingHyphen(t *testing.T) {
 		t.Errorf("name %q is %d chars, want <= 53", got, len(got))
 	}
 }
+
+// The effective date is the pin when set. Without a pin it is the later of the
+// tracked and the served date, so a tracked date can never move serving backwards.
+func TestEffectiveSourceDate(t *testing.T) {
+	for _, tc := range []struct {
+		name, pin, tracked, served, want string
+	}{
+		{"pin only", "260701", "", "", "260701"},
+		{"pin wins over both status dates", "260701", "260910", "260905", "260701"},
+		{"tracked only", "", "260910", "", "260910"},
+		{"served only", "", "", "260905", "260905"},
+		{"tracked newer than served", "", "260910", "260905", "260910"},
+		{"served newer than tracked", "", "260901", "260905", "260905"},
+		{"nothing known", "", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dep := newDeployment()
+			dep.Spec.Dataset.SourceDate = tc.pin
+			dep.Status.Upgrade.SourceDate = tc.tracked
+			dep.Status.Served.SourceDate = tc.served
+			if got := EffectiveSourceDate(dep); got != tc.want {
+				t.Errorf("EffectiveSourceDate = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// An unpinned deployment hashes the tracked date exactly as a pinned one hashes
+// its pin, so the two name the same dataset for the same date.
+func TestGetTargetDatasetNameUsesTheEffectiveDate(t *testing.T) {
+	pinned := newDeployment()
+	pinned.Spec.Dataset.SourceDate = "260910"
+
+	tracked := newDeployment()
+	tracked.Spec.Dataset.SourceDate = ""
+	tracked.Status.Upgrade.SourceDate = "260910"
+
+	if got, want := GetTargetDatasetName(tracked), GetTargetDatasetName(pinned); got != want {
+		t.Errorf("tracked name %q, want the pinned name %q for the same date", got, want)
+	}
+
+	tracked.Status.Upgrade.SourceDate = "260911"
+	if GetTargetDatasetName(tracked) == GetTargetDatasetName(pinned) {
+		t.Error("a different tracked date must hash to a different dataset name")
+	}
+}
+
+func TestBuildTargetDatasetCopiesTheEffectiveDate(t *testing.T) {
+	tracked := newDeployment()
+	tracked.Spec.Dataset.SourceDate = ""
+	tracked.Status.Upgrade.SourceDate = "260910"
+	ds, err := BuildTargetDataset(tracked, "tracked", buildScheme(t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ds.Spec.SourceDate != "260910" {
+		t.Errorf("tracked dataset sourceDate = %q, want the tracked date", ds.Spec.SourceDate)
+	}
+
+	pinned := newDeployment()
+	pinned.Spec.Dataset.SourceDate = "260701"
+	pinned.Status.Upgrade.SourceDate = "260910"
+	ds, err = BuildTargetDataset(pinned, "pinned", buildScheme(t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ds.Spec.SourceDate != "260701" {
+		t.Errorf("pinned dataset sourceDate = %q, want the pin", ds.Spec.SourceDate)
+	}
+}

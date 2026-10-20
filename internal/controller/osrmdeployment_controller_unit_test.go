@@ -26,6 +26,7 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
+	"github.com/juliorenner/osrm-operator/internal/upgrade"
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -37,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -117,6 +119,9 @@ func newDeployReconcilerWithUncached(c client.Client, uncached client.Reader,
 		Scheme:         s,
 		DatasetHandler: dataset.New(c, s),
 		ServingHandler: serving.New(c),
+		// Pinned fixtures never reach upstream; a tracking test swaps this for a
+		// stub with a date.
+		UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown}, clocktesting.NewFakeClock(trackingNow)),
 		Recorder:       rec,
 	}
 }
@@ -1823,10 +1828,10 @@ func TestDeployGCCancelsAbandonedBuildWhileSwapPending(t *testing.T) {
 	assertDatasetExists(t, c, targetDS)
 }
 
-// A terminally failed dataset is not "in flight": its Job is already dead, so there
-// is no compute to reclaim, and the recovery path asks the user to inspect it. Rule 1
-// must not sweep it away mid-swap.
-func TestDeployGCRetainsTerminallyFailedDatasetWhilePending(t *testing.T) {
+// A terminally failed dataset that is not the target is a tombstone: with scheduled
+// upgrades one would pile up per failed tick, so rule 1 sweeps it on any pass. The
+// failed target itself is kept for inspection until the target moves on.
+func TestDeployGCDeletesTerminallyFailedNonTargetWhilePending(t *testing.T) {
 	dep, servedDS, live := swapFixture()
 	failed := ownedDatasetWithSourceDate(dep, secondEditSourceDate)
 	for _, c := range []struct {
@@ -1850,5 +1855,6 @@ func TestDeployGCRetainsTerminallyFailedDatasetWhilePending(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	assertDatasetExists(t, cl, failed)
+	assertDatasetGone(t, cl, failed)
+	assertDatasetExists(t, cl, targetDS)
 }

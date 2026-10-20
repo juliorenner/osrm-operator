@@ -1,0 +1,119 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package upgrade
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"k8s.io/utils/clock"
+)
+
+// ErrNoSnapshotFound means no dated extract answered within the probe window.
+var ErrNoSnapshotFound = errors.New("no dated extract found upstream")
+
+const (
+	// DefaultProbeDays covers Geofabrik's one-week window of daily extracts with
+	// room for the day-after publishing lag.
+	DefaultProbeDays = 10
+
+	// userAgent identifies the operator to Geofabrik, whose robots.txt disallows
+	// anonymous crawlers on *.osm.pbf.
+	userAgent = "osrm-operator (+https://github.com/juliorenner/osrm-operator)"
+
+	// sourceDateLayout is the YYMMDD form Geofabrik puts in dated file names.
+	sourceDateLayout = "060102"
+)
+
+// Resolver answers which dated extract upstream serves newest for a region.
+type Resolver interface {
+	// LatestSourceDate returns the newest available date as YYMMDD.
+	LatestSourceDate(ctx context.Context, region string) (string, error)
+}
+
+// GeofabrikResolver finds the newest extract by probing dated file names, because
+// Geofabrik publishes no dated index. Timeouts and the per-check budget belong to
+// the caller: Client.Timeout bounds one probe, the context bounds the whole check.
+type GeofabrikResolver struct {
+	Client    *http.Client
+	BaseURL   string
+	Clock     clock.Clock
+	ProbeDays int
+}
+
+// NewGeofabrikResolver probes DefaultProbeDays back from today with a copy of
+// client that does not follow redirects, so a mirror bounce surfaces as an error
+// instead of a dateless file. A nil client means the default one.
+func NewGeofabrikResolver(client *http.Client, baseURL string, c clock.Clock) *GeofabrikResolver {
+	if client == nil {
+		client = &http.Client{}
+	}
+	direct := *client
+	direct.CheckRedirect = stopRedirects
+	return &GeofabrikResolver{Client: &direct, BaseURL: baseURL, Clock: c, ProbeDays: DefaultProbeDays}
+}
+
+func stopRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+// LatestSourceDate walks from today in UTC back ProbeDays days and returns the
+// first day whose extract exists. A missing day continues; anything else stops.
+func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string) (string, error) {
+	today := r.Clock.Now().UTC()
+	for daysAgo := range r.ProbeDays {
+		sourceDate := today.AddDate(0, 0, -daysAgo).Format(sourceDateLayout)
+		exists, err := r.probe(ctx, r.extractURL(region, sourceDate))
+		if err != nil {
+			return "", fmt.Errorf("resolving the newest extract for %s: %w", region, err)
+		}
+		if exists {
+			return sourceDate, nil
+		}
+	}
+	return "", fmt.Errorf("%w: region %s, %d days back from %s",
+		ErrNoSnapshotFound, region, r.ProbeDays, today.Format(sourceDateLayout))
+}
+
+func (r *GeofabrikResolver) extractURL(region, sourceDate string) string {
+	return fmt.Sprintf("%s/%s-%s.osm.pbf", r.BaseURL, region, sourceDate)
+}
+
+// probe reports whether the extract at url exists: 200 does, 404 does not, and
+// any other status is an error. A transport error already names the URL.
+func (r *GeofabrikResolver) probe(ctx context.Context, url string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return false, fmt.Errorf("building HEAD %s: %w", url, err)
+	}
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := r.Client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	default:
+		return false, fmt.Errorf("HEAD %s: unexpected status %s", url, resp.Status)
+	}
+}

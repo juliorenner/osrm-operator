@@ -20,10 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/serving"
+	"github.com/juliorenner/osrm-operator/internal/upgrade"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -34,6 +36,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	runtimecontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -46,6 +49,7 @@ type OSRMDeploymentReconciler struct {
 	Scheme         *runtime.Scheme
 	DatasetHandler *dataset.Handler
 	ServingHandler *serving.ServingHandler
+	UpgradeHandler *upgrade.UpgradeHandler
 	Recorder       events.EventRecorder
 }
 
@@ -62,6 +66,14 @@ const (
 	// EventDatasetDeleteFailed reports a failed garbage-collection delete of a
 	// superseded dataset; the reconcile backs off with an error and retries.
 	EventDatasetDeleteFailed OSRMDeploymentEvent = "DatasetDeleteFailed"
+
+	// EventUpstreamCheckFailed reports a failed upstream check: on the pass that
+	// checked while serving, and on every poll while nothing is served yet.
+	EventUpstreamCheckFailed OSRMDeploymentEvent = "UpstreamCheckFailed"
+
+	// EventInvalidUpgradeSchedule reports a schedule with no next slot, once, on the
+	// pass that first sees it.
+	EventInvalidUpgradeSchedule OSRMDeploymentEvent = "InvalidUpgradeSchedule"
 
 	// EventSwapReverted reports the one-time revert of a stalled swap. Only the pass
 	// that reverts carries it, so a single action is not re-announced on every
@@ -114,7 +126,6 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	statusBase := client.MergeFrom(dep.DeepCopy())
-	dep.Status.ObservedGeneration = dep.Generation
 	defer func() {
 		if err := r.Status().Patch(ctx, dep, statusBase); err != nil {
 			logger.Error(err, "Failed to patch OSRMDeployment status")
@@ -124,7 +135,31 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}()
 
-	// Step 1 — the target dataset: storage prerequisite, get-or-create under the
+	// Step 1 — the tracked date: the pin, or the date the schedule follows, with an
+	// upstream check when one is due. The handler reads the previous pass's
+	// observedGeneration to spot an engine bump, so it is recorded after this step.
+	tracked, err := r.UpgradeHandler.Reconcile(ctx, dep)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if tracked.Phase == upgrade.UpgradeUnresolved {
+		r.setReady(dep, deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonUpstreamCheckFailed,
+			upgrade.FailureMessage(dep, tracked)})
+		if tracked.FailureDetail != "" {
+			r.triggerWarningEvent(dep, EventUpstreamCheckFailed, tracked.FailureDetail)
+		}
+		r.recordTracking(dep, tracked)
+		return ctrl.Result{RequeueAfter: tracked.WakeAfter}, nil
+	}
+	if event, message := upstreamWarningFor(dep, tracked); event != "" {
+		r.triggerWarningEvent(dep, event, message)
+	}
+	if tracked.Upgrade.SourceDate != dep.Status.Upgrade.SourceDate {
+		r.releaseSwapVerdict(dep)
+	}
+	r.recordTracking(dep, tracked)
+
+	// Step 2 — the target dataset: storage prerequisite, get-or-create under the
 	// deterministic name, build phase. A target that is not ready never interrupts
 	// what is served; its phase only decides what the conditions say.
 	target, err := r.DatasetHandler.Reconcile(ctx, dep)
@@ -132,7 +167,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	// Step 2 — the serving side: what is served, the swap toward the target when it
+	// Step 3 — the serving side: what is served, the swap toward the target when it
 	// is ready, the apply. A conflict means ownership of the serving resources is
 	// unclear, so the pass records it, deletes nothing, and polls.
 	outcome, err := r.ServingHandler.Reconcile(ctx, dep, target.Servable())
@@ -147,7 +182,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, fmt.Errorf("syncing serving resources: %w", err)
 	}
 
-	// Step 3 — status. The served triple flips only on a completed rollout, and
+	// Step 4 — status. The served triple flips only on a completed rollout, and
 	// DatasetUpToDate compares recorded names, so a completed swap reads as up to
 	// date in the same pass.
 	if serving.RolloutComplete(outcome.Deploy) {
@@ -159,12 +194,12 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		r.triggerWarningEvent(dep, event, message)
 	}
 
-	// Step 4 — garbage-collect superseded datasets, then poll only for the states no
-	// watch recovers from.
+	// Step 5 — garbage-collect superseded datasets, then requeue for the earliest of
+	// the terminal poll and the next scheduled check.
 	if err := r.collectDatasetGarbage(ctx, dep); err != nil {
 		return ctrl.Result{}, err
 	}
-	return requeueFor(target, outcome), nil
+	return requeueFor(target, outcome, tracked.WakeAfter), nil
 }
 
 // deployCondition is what the condition classifiers return; setReady and
@@ -386,18 +421,70 @@ func targetEvent(phase dataset.TargetPhase) OSRMDeploymentEvent {
 // requeueFor polls for the states no watch recovers from — a storage prerequisite, a
 // conflict, a failed build, a swap given up on — and relies on the Owns watches for
 // build and rollout progress otherwise.
-func requeueFor(target dataset.TargetOutcome, outcome serving.ServingOutcome) ctrl.Result {
-	poll := ctrl.Result{RequeueAfter: terminalRequeueAfter}
+func requeueFor(target dataset.TargetOutcome, outcome serving.ServingOutcome, wake time.Duration) ctrl.Result {
+	return ctrl.Result{RequeueAfter: earliest(blockerPoll(target, outcome), wake)}
+}
+
+// blockerPoll is the terminal poll for the states no watch recovers from, or zero.
+func blockerPoll(target dataset.TargetOutcome, outcome serving.ServingOutcome) time.Duration {
 	switch target.Phase {
 	case dataset.TargetBuilding:
-		return ctrl.Result{}
+		return 0
 	case dataset.TargetReady:
 		if outcome.Phase == serving.SwapFailed {
-			return poll
+			return terminalRequeueAfter
 		}
-		return ctrl.Result{}
+		return 0
 	}
-	return poll
+	return terminalRequeueAfter
+}
+
+// recordTracking writes what step 1 decided: the bookkeeping the dataset step reads
+// the tracked date from, the condition, and the generation this pass observed.
+func (r *OSRMDeploymentReconciler) recordTracking(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) {
+	dep.Status.Upgrade = tracked.Upgrade
+	r.setUpstreamTracking(dep, tracked)
+	dep.Status.ObservedGeneration = dep.Generation
+}
+
+// releaseSwapVerdict forgets a persisted SwapFailed when a tick moves the target:
+// the verdict is scoped by spec generation, which a tick does not bump. Step 4
+// rewrites the condition on the same pass.
+func (r *OSRMDeploymentReconciler) releaseSwapVerdict(dep *osrmv1alpha1.OSRMDeployment) {
+	meta.RemoveStatusCondition(&dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
+}
+
+// upstreamWarningFor is the warning for a tracking failure. A failed check warns on
+// the pass that checked; an invalid schedule warns once, when it first appears.
+func upstreamWarningFor(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) (OSRMDeploymentEvent, string) {
+	switch tracked.Phase {
+	case upgrade.UpgradeCheckFailed:
+		if tracked.FailureDetail != "" {
+			return EventUpstreamCheckFailed, tracked.FailureDetail
+		}
+	case upgrade.UpgradeInvalidSchedule:
+		if cond := upgrade.PersistedTracking(dep); cond == nil || cond.Reason != string(osrmv1alpha1.DeployReasonInvalidSchedule) {
+			return EventInvalidUpgradeSchedule, tracked.FailureDetail
+		}
+	}
+	return "", ""
+}
+
+// setUpstreamTracking is the only writer of the UpstreamTracking condition. It
+// removes the condition when there is no schedule to report on.
+func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) {
+	if dep.Spec.Upgrade == nil {
+		meta.RemoveStatusCondition(&dep.Status.Conditions, string(osrmv1alpha1.DeployConditionUpstreamTracking))
+		return
+	}
+	status, reason, message := upgrade.Condition(dep, tracked)
+	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
+		Type:               string(osrmv1alpha1.DeployConditionUpstreamTracking),
+		Reason:             string(reason),
+		Message:            message,
+		Status:             status,
+		ObservedGeneration: dep.Generation,
+	})
 }
 
 // collectDatasetGarbage deletes the owned datasets this deployment no longer needs
@@ -466,11 +553,14 @@ func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDepl
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *OSRMDeploymentReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// Four workers, so one deployment's upstream check (up to a minute) does not
+	// stall the others; controller-runtime never reconciles one key concurrently.
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&osrmv1alpha1.OSRMDeployment{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&osrmv1alpha1.OSRMDataset{}).
+		WithOptions(runtimecontroller.Options{MaxConcurrentReconciles: 4}).
 		Named("osrmdeployment").
 		Complete(r)
 }

@@ -19,7 +19,9 @@ package main
 import (
 	"crypto/tls"
 	"flag"
+	"net/http"
 	"os"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -42,7 +44,9 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/serving"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
+	"github.com/juliorenner/osrm-operator/internal/upgrade"
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
+	"k8s.io/utils/clock"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -200,12 +204,17 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "osrmdataset")
 		os.Exit(1)
 	}
+	// One upstream probe gets ten seconds; the handler bounds a whole check with
+	// its context.
+	upstream := upgrade.NewGeofabrikResolver(&http.Client{Timeout: 10 * time.Second},
+		compiler.GeofabrikBaseURL, clock.RealClock{})
 	if err := (&controller.OSRMDeploymentReconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		Scheme:         mgr.GetScheme(),
 		DatasetHandler: dataset.New(mgr.GetClient(), mgr.GetScheme()),
 		ServingHandler: serving.New(mgr.GetClient()),
+		UpgradeHandler: upgrade.New(upstream, clock.RealClock{}),
 		Recorder:       mgr.GetEventRecorder("osrmdeployment-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "osrmdeployment")
