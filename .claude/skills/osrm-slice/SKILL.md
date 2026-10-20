@@ -52,8 +52,10 @@ Read `docs/proposals/README.md` and the latest two proposals for the shape. Then
 
 Rules:
 
-- Every ADR in `docs/adr/` is binding. A change that contradicts one gets an `## Amendment (date):`
-  section on that ADR in the code PR, in the style of ADR-0001 and ADR-0002. Never diverge quietly.
+- Every ADR in `docs/adr/` is binding. A scoped refinement that keeps the decision gets an
+  `## Amendment (date):` section on that ADR in the code PR, in the style of ADR-0001 and ADR-0002.
+  A change to the decision itself needs a new superseding ADR, with the old one marked
+  `Superseded by NNNN`. Never diverge quietly.
 - Verify every external claim before writing it down (upstream behavior, library behavior, API
   server validation). Record how in the Verification record. Mark anything unverified.
 - Short sentences, plain words, tables over prose. The reader edits this file by hand.
