@@ -1,5 +1,4 @@
 //go:build e2e
-// +build e2e
 
 /*
 Copyright 2026.
@@ -226,9 +225,7 @@ var _ = Describe("Manager", Ordered, func() {
 							"name": "curl",
 							"image": "curlimages/curl:latest",
 							"command": ["/bin/sh", "-c"],
-							"args": [
-								"for i in $(seq 1 30); do curl -v -k -H 'Authorization: Bearer %s' https://%s.%s.svc.cluster.local:8443/metrics && exit 0 || sleep 2; done; exit 1"
-							],
+							"args": ["%s"],
 							"securityContext": {
 								"readOnlyRootFilesystem": true,
 								"allowPrivilegeEscalation": false,
@@ -244,7 +241,7 @@ var _ = Describe("Manager", Ordered, func() {
 						}],
 						"serviceAccountName": "%s"
 					}
-				}`, token, metricsServiceName, namespace, serviceAccountName))
+				}`, curlMetricsCommand(token), serviceAccountName))
 			_, err = utils.Run(cmd)
 			Expect(err).NotTo(HaveOccurred(), "Failed to create curl-metrics pod")
 
@@ -393,10 +390,23 @@ spec:
 `, name)
 }
 
+// curlMetricsCommand builds the retry loop the curl-metrics pod runs. It is assembled
+// here rather than inline in the pod override because that override is a raw string
+// literal: a line break inside it would change the JSON, not just the formatting.
+func curlMetricsCommand(token string) string {
+	return fmt.Sprintf("for i in $(seq 1 30); do "+
+		"curl -v -k -H 'Authorization: Bearer %s' "+
+		"https://%s.%s.svc.cluster.local:8443/metrics "+
+		"&& exit 0 || sleep 2; done; exit 1",
+		token, metricsServiceName, namespace)
+}
+
 // serviceAccountToken returns a token for the specified service account in the given namespace.
 // It uses the Kubernetes TokenRequest API to generate a token by directly sending a request
 // and parsing the resulting token from the API response.
 func serviceAccountToken() (string, error) {
+	// nolint:gosec // not a credential: this is an empty TokenRequest body, and the
+	// token it returns comes back in the API response.
 	const tokenRequestRawString = `{
 		"apiVersion": "authentication.k8s.io/v1",
 		"kind": "TokenRequest"
