@@ -562,29 +562,37 @@ func resolveTwoSourceDates(region string) (newer, older string, err error) {
 	defer cancel()
 
 	client := &http.Client{Timeout: resolveProbeTimeout}
-	resolveAsOf := func(daysBack int) (string, error) {
-		asOf := clocktesting.NewFakeClock(time.Now().UTC().AddDate(0, 0, -daysBack))
-		return upgrade.NewGeofabrikResolver(client, compiler.GeofabrikBaseURL, asOf).
-			LatestSourceDate(ctx, region)
+
+	// One day per call, so a day upstream does not serve is skipped instead of
+	// ending the search: LatestSourceDate stops its walk on any transport error,
+	// and a missing day is exactly the slow case that can time out.
+	probeDay := func(daysBack int) (string, bool) {
+		resolver := upgrade.NewGeofabrikResolver(client, compiler.GeofabrikBaseURL,
+			clocktesting.NewFakeClock(time.Now().UTC().AddDate(0, 0, -daysBack)))
+		resolver.ProbeDays = 1
+		date, probeErr := resolver.LatestSourceDate(ctx, region)
+		if probeErr != nil {
+			_, _ = fmt.Fprintf(GinkgoWriter, "no usable extract %d day(s) back: %v\n", daysBack, probeErr)
+			return "", false
+		}
+		return date, true
 	}
 
-	newer, err = resolveAsOf(1)
-	if err != nil {
-		return "", "", fmt.Errorf("resolving a recent extract: %w", err)
-	}
-
-	// Geofabrik skips days, so step back until a different date answers.
-	for daysBack := 2; daysBack <= upgrade.DefaultProbeDays; daysBack++ {
-		older, err = resolveAsOf(daysBack)
-		if err != nil {
-			return "", "", fmt.Errorf("resolving an older extract: %w", err)
+	var found []string
+	for daysBack := 1; daysBack <= upgrade.DefaultProbeDays && len(found) < 2; daysBack++ {
+		date, ok := probeDay(daysBack)
+		if !ok {
+			continue
 		}
-		if older != newer {
-			return newer, older, nil
+		if len(found) == 0 || date != found[0] {
+			found = append(found, date)
 		}
 	}
-	return "", "", fmt.Errorf("only one dated extract for %s within %d days, so the swap has no second dataset",
-		region, upgrade.DefaultProbeDays)
+	if len(found) < 2 {
+		return "", "", fmt.Errorf("found %d dated extract(s) for %s within %d days; the swap needs two",
+			len(found), region, upgrade.DefaultProbeDays)
+	}
+	return found[0], found[1], nil
 }
 
 // routeResponse asks the serving Service for a route from inside the cluster, which
