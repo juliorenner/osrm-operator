@@ -303,8 +303,24 @@ Three further reasons against reaching for VPA first:
    moves the footprint abruptly, which is exactly when a reactive resize is least welcome.
 3. **VPA and HPA collide on CPU** when both drive it.
 
-And VPA needs nothing from us: leave `spec.serving.resources` unset and the operator asserts no
-`resources` field, so a user-owned VPA can own it.
+### How a user-owned VPA coexists with this
+
+VPA and HPA are not wholly exclusive — the documented conflict is both autoscalers acting on the
+*same* metric, so VPA on memory alongside this HPA on CPU is a supported pair. Here they are
+coupled more tightly than that, in one direction: the HPA scales on CPU **utilisation**, which is a
+percentage of the CPU *request*, so a VPA that moves the request moves the HPA's denominator and
+silently changes what `targetCPUUtilizationPercentage` means. VPA on memory only is safe; VPA on CPU
+is not.
+
+Mechanically a VPA never touches the OSRMDeployment, and cannot: its `targetRef` takes a scalable
+workload, not a custom resource, and it does not write the Deployment's pod template either. Its
+admission controller mutates the **pod** at creation and its updater evicts pods so they are
+recreated. So it never collides with the operator's server-side apply on the Deployment. Targeting
+is straightforward — the serving Deployment carries the same name as the OSRMDeployment.
+
+One consequence of rule 15: now that the operator derives `requests.memory` when it is unset,
+"leave `resources` unset and VPA is free" no longer holds for memory. `requests.memory: 0` is the
+opt-out that restores it, and is the supported way to hand memory sizing to a VPA.
 
 ## Placement and memory sizing
 
