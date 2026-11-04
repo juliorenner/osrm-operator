@@ -33,8 +33,8 @@
   anti-affinity is deliberately not the default: it would deadlock every dataset swap, and
   production measurements show a correctly sized memory request already separates them.
 - Under `loadMode: heap`, the operator **derives a memory request of `0.6 × restoreSize`** when the
-  user set none. Measured on a live seven-region deployment, serving RSS is 0.42–0.57 of the
-  compiled dataset across a 28× size span; `0.6` clears every observed peak. Request only, never a
+  user set none. Measured on a live seven-region production deployment, serving RSS is 0.42–0.57 of
+  the compiled dataset across a 28× size span; `0.6` clears every observed peak. Request only, never a
   limit, and an explicit value — including `0` — always wins.
 - The operator-owned HPA carries a **deliberately slow `behavior`** in both directions: one pod per
   600s up (matching the documented snapshot-restore cap) and one pod per 600s down behind a 30-minute
@@ -228,9 +228,12 @@ Numbered, one line each.
    `Resource` metric on `cpu` at `Utilization: targetCPUUtilizationPercentage`, and the `behavior`
    of rule 9.
 6. **Handover.** On the pass that first adds `autoscaling` the operator keeps asserting the *live*
-   replica count and creates the HPA. It omits `replicas` only once the HPA it owns reports
-   `status.desiredReplicas`.
-7. Removing `autoscaling` deletes the owned HPA on the same pass that resumes asserting `replicas`.
+   replica count and creates the HPA. It omits `replicas` only once it has observed, in the live
+   Deployment's `metadata.managedFields`, that a manager other than `osrm-operator-serving` owns
+   `.spec.replicas`.
+7. Removing `autoscaling` deletes the owned HPA **before** resuming assertion of `replicas`, in that
+   order: the apply carries `ForceOwnership`, so asserting the field while a live HPA still drives
+   it would start a fight the operator wins once per reconcile and the HPA undoes in between.
 8. Autoscaling scales on CPU only. Memory is excluded by design, not by omission.
 9. **Both scaling directions are deliberately slow.** Scale up at most one pod per 600s, after a
    120s stabilisation window; scale down at most one pod per 600s, after a 1800s window. The
@@ -326,20 +329,22 @@ So neither load mode shares: `heap` gives each pod its own resident copy, and `m
 
 ### What production actually looks like
 
-Measured on a live seven-region deployment (not this operator — a hand-rolled deployment of the same
-workload), 2026-11-04. Dataset size is `kubelet_volume_stats_used_bytes` on each region's dataset
-volume; peak RSS is `max` of `container_memory_working_set_bytes`:
+Measured 2026-11-04 on a live seven-region deployment — **not** this operator, a hand-rolled
+deployment of the same workload. Its Prometheus holds both a production and a staging copy; every
+figure below is filtered to **production** (14 pods, 2 per region, on 7 nodes). Dataset size is
+`kubelet_volume_stats_used_bytes` on each region's dataset volume; peak RSS is `max` of
+`container_memory_working_set_bytes`:
 
 | Region | Dataset on disk | Peak serving RSS | RSS ÷ disk | Configured request | Request ÷ disk |
 | --- | --- | --- | --- | --- | --- |
-| central-america | 3.50 GiB | 1.84 GiB | 0.53 | 2 GiB | 0.57 |
-| australia-oceania | 4.88 GiB | 2.27 GiB | 0.47 | 2.5 GiB | 0.51 |
-| south-america | 25.15 GiB | 14.32 GiB | 0.57 | 15 GiB | 0.60 |
-| africa | 35.45 GiB | 19.02 GiB | 0.54 | 26 GiB | 0.73 |
-| north-america | 81.39 GiB | 40.45 GiB | 0.50 | 45 GiB | 0.55 |
-| europe | 94.97 GiB | 39.81 GiB | 0.42 | 42 GiB | 0.44 |
-| asia | 97.46 GiB | 53.94 GiB | 0.55 | 57 GiB | 0.59 |
-| | | | **0.42–0.57**<br>mean 0.51 | | **0.44–0.73**<br>mean 0.57 |
+| central-america | 3.46 GiB | 1.84 GiB | 0.53 | 2 GiB | 0.58 |
+| australia-oceania | 4.75 GiB | 2.28 GiB | 0.48 | 2.5 GiB | 0.53 |
+| south-america | 24.75 GiB | 14.19 GiB | 0.57 | 15 GiB | 0.61 |
+| africa | 34.86 GiB | 18.80 GiB | 0.54 | 26 GiB | 0.75 |
+| north-america | 79.86 GiB | 39.90 GiB | 0.50 | 45 GiB | 0.56 |
+| europe | 92.97 GiB | 39.17 GiB | 0.42 | 42 GiB | 0.45 |
+| asia | 95.28 GiB | 53.07 GiB | 0.56 | 57 GiB | 0.60 |
+| | | | **0.42–0.57**<br>mean 0.52 | | **0.45–0.75**<br>mean 0.61 |
 
 **Serving RSS is about half the compiled dataset, and the ratio holds across a 28× span of dataset
 sizes.** `osrm-routed` loads only the `.osrm.*` blocks it needs, not the whole file set, which is why
@@ -355,11 +360,11 @@ this section is about **serving** memory.
 
 Two more facts follow, and they decide the placement design.
 
-**1. A right-sized request already separates same-region pods.** Across ~97 pods there was no node
-with two pods of the *same* region, while 8 nodes carried two or three pods of *different* regions
-(for example `asia` 57 GiB + `australia-oceania` 2.5 GiB, and `africa` 26 GiB +
-`north-america` 45 GiB). Per-node OSRM requests topped out near 70 GiB, so a second `asia` pod — a
-further 57 GiB — cannot fit anywhere, whatever the affinity rules say. The arithmetic does the work.
+**1. A right-sized request already separates same-region pods.** No node carried two pods of the
+*same* region, while 5 of the 7 nodes carried two or three pods of *different* regions. Per-node
+OSRM memory requests reached **71 GiB** on the busiest node (`africa` 26 + `north-america` 45), so a
+second `asia` pod — a further 57 GiB — cannot fit anywhere, whatever the affinity rules say. The
+arithmetic does the work.
 
 **2. Different-region co-location is good and must stay possible.** Those 2–3 pods per node are how
 the cluster is bin-packed. A rule that forbade *any* two OSRM pods from sharing a node would waste a
@@ -416,6 +421,17 @@ operator's apply without `replicas` left it at **7**, with `managedFields` showi
 owning `f:replicas` under subresource `scale`. An HPA scales through that same subresource.
 
 So ordering is load-bearing: **create the HPA, let it take the field, then stop asserting it.**
+
+**Why the gate is `managedFields` and not the HPA's own status.** The obvious gate — wait for the
+owned HPA to report `status.desiredReplicas` — is unsound. The HPA controller writes the Scale
+subresource only when its desired count differs from the current one, but it updates its own status
+either way. So a deployment already sitting at the HPA's target gets `desiredReplicas` populated
+while **nothing** has ever written `.spec.replicas`; the operator would then drop the field with no
+other owner and reset it to 1 — the exact cliff this rule exists to prevent, reached by the rule
+meant to avoid it. Enabling autoscaling on a steady deployment is the common case, not a corner. The
+only question that actually matters is "does another manager own this field", so the rule asks that
+directly. This is reasoned from the controller's write condition and **must be confirmed on Kind**
+in the code PR.
 
 ```mermaid
 stateDiagram-v2
@@ -488,7 +504,8 @@ Invariants, in addition to PR #47's eight and 0005's 9–14:
     written back.
 16. `.spec.replicas` on the serving Deployment has exactly one owner at any time: the operator, or
     the owned HPA. Never neither — that is the reset-to-1 cliff.
-17. A pass that omits `replicas` has already observed the owned HPA reporting `desiredReplicas`.
+17. A pass that omits `replicas` has already observed another field manager owning
+    `.spec.replicas`. The HPA's own status is never the gate.
 18. The operator owns at most one HPA and at most one PDB per OSRMDeployment, both named
     deterministically from the CR and both carrying its controller owner reference.
 19. An HPA or PDB the operator owns is deleted on the pass that stops wanting it. Owner-reference GC
@@ -512,7 +529,8 @@ code moves (A = the served dataset, 5m = `terminalRequeueAfter`).
 | P3 | `replicas: 4` + `autoscaling` | rejected at admission | – | – | – | – | – |
 | P4 | `autoscaling`, nothing served yet | live count | created | – | F `DatasetNotReady` | – | per build |
 | P5 | `autoscaling` added while serving 6 pods | `6` (handover) | created | – | T `Ready` | – | – |
-| P6 | P5, next pass, HPA reports `desiredReplicas` | omitted | reconciled | – | T `Ready` | – | – |
+| P6 | P5, next pass, another manager owns `.spec.replicas` | omitted | reconciled | – | T `Ready` | – | – |
+| P6b | `autoscaling` added at a count the HPA already agrees with, so it never writes Scale | **still asserted** | created | – | T `Ready` | – | – |
 | P7 | `autoscaling` → `replicas: 4` | `4` | deleted | – | T `Ready` | – | – |
 | P8 | `autoscaling` removed, nothing set | `1` | deleted | – | T `Ready` | – | – |
 | P9 | `minReplicas`/`maxReplicas`/target edit | omitted | patched | – | T `Ready` | – | – |
@@ -609,8 +627,13 @@ Kind has none by default — verified — so the runbook section installs it, ot
    memory-based scaling easy to express when it is actively wrong for OSRM.
 6. **Accept the reset-to-1 dip and document it.** Rejected: a capacity cliff at the moment you turn
    on autoscaling is the opposite of a production config surface. Rule 6 costs one extra pass.
-7. **Infer replica ownership from `managedFields`.** Rejected as fragile — it parses another
-   manager's bookkeeping, and the operator can read its own HPA's status instead.
+7. **Gate the handover on the HPA's `status.desiredReplicas` instead of on `managedFields`.** This
+   was the first form of rule 6, and it is wrong: the HPA controller updates its status whether or
+   not it wrote the Scale subresource, so a deployment already at its target reports
+   `desiredReplicas` with nobody owning `.spec.replicas`. Reading `managedFields` means parsing
+   another manager's bookkeeping, which is why it was not the first choice, but it is the only
+   signal that answers the actual question. See
+   [Replica ownership handover](#replica-ownership-handover).
 8. **Operator creates the PriorityClass.** Rejected: cluster-scoped and shared; the same reasoning
    as ADR-0010's platform boundary.
 9. **`topologySpreadConstraints` instead of `affinity`.** Deferred rather than rejected: it is the
@@ -648,9 +671,9 @@ Kind has none by default — verified — so the runbook section installs it, ot
 superseded by an optional field with the same effective behaviour.
 
 **Proposal 0002** — its per-region size table (raw PBF vs compiled `.osrm.*`) is the repo's sizing
-reference, and the measurements here both confirm and correct it. `europe` measured 94.97 GiB on
-disk against its estimated 90–120 GB, but `asia` measured 97.46 GiB against 45–60 GB and
-`north-america` 81.39 GiB against 30–45 GB, so the table runs low for those regions. The code PR
+reference, and the measurements here both confirm and correct it. `europe` measured 92.97 GiB on
+disk against its estimated 90–120 GB, but `asia` measured 95.28 GiB against 45–60 GB and
+`north-america` 79.86 GiB against 30–45 GB, so the table runs low for those regions. The code PR
 should record the measured figures alongside the estimates, and add the line that matters for
 sizing: **serving RSS is roughly half the compiled bytes, not equal to them** — the mistake this
 proposal made first, and the reason the derived request is `0.6×` rather than `1×`.
@@ -731,17 +754,26 @@ namespace, on 2026-10-19.
 
 ### Production measurements
 
-Queried 2026-11-04 against a live seven-region OSRM deployment (~97 pods) via its Prometheus. This
-is **not** a deployment of this operator — it is a hand-rolled deployment of the same workload — so
-it establishes the shape of the problem and the sizing practice, not this operator's own behaviour.
+Queried 2026-11-04 against a live seven-region OSRM deployment via its Prometheus. This is **not** a
+deployment of this operator — it is a hand-rolled deployment of the same workload — so it
+establishes the shape of the problem and real sizing practice, not this operator's own behaviour.
+That Prometheus holds a production and a staging copy; every figure is filtered to
+`routific_env="production"` (14 pods, 2 per region, 7 nodes). The unfiltered numbers differed by
+under 3%, but the filter is what the figures above are taken from.
 
 | Check | Query | Result |
 | --- | --- | --- |
-| Peak memory per region | `max by (region) (container_memory_working_set_bytes{pod=~"osrm-map-.+"})` | 1.84 GiB (central-america) to 53.94 GiB (asia) — the table in [Placement and memory sizing](#placement-and-memory-sizing) |
-| Configured memory request per region | `max by (region) (kube_pod_container_resource_requests{resource="memory"})` | request ÷ peak of **1.05–1.11** across six of seven regions; africa the outlier at 1.37 |
-| Same-region pods per node | `max by (region) (count by (node, region) (…))` | **1 for every region** — no same-region co-location anywhere |
-| Any OSRM pods per node | `count by (node) (…) > 1` | 8 nodes with **2–3** pods, all of *different* regions |
-| Per-node OSRM memory requests | `sum by (node, region) (kube_pod_container_resource_requests{resource="memory"})` | up to **~70 GiB** per node (e.g. africa 26 + australia 2.5 + europe 42) — a second asia pod (+57 GiB) cannot fit, which is why no hard rule is needed |
-| Node allocatable memory | `kube_node_status_allocatable` | **Not retrievable** — node-level series are aggregated away in this Prometheus, so the node size is inferred from the per-node request sums above, not measured |
-| Whether that deployment sets anti-affinity | not determinable from metrics | **Unverified.** The observed separation is consistent with both an explicit rule and the request arithmetic; the arithmetic alone is sufficient for the large regions |
-| `restoreSize` → serving RAM multiplier | not measurable here (that deployment is not operator-built) | **Unverified, and the blocker for Open question 7.** `europe` measured 39.8 GiB against proposal 0002's 90–120 GB compiled estimate |
+| Peak RSS per region | `max by (region) (container_memory_working_set_bytes{…})` | 1.84 GiB (central-america) to 53.07 GiB (asia) |
+| Dataset size per region | `max by (region) (kubelet_volume_stats_used_bytes{persistentvolumeclaim=~"osrm-map-.+"})` | 3.46 GiB to 95.28 GiB — a **28× span** |
+| **RSS ÷ dataset size** | the two above, per region | **0.421–0.573, mean 0.515.** The basis for the `0.6` coefficient |
+| Configured memory request | `max by (region) (kube_pod_container_resource_requests{resource="memory"})` | 0.45–0.75 × dataset size, mean 0.61 — hand-set practice brackets `0.6` |
+| Same-region pods per node | `max by (region) (count by (node, region) (…))` | **1 for every region** — no same-region co-location |
+| Any OSRM pods per node | `count by (node) (…)` | 5 of 7 nodes carry **2–3** pods, all of *different* regions |
+| Per-node memory requests | `topk(3, sum by (node) (…))` | **71, 62, 59.5 GiB** — a second asia pod (+57 GiB) fits nowhere |
+| Peak CPU per pod, 7 days | `max_over_time(rate(container_cpu_usage_seconds_total[5m])[7d:10m])` | 0.003–0.99 cores against requests of 1–2.5 cores: **under 40% of request for the busiest region, under 10% for the other six.** This workload is memory-sized, not CPU-sized |
+| Node allocatable memory | `kube_node_status_allocatable` | **Not retrievable** — node-level series are aggregated away, so node size is inferred from the per-node request sums, not measured |
+| Whether that deployment sets anti-affinity | not determinable from metrics | **Unverified.** The separation is consistent with both an explicit rule and the request arithmetic; the arithmetic alone suffices for the large regions |
+| `restoreSize` → RSS on an operator-built dataset | not measurable there | **Unverified.** Open question 6; this operator's snapshot is PBF-free by construction, so the quantities should match, but it has not been measured |
+| HPA writes Scale only when desired ≠ current | reasoned from the controller's write condition | **Unverified on a cluster.** It is why rule 6 gates on `managedFields`; confirm on Kind in the code PR |
+| A real HPA claims `.spec.replicas` the way the probe's `kubectl scale` did | inferred from the scale-subresource probe | **Partly unverified.** The probe used `kubectl scale`, not a live HPA |
+| 7-day peak CPU understates bursts | 5m rate sampled at 10m over 7d | **Known limitation.** Sub-minute spikes are smoothed away, so the true instantaneous peak is higher than the figures above |
