@@ -1,6 +1,10 @@
 version: "2"
 run:
   allow-parallel-runners: true
+  # Lint the e2e suite too. Its files are behind the `e2e` build tag, so without
+  # this they are invisible to golangci-lint and CI never sees their findings.
+  build-tags:
+    - e2e
 linters:
   default: none
   enable:
