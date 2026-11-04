@@ -133,7 +133,7 @@ spec:
     autoscaling:
       minReplicas: 2
       maxReplicas: 10
-      targetCPUUtilizationPercentage: 70  # default 70
+      targetCPUUtilizationPercentage: 60  # default 60
 
     # ---- shipped in Slice 1, documented here ----
     resources:
@@ -184,7 +184,7 @@ spec:
   maxReplicas: 10
   metrics:
     - type: Resource
-      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 60}}
   behavior:
     scaleUp:
       stabilizationWindowSeconds: 120
@@ -202,7 +202,7 @@ spec:
 | `spec.serving.autoscaling` | optional; must not be set together with `replicas` | present alongside `replicas` | unset; present alone |
 | `.minReplicas` | required in the group; minimum 1 | `0`, unset | `2` |
 | `.maxReplicas` | required in the group; minimum 1; not below `minReplicas` | `maxReplicas: 2` with `minReplicas: 5` | `10` |
-| `.targetCPUUtilizationPercentage` | optional; 1–100; default 70 | `0`, `150` | `70` |
+| `.targetCPUUtilizationPercentage` | optional; 1–100; default 60 | `0`, `150` | `60`, `75` |
 | autoscaling needs a CPU request | CEL: `autoscaling` requires `spec.serving.resources.requests.cpu` | `autoscaling` with no `resources.requests.cpu` | `autoscaling` + `requests.cpu: "2"` |
 | `spec.serving.resources.requests.memory` | optional; no admission rule. Unset under `loadMode: heap` means the operator derives it (rule 15); `0` opts out | | `14Gi`, `0`, unset |
 | `spec.serving.disruptionBudget` | optional; **exactly one** of `minAvailable` / `maxUnavailable` | both set; neither set | `minAvailable: 1`; `maxUnavailable: "25%"` |
@@ -268,6 +268,13 @@ Scaling here is asymmetric in cost, so the `behavior` is asymmetric in caution.
 Kubernetes' own defaults are the opposite of what this workload wants: scale-up may double the pod
 count or add 4 pods every 15 seconds, and scale-down needs only a 300s window. Both are reasonable
 for a cheap stateless pod and wrong for one that restores a disk.
+
+**Why the CPU target defaults to 60, not the conventional 70–80.** It follows from the same slow
+ramp. A trip point at 70% leaves 30% headroom, and rule 9 will not deliver a second pod for at least
+600s — plus the minutes that pod needs to restore its disk and load the graph. On a steep ramp that
+headroom is gone before help arrives, so the target buys runway rather than efficiency. 60% is a
+judgement call, not a measurement: production CPU never approaches either number (see the
+[Verification record](#verification-record)), so no measurement could distinguish them.
 
 This `behavior` is not user-surfaced, so it is effectively mandatory — the operator re-asserts it on
 every apply, so editing the HPA by hand does not stick. That is a deliberate v1 simplification; see
