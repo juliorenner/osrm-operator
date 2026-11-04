@@ -257,7 +257,7 @@ kind-undeploy: ## Remove the operator and CRDs from your Kind cluster.
 	$(MAKE) uninstall ignore-not-found=true
 
 # external-snapshotter version — keep in sync with the client/v8 dependency in go.mod.
-SNAPSHOTTER_VERSION ?= v8.2.0
+SNAPSHOTTER_VERSION ?= v8.6.0
 # csi-driver-host-path provides a snapshot-capable CSI driver + a `csi-hostpath-sc`
 # StorageClass, for local snapshot testing (the default rancher.io/local-path cannot snapshot).
 CSI_HOSTPATH_VERSION ?= v1.15.0
