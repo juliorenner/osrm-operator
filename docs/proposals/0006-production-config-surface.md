@@ -28,6 +28,13 @@
 - The operator stops asserting `.spec.replicas` while the HPA owns it. That handover is ordered, not
   instant: dropping the field with no other owner resets it to `1` (verified), which would be a
   capacity cliff on a live deployment.
+- Serving pods get a **soft** host anti-affinity by default. Two same-region pods on one node cost
+  2× memory with no sharing in this architecture, so they are worth separating — but a **hard**
+  anti-affinity is deliberately not the default: it would deadlock every dataset swap, and
+  production measurements show a correctly sized memory request already separates them.
+- Memory sizing is **documented, not derived.** Measured per-region figures from a real seven-region
+  deployment are recorded as guidance; auto-deriving a request from the dataset size is an open
+  question, because the measurements do not support any single multiplier.
 - No new conditions. Two new `Ready` reasons for foreign-object conflicts.
 - This proposal also **backfills** the fields that already shipped under 0003 (`replicas`,
   `resources`, `nodeSelector`, `tolerations`) so the whole surface is documented in one place.
@@ -39,6 +46,7 @@
 - [API](#api)
 - [Rules](#rules)
 - [Why HPA and not VPA](#why-hpa-and-not-vpa)
+- [Placement and memory sizing](#placement-and-memory-sizing)
 - [Replica ownership handover](#replica-ownership-handover)
 - [Status and reporting](#status-and-reporting)
 - [The reconcile pass](#the-reconcile-pass)
@@ -90,6 +98,8 @@ That is why this proposal spends its surface here.
 - Third-party autoscalers (KEDA, custom or external metrics). Future work, and additive — see
   [Open questions](#open-questions-and-future-work).
 - Tuning the autoscaler. HPA `behavior` (scale-up/scale-down policies) is not surfaced.
+- A hard anti-affinity, or a derived memory request. Both stay the user's to set; see
+  [Placement and memory sizing](#placement-and-memory-sizing).
 - Creating cluster-scoped objects. The operator never creates a PriorityClass.
 - Probes. Proposal 0003 reserved `spec.serving` probes; they stay reserved.
 - Vertical autoscaling as operator API surface. It already works by omission; see Motivation.
@@ -121,7 +131,9 @@ spec:
 
     # ---- shipped in Slice 1, documented here ----
     resources:
-      requests: {cpu: "2", memory: 6Gi}   # cpu request is REQUIRED under autoscaling
+      requests: {cpu: "2", memory: 6Gi}   # cpu request is REQUIRED under autoscaling;
+                                          # size memory per the sizing guidance — it is
+                                          # what keeps two same-region pods off one node
       limits: {memory: 8Gi}
     nodeSelector:
       cloud.google.com/machine-family: n2d
@@ -132,6 +144,8 @@ spec:
     disruptionBudget:
       minAvailable: 1                     # or maxUnavailable, never both
     priorityClassName: routing-critical
+    # declaring podAntiAffinity replaces the soft host-level default (rule 12);
+    # omit this block entirely to keep it
     affinity:
       podAntiAffinity:
         preferredDuringSchedulingIgnoredDuringExecution:
@@ -166,7 +180,7 @@ required and setting both is an error:
 | `spec.serving.disruptionBudget` | optional; **exactly one** of `minAvailable` / `maxUnavailable` | both set; neither set | `minAvailable: 1`; `maxUnavailable: "25%"` |
 | `.minAvailable` / `.maxUnavailable` | int-or-string; a percentage must match `^[0-9]{1,3}%$` and be 0–100 | `"25 %"`, `"120%"`, `-1` | `1`, `"25%"` |
 | `spec.serving.priorityClassName` | optional; max 253 chars; DNS subdomain pattern | `Bad_Name`, `""` | `routing-critical`, `system-cluster-critical` |
-| `spec.serving.affinity` | optional; `corev1.Affinity` pass-through, no added rules | | any valid affinity |
+| `spec.serving.affinity` | optional; `corev1.Affinity` pass-through, no added validation. Leaving `podAntiAffinity` unset gets the soft host anti-affinity default (rule 11) | | any valid affinity |
 
 The CPU-request rule is the one that is easy to miss. An HPA's CPU utilisation target is a
 percentage **of the container's CPU request**. With no request there is nothing to take a percentage
@@ -192,9 +206,16 @@ Numbered, one line each.
 9. `disruptionBudget` set — the operator owns one `policy/v1` PodDisruptionBudget selecting the
    serving pods. Removing the field deletes it.
 10. `affinity` and `priorityClassName` are pass-through onto the pod template.
-11. The operator never creates a PriorityClass. An unknown name fails pod admission, and the cause
+11. When `spec.serving.affinity` declares no `podAntiAffinity`, the operator adds a **preferred**
+    pod anti-affinity on `kubernetes.io/hostname`, weight 100, whose selector matches only this
+    OSRMDeployment's serving pods.
+12. A user-declared `podAntiAffinity` is used as given, with nothing added. The injection is
+    per-section: declaring `nodeAffinity` alone does not cost the anti-affinity default.
+13. The operator adds no **required** anti-affinity and derives no memory request. Both are the
+    user's to set; see [Placement and memory sizing](#placement-and-memory-sizing).
+14. The operator never creates a PriorityClass. An unknown name fails pod admission, and the cause
     appears on the serving Deployment.
-12. Every field in `spec.serving` stays **serving-config** class: an edit rolls the Deployment in
+15. Every field in `spec.serving` stays **serving-config** class: an edit rolls the Deployment in
     place and never triggers a rebuild, an upstream check, or a dataset swap.
 
 ### Why the operator owns the HPA and the PDB but not the PriorityClass
@@ -229,6 +250,73 @@ Three further reasons against reaching for VPA first:
 
 And VPA needs nothing from us: leave `spec.serving.resources` unset and the operator asserts no
 `resources` field, so a user-owned VPA can own it.
+
+## Placement and memory sizing
+
+Two serving pods for the same region on one node cost **2× the memory, with no sharing**. That is
+worse here than general OSRM advice suggests, and it is a consequence of this operator's design, not
+an accident.
+
+The usual way to run many `osrm-routed` workers cheaply is to pre-load the graph with
+`osrm-datastore` into a POSIX shared-memory segment and start each worker with `--shared-memory`, so
+N workers map one copy. That needs `hostIPC: true` and a `hostPath` mount of `/dev/shm`. This
+operator forgoes every part of it:
+
+| Requirement for sharing | This operator |
+| --- | --- |
+| `osrm-datastore` pre-load | not used |
+| `--shared-memory` / `--memory_file` | rejected by the `extraArgs` validation |
+| `hostIPC: true` + `hostPath` `/dev/shm` | would violate the ADR-0005 pod-security baseline |
+| one shared copy of the data | **snapshot-per-pod** — each pod restores its own ephemeral volume |
+
+So neither load mode shares: `heap` gives each pod its own resident copy, and `mmap` maps a
+*distinct* volume per pod, so the page cache holds one copy per pod rather than one per node.
+
+### What production actually looks like
+
+Measured on a live seven-region deployment (not this operator — a hand-rolled deployment of the same
+workload), 2026-11-04. `max` of `container_memory_working_set_bytes` per region, against the
+configured memory request:
+
+| Region | Memory request | Peak working set | Request ÷ peak |
+| --- | --- | --- | --- |
+| central-america | 2 GiB | 1.84 GiB | 1.09 |
+| australia-oceania | 2.5 GiB | 2.27 GiB | 1.10 |
+| south-america | 15 GiB | 14.32 GiB | 1.05 |
+| africa | 26 GiB | 19.02 GiB | 1.37 |
+| europe | 42 GiB | 39.81 GiB | 1.06 |
+| north-america | 45 GiB | 40.45 GiB | 1.11 |
+| asia | 57 GiB | 53.94 GiB | 1.06 |
+
+Two facts follow, and they decide the placement design.
+
+**1. A right-sized request already separates same-region pods.** Across ~97 pods there was no node
+with two pods of the *same* region, while 8 nodes carried two or three pods of *different* regions
+(for example `asia` 57 GiB + `australia-oceania` 2.5 GiB, and `africa` 26 GiB +
+`north-america` 45 GiB). Per-node OSRM requests topped out near 70 GiB, so a second `asia` pod — a
+further 57 GiB — cannot fit anywhere, whatever the affinity rules say. The arithmetic does the work.
+
+**2. Different-region co-location is good and must stay possible.** Those 2–3 pods per node are how
+the cluster is bin-packed. A rule that forbade *any* two OSRM pods from sharing a node would waste a
+large amount of capacity, so the anti-affinity has to select only this deployment's own pods.
+
+### The decision
+
+- The operator adds a **soft** (`preferred`, weight 100) pod anti-affinity on
+  `kubernetes.io/hostname`, selecting only this OSRMDeployment's serving pods. It spreads whenever
+  there is room and never blocks scheduling.
+- The operator adds **no hard rule**, and does not derive a memory request. Sizing guidance is
+  documented in the runbook using the table above; the user sets `resources.requests.memory`.
+- A hard rule stays available through the `affinity` pass-through for anyone who wants it, with the
+  preconditions in [Alternatives](#alternatives-considered).
+
+The two mechanisms cover different failures, which is why neither replaces the other:
+
+| Failure | Prevented by |
+| --- | --- |
+| OOMKill from 2× footprint on an undersized node | a correctly sized memory request |
+| Losing two replicas when one node goes | the soft anti-affinity, plus the PDB |
+| Neither, on a node genuinely large enough for both | nothing needed — co-location is harmless |
 
 ## Replica ownership handover
 
@@ -323,6 +411,13 @@ Invariants, in addition to PR #47's eight and 0005's 9–14:
 19. An HPA or PDB the operator owns is deleted on the pass that stops wanting it. Owner-reference GC
     (ADR-0009) still covers CR deletion; no finalizer is added.
 20. No `spec.serving` edit reaches the dataset side: no rebuild, no upstream check, no swap.
+21. The anti-affinity default is additive and per-section: it is added only when the user declared
+    no `podAntiAffinity`, and no other affinity section is ever read or rewritten.
+22. Every anti-affinity term the operator generates is `preferred`, never `required`, and its
+    selector matches only this OSRMDeployment's own serving pods — never OSRM pods of another
+    region, which must stay free to share a node.
+23. The operator writes no `resources` field the user did not ask for. Memory sizing is guidance,
+    not behaviour.
 
 Scenario table, in the style of PR #47. Every row becomes a `TestDeploy*` test, written before the
 code moves (A = the served dataset, 5m = `terminalRequeueAfter`).
@@ -351,6 +446,17 @@ code moves (A = the served dataset, 5m = `terminalRequeueAfter`).
 | P20 | any `spec.serving` edit during `RollingOut` | per prior | – | – | T `Ready`, F `RollingOut` | – | – |
 | P21 | pre-0006 CR with `replicas: 1` persisted | `1` | none | none | T `Ready` | – | – (empty status diff) |
 
+Placement and sizing rows, which turn on the pod template rather than on the conditions:
+
+| # | Situation | Pod template gets |
+| --- | --- | --- |
+| Q1 | no `affinity` set | the soft host anti-affinity, selector scoped to this deployment |
+| Q2 | `affinity` with `nodeAffinity` only | that `nodeAffinity`, **plus** the soft anti-affinity default |
+| Q3 | `affinity.podAntiAffinity` declared by the user | exactly what the user declared, nothing added |
+| Q4 | `affinity.podAntiAffinity` declared as `required` | the user's required rule, unmodified — the operator does not downgrade it |
+| Q5 | no `resources` set | no `resources` field at all; no derived request |
+| Q6 | `affinity` removed after being set | back to the soft anti-affinity default |
+
 ## Compatibility and rollout
 
 **Removing the `replicas` CRD default is safe.**
@@ -370,6 +476,14 @@ or test has to be edited; see Alternative 1.
 
 **Rollout.** All four new fields are optional and additive; an existing OSRMDeployment reconciles
 with an empty status diff (row P21). Nothing is created until a field asks for it.
+
+**One exception: the anti-affinity default changes the pod template.** Every existing deployment
+gains the soft anti-affinity term on the first reconcile after the upgrade, which is a template
+change, so each one rolls its pods once. The roll is safe rather than merely likely to be safe: the
+operator's own strategy is `maxSurge: 1` / `maxUnavailable: 0`, so a replacement pod must become
+Ready before any serving pod is taken away, and the term is `preferred`, so it cannot make a pod
+unschedulable. The cost is one rollout per deployment at upgrade time, and one extra snapshot
+restore per pod against the per-snapshot/zone/hour cap.
 
 **Cluster prerequisite.** Autoscaling needs a metrics source for CPU (metrics-server or equivalent).
 Kind has none by default — verified — so the runbook section installs it, otherwise the HPA reports
@@ -407,12 +521,43 @@ Kind has none by default — verified — so the runbook section installs it, ot
 9. **`topologySpreadConstraints` instead of `affinity`.** Deferred rather than rejected: it is the
    better spreading primitive, but `affinity` is what the tracking issue asked for and it covers
    anti-affinity. See future work.
+10. **A hard (required) host anti-affinity as the default.** The intuitive answer to the 2×-memory
+    problem, and rejected for two reasons. First, it would deadlock every dataset swap: the operator
+    rolls with `maxSurge: 1` / `maxUnavailable: 0`, so a swap creates an N+1'th pod before
+    terminating any; on a cluster where replicas equals the node count that surge pod has no
+    eligible node, so the rollout stalls into `ProgressDeadlineExceeded` and the proposal's
+    `SwapFailed` path. It also silently caps autoscaling — `maxReplicas` above the node count leaves
+    pods Pending for good. Second, it is not needed: production measurement shows a correctly sized
+    memory request already makes same-region co-location arithmetically impossible, while leaving
+    the useful different-region packing intact. Any hard spreading rule shares the first defect,
+    including `topologySpreadConstraints` with `whenUnsatisfiable: DoNotSchedule`. It stays
+    available through the pass-through; its preconditions are node count > `maxReplicas`, plus one
+    spare node for the surge.
+11. **Deriving the memory request as `5 × spec.storage.size`.** Rejected on the numbers. The "5×"
+    rule of thumb is anchored to the source `.osm.pbf`, and proposal 0002 records compiled
+    `.osrm.*` as itself 2–4× the PBF, so applying 5× to a disk size double-counts that ratio —
+    Germany would request ~100Gi for a pod that needs ~14Gi. `spec.storage.size` is also the wrong
+    input: it is user-declared and over-provisioned (the samples use `2Gi` for Monaco). Deriving
+    from the snapshot's real `restoreSize` is the better idea and is still open — see
+    [Open questions](#open-questions-and-future-work) — but the measurements rule out any single
+    multiplier for now.
+12. **One anti-affinity across all OSRM pods, not just this deployment's.** Rejected: production
+    nodes deliberately carry two or three pods of *different* regions, and forbidding that would
+    waste a large amount of capacity for no benefit. The generated selector is scoped to the
+    deployment's own labels (invariant 22).
 
 ## Impact on earlier proposals and the ADRs
 
 **Proposal 0003** — fills its reserved note that "new serving knobs (HPA, PDB, placement) land under
 `spec.serving`" (line 113). Probes stay reserved. Its `spec.serving.replicas` default of `1` is
 superseded by an optional field with the same effective behaviour.
+
+**Proposal 0002** — its per-region size table (raw PBF vs compiled `.osrm.*`) is the closest thing
+the repo has to sizing data, and this proposal leans on it. The code PR should add one line there
+recording that **compiled size is the right order of magnitude for serving RAM** — currently that
+equivalence is implicit, and it is the fact a reader needs in order to size a memory request. The
+`europe` discrepancy in [Open questions](#open-questions-and-future-work) item 7 belongs there too,
+so the table is not read as more precise than it is.
 
 **ADR-0011 (serving resources via SSA)** — needs an `## Amendment` in the code PR. Its scope
 sentence names "the serving Deployment and Service"; the HPA and the PDB join that set, under the
@@ -464,6 +609,20 @@ reconcile step, and the serving handler keeps owning its pass without logging.
    API surface?
 6. **`spec.storage` edit class** — 0003's open question, unchanged here. A `serveSize` split would
    interact with autoscaling, since every replica restores its own volume.
+7. **Deriving the memory request from `restoreSize`.** The operator knows the snapshot's real size,
+   so it *could* default `resources.requests.memory` instead of leaving sizing to the user. What
+   blocks it is the multiplier: the measurements fit no single factor. `asia` (53.9 GiB) and
+   `north-america` (40.5 GiB) land inside proposal 0002's compiled-size estimates, but `europe`
+   measured 39.8 GiB against an estimated 90–120 GB — a 2–3× gap that is probably a different
+   extract or a different load mode, and cannot be told apart from metrics alone. Settling it needs
+   one dataset built *by this operator*, comparing the VolumeSnapshot's `restoreSize` with the
+   serving pod's peak working set, for one small and one large region. Until then, guidance.
+8. **Sizing guidance under `mmap`.** The measured figures are working-set bytes, which for an
+   mmap'd dataset include reclaimable page cache charged to the cgroup. A request sized like a
+   `heap` pod would over-reserve; what the right number is has not been measured.
+9. **Should anti-affinity use the zone, not the host?** Spreading across zones protects against more
+   than node loss, but it interacts with the per-snapshot/zone restore cap and with cross-zone
+   traffic cost. Host-level is the conservative start.
 
 ## Verification record
 
@@ -477,6 +636,26 @@ namespace, on 2026-10-19.
 | `autoscaling/v2` and `policy/v1` apply configurations exist | listed `client-go@v0.36.1/applyconfigurations/{autoscaling,policy}` | `autoscaling/{v1,v2}`, `policy/{v1,v1beta1}` — ADR-0011's payload rule is satisfiable for both |
 | Kind has no metrics source | `kubectl get deploy -n kube-system metrics-server` | `NotFound` — the runbook section must install one |
 | `spec.serving.replicas` call sites, for Alternative 1's cost | grep over `*.go`, `*.yaml`, `*.md` | 8 `Spec.Serving.Replicas` references across 5 Go files, plus `config/samples/osrm_v1alpha1_osrmdeployment.yaml`, `README.md:93`, and 0005's row T8 |
+| No affinity is set on any generated pod today | grep for `Affinity` over `internal/`, `api/`, `cmd/` | no match — the gap is real, not a regression |
+| Serving pods cannot share a dataset copy | read `datasetVolume` and the `extraArgs` validation | generic ephemeral volume **per pod** restored from the snapshot; `--shared-memory` / `--memory_file` rejected; `hostIPC` would break ADR-0005 |
+| Rollout strategy, for Alternative 10's deadlock | read `BuildServingDeployment` | `maxSurge: 1`, `maxUnavailable: 0` — a swap needs one more schedulable pod than the current count |
 | HPA CPU utilisation is a percentage of the CPU **request** | Kubernetes HPA documentation only | **Unverified on a cluster.** It drives the admission rule for `autoscaling`; confirm in the Kind run |
 | An HPA claims `.spec.replicas` the way the probe's `kubectl scale` did | inferred from the scale-subresource probe above | **Partly unverified.** The probe used `kubectl scale`, not a live HPA; confirm in the Kind run |
 | VPA in-place resize maturity | not checked | **Unverified.** Not relied on — VPA appears only as a rejected alternative |
+
+### Production measurements
+
+Queried 2026-11-04 against a live seven-region OSRM deployment (~97 pods) via its Prometheus. This
+is **not** a deployment of this operator — it is a hand-rolled deployment of the same workload — so
+it establishes the shape of the problem and the sizing practice, not this operator's own behaviour.
+
+| Check | Query | Result |
+| --- | --- | --- |
+| Peak memory per region | `max by (region) (container_memory_working_set_bytes{pod=~"osrm-map-.+"})` | 1.84 GiB (central-america) to 53.94 GiB (asia) — the table in [Placement and memory sizing](#placement-and-memory-sizing) |
+| Configured memory request per region | `max by (region) (kube_pod_container_resource_requests{resource="memory"})` | request ÷ peak of **1.05–1.11** across six of seven regions; africa the outlier at 1.37 |
+| Same-region pods per node | `max by (region) (count by (node, region) (…))` | **1 for every region** — no same-region co-location anywhere |
+| Any OSRM pods per node | `count by (node) (…) > 1` | 8 nodes with **2–3** pods, all of *different* regions |
+| Per-node OSRM memory requests | `sum by (node, region) (kube_pod_container_resource_requests{resource="memory"})` | up to **~70 GiB** per node (e.g. africa 26 + australia 2.5 + europe 42) — a second asia pod (+57 GiB) cannot fit, which is why no hard rule is needed |
+| Node allocatable memory | `kube_node_status_allocatable` | **Not retrievable** — node-level series are aggregated away in this Prometheus, so the node size is inferred from the per-node request sums above, not measured |
+| Whether that deployment sets anti-affinity | not determinable from metrics | **Unverified.** The observed separation is consistent with both an explicit rule and the request arithmetic; the arithmetic alone is sufficient for the large regions |
+| `restoreSize` → serving RAM multiplier | not measurable here (that deployment is not operator-built) | **Unverified, and the blocker for Open question 7.** `europe` measured 39.8 GiB against proposal 0002's 90–120 GB compiled estimate |
