@@ -77,6 +77,62 @@ func (c *CompilerHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 	return JobOutcome{Phase: JobRunning}, nil
 }
 
+// ReclaimPods deletes the finished compile Job's pods, releasing the build PVC
+// they pin: Kubernetes holds kubernetes.io/pvc-protection on a PVC for as long as
+// a pod references it, whatever the pod's phase, so the PVC the controller already
+// deleted cannot finalize until these are gone. The Job object itself is left for
+// its TTL, so a finished build stays visible and alertable.
+//
+// Ownership is verified at both levels before anything is deleted, because a
+// delete cannot be taken back: the job-name label is client-forgeable, so a
+// labeled pod the Job does not control — forged, or left by an earlier same-name
+// Job incarnation — must not be destroyed (ADR-0008's verify-before-adopt rule,
+// the same reason newestFailedPod checks it).
+//
+// Reports whether pods remain to be reclaimed. A delete only asks a pod to go: one
+// can sit Terminating while it still pins the volume, so the caller comes back
+// until a pass finds none left.
+//
+// Called only once a dataset is terminal, which is what makes deleting a failed pod
+// safe: its termination state has already been attributed into the dataset's
+// condition (see attributePolicyFailure).
+func (c *CompilerHandler) ReclaimPods(ctx context.Context, ds *v1alpha1.OSRMDataset) (bool, error) {
+	key := client.ObjectKey{Name: GetCompileJobName(ds.Name), Namespace: ds.Namespace}
+
+	job, exists, err := c.k8s.getJob(ctx, key)
+	if err != nil {
+		return false, fmt.Errorf("retrieving compile job: %w", err)
+	}
+	if !exists || !metav1.IsControlledBy(job, ds) {
+		return false, nil
+	}
+
+	pods, err := c.k8s.listJobPods(ctx, job)
+	if err != nil {
+		return false, fmt.Errorf("listing compile job pods: %w", err)
+	}
+	owned := podsControlledBy(job, pods)
+	if len(owned) == 0 {
+		return false, nil
+	}
+
+	if err := c.k8s.deleteJobPods(ctx, owned); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// podsControlledBy returns only the pods the Job controller-owns.
+func podsControlledBy(job *batchv1.Job, pods []corev1.Pod) []corev1.Pod {
+	owned := make([]corev1.Pod, 0, len(pods))
+	for i := range pods {
+		if metav1.IsControlledBy(&pods[i], job) {
+			owned = append(owned, pods[i])
+		}
+	}
+	return owned
+}
+
 // jobOutcome maps a Job's conditions to a JobOutcome. A Job is terminal only when
 // it carries a JobComplete or JobFailed condition set to True; otherwise it is
 // still running. A JobFailed condition stamped with reason PodFailurePolicy means

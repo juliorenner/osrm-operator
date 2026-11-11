@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/storage"
@@ -58,6 +59,22 @@ func (k *k8sHandler) listJobPods(ctx context.Context, job *batchv1.Job) ([]corev
 		return nil, err
 	}
 	return pods.Items, nil
+}
+
+// deleteJobPods deletes the pods it is given. A pod already gone is not an error:
+// the caller re-lists on a later pass, so a concurrent delete is just a no-op.
+func (k *k8sHandler) deleteJobPods(ctx context.Context, pods []corev1.Pod) error {
+	for i := range pods {
+		// Delete the object that was ownership-checked, not whatever holds its name by
+		// the time the request lands: a UID precondition makes the API server reject the
+		// delete if the pod was replaced in between.
+		precondition := client.Preconditions{UID: &pods[i].UID}
+		if err := k.client.Delete(ctx, &pods[i], precondition); err != nil &&
+			!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("deleting compile pod %s: %w", pods[i].Name, err)
+		}
+	}
+	return nil
 }
 
 // createCompileJob builds and creates the compile Job for the dataset.

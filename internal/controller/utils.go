@@ -31,6 +31,12 @@ import (
 // after this delay to recover once the operator's user fixes it, rather than backing off.
 const terminalRequeueAfter = 5 * time.Minute
 
+// compilePodRetention keeps a finished compile Job's pods around for a while before
+// they are deleted, so a log collector — or a person running kubectl logs — still has
+// them. The window is short because the pods pin the build PVC, and the disk behind
+// it, through kubernetes.io/pvc-protection for as long as they exist.
+const compilePodRetention = time.Hour
+
 // triggerWarningEvent emits a Warning event through the shared recorder shape both
 // reconcilers use (ADR-0001: warning-only events, one helper).
 func triggerWarningEvent(rec events.EventRecorder, obj runtime.Object, reason, msg string) {

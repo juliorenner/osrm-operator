@@ -21,7 +21,7 @@ resources (Job, PVC, VolumeSnapshot) are all in-cluster.
   PVC, and Snapshot automatically. There is **no finalizer** and no `DeletionTimestamp` handling — nothing
   external needs teardown. (This is also why the `osrmdatasets/finalizers` RBAC grant is unused scaffold —
   see ADR-0006.)
-- **One explicit, in-lifecycle deletion: the build PVC, delete-before-`Finished`.** The build PVC is a
+- **Explicit, in-lifecycle deletion: the build PVC, delete-before-`Finished`.** The build PVC is a
   transient scratch volume; once the VolumeSnapshot is `readyToUse` the data is durable and the PVC is
   reclaimed *during* reconcile (`StorageHandler.DeleteBuildPVC`), not left for owner-ref GC. **Ordering is
   deliberate: delete the PVC first, then set `Finished`.** If `Finished` were set first and the delete
@@ -33,6 +33,10 @@ resources (Job, PVC, VolumeSnapshot) are all in-cluster.
   indefinitely. The compile Job is kept for diagnosis (ADR-0004).
 - **Owner refs are set even on the reclaimed PVC**, so if the dataset is deleted mid-build (before the
   explicit delete runs) the PVC is still GC'd.
+- **The compile Job's pods are the second in-lifecycle deletion.** Deleting the build PVC only marks
+  it: Kubernetes pins a PVC while any pod references it, whatever that pod's phase, so the volume is not
+  released until the compile pods are gone. A `Finished` dataset deletes them an hour later. The Job is
+  left to its own TTL, so finished builds stay visible and alertable. See the 2026-11-11 amendment.
 
 ## Consequences
 
@@ -42,6 +46,27 @@ resources (Job, PVC, VolumeSnapshot) are all in-cluster.
 - If a future resource needs external teardown (e.g. an object-store artifact), that's when a finalizer
   becomes justified — add it deliberately (and the matching `finalizers` RBAC), superseding the "no
   finalizers" stance here.
+
+## Amendment (2026-11-11): deleting the build PVC is not the same as freeing the disk
+
+The delete-before-`Finished` ordering below is right, and it is not sufficient. Kubernetes holds
+`kubernetes.io/pvc-protection` on a PVC while any pod still references it, including a pod that
+has already succeeded, so the deleted PVC sat in `Terminating` for as long as the compile Job's
+pods lived — the Job's TTL, seven days. Measured on a Kind cluster: still `Terminating` after
+seven minutes, gone five seconds after the compile pod was deleted. The disk, sized for a whole
+region, was billed for that whole window.
+
+The PVC delete stays where it is. What changed is that a `Finished` dataset now also deletes its
+compile Job's pods an hour later, which is what actually lets the PVC finalize — see ADR-0001's
+2026-11-11 amendment for why that runs post-terminal and how it stays inside the short-circuit.
+
+So the guarantee this ADR makes is precise, and narrower than it looks: the controller *issues*
+the PVC delete before `Finished`, and an hour later it asks the compile pods to go. An hour is
+the expected release window, not a promise — a pod stuck `Terminating` on an unreachable node,
+or a delete the API server refuses, holds the volume for as long as that lasts. The reclaim
+re-checks until it observes no pods left, so it keeps trying rather than giving up, but it
+cannot make a wedged pod leave. Anyone finding a build PVC in `Terminating` should look for a
+surviving compile pod first.
 
 ## References
 

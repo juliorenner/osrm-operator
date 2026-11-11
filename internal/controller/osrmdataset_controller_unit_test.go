@@ -21,6 +21,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
@@ -491,8 +492,12 @@ func TestReconcileTerminalShortCircuit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result != (ctrl.Result{}) {
-		t.Errorf("result = %+v, want no requeue (terminal short-circuit)", result)
+	// The one thing a terminal dataset still does is come back to reclaim its compile
+	// pods (ADR-0001, 2026-11-11 amendment), so a dataset that just finished schedules
+	// the remainder of that window. Everything else stays short-circuited.
+	if result.RequeueAfter <= 0 || result.RequeueAfter > compilePodRetention {
+		t.Errorf("RequeueAfter = %v, want the remainder of the %v pod-retention window",
+			result.RequeueAfter, compilePodRetention)
 	}
 
 	// The pipeline must not re-run: no compile Job and no build PVC recreated.
@@ -907,4 +912,225 @@ func TestReconcileSnapshotConflict(t *testing.T) {
 		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonSnapshotConflict)
 	}
 	assertFinished(t, c, ds, metav1.ConditionFalse)
+}
+
+// finishedDataset returns a dataset already terminal, with Finished stamped
+// finishedAgo in the past — the shape every pass after a build sees.
+func finishedDataset(finishedAgo time.Duration) *osrmv1alpha1.OSRMDataset {
+	ds := unitDataset()
+	ds.Status.Conditions = []metav1.Condition{
+		{
+			Type:               string(osrmv1alpha1.ConditionFinished),
+			Status:             metav1.ConditionTrue,
+			Reason:             string(osrmv1alpha1.ReasonSucceeded),
+			LastTransitionTime: metav1.NewTime(time.Now().Add(-finishedAgo)),
+		},
+	}
+	return ds
+}
+
+// compilePod returns a pod of the dataset's compile Job, matched the way the
+// handler finds them: the job-name label plus the Job as controller owner.
+func compilePod(ds *osrmv1alpha1.OSRMDataset, job *batchv1.Job, name string) *corev1.Pod {
+	controller := true
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: ds.Namespace,
+			Labels:    map[string]string{batchv1.JobNameLabel: compiler.GetCompileJobName(ds.Name)},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID, Controller: &controller,
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodSucceeded},
+	}
+}
+
+func compilePodExists(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset, name string) bool {
+	t.Helper()
+	err := c.Get(context.Background(), types.NamespacedName{Name: name, Namespace: ds.Namespace}, &corev1.Pod{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatalf("unexpected error reading pod: %v", err)
+	}
+	return err == nil
+}
+
+// Inside the retention window the pods stay: a log collector, or a person running
+// kubectl logs, still has them. The pass only schedules its own return.
+func TestReconcileKeepsCompilePodsInsideRetentionWindow(t *testing.T) {
+	ctx := context.Background()
+	ds := finishedDataset(10 * time.Minute)
+	job := succeededJob(ds)
+	pod := compilePod(ds, job, "ds-compile-keep")
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, job, pod).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.RequeueAfter <= 0 || result.RequeueAfter > compilePodRetention {
+		t.Errorf("RequeueAfter = %v, want the remainder of the %v window", result.RequeueAfter, compilePodRetention)
+	}
+	if !compilePodExists(t, c, ds, pod.Name) {
+		t.Error("compile pod was deleted inside the retention window")
+	}
+}
+
+// Past the window the pods go, which is what releases the build PVC they pin.
+func TestReconcileReclaimsCompilePodsAfterRetentionWindow(t *testing.T) {
+	ctx := context.Background()
+	ds := finishedDataset(compilePodRetention + time.Minute)
+	job := succeededJob(ds)
+	pod := compilePod(ds, job, "ds-compile-reclaim")
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, job, pod).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// A delete only asks the pod to go, so the pass polls rather than declaring victory.
+	if result.RequeueAfter <= 0 {
+		t.Errorf("result = %+v, want a requeue until the pods are observed gone", result)
+	}
+	if compilePodExists(t, c, ds, pod.Name) {
+		t.Error("compile pod outlived the retention window")
+	}
+
+	// Second pass: nothing left, so the dataset finally goes quiet.
+	result, err = newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error on the second pass: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue once no pods remain", result)
+	}
+}
+
+// A delete cannot be taken back, so the reclaim must verify ownership and not trust
+// the client-forgeable job-name label: a labeled pod this Job does not control is
+// someone else's workload.
+func TestReconcileReclaimLeavesForeignPodsAlone(t *testing.T) {
+	ctx := context.Background()
+	ds := finishedDataset(compilePodRetention + time.Minute)
+	job := succeededJob(ds)
+
+	ours := compilePod(ds, job, "ds-compile-ours")
+	// Same label, no controller owner at all — a bare pod someone created.
+	orphan := compilePod(ds, job, "someone-elses-pod")
+	orphan.OwnerReferences = nil
+	// Same label, controlled by a different Job that merely reuses the name.
+	foreignJob := succeededJob(ds)
+	foreignJob.UID = "a-different-job"
+	adopted := compilePod(ds, foreignJob, "another-jobs-pod")
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, job, ours, orphan, adopted).
+		Build()
+
+	if _, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if compilePodExists(t, c, ds, ours.Name) {
+		t.Error("the dataset's own compile pod should have been reclaimed")
+	}
+	if !compilePodExists(t, c, ds, orphan.Name) {
+		t.Error("deleted an unowned pod that merely carried the job-name label")
+	}
+	if !compilePodExists(t, c, ds, adopted.Name) {
+		t.Error("deleted a pod controlled by a different Job of the same name")
+	}
+}
+
+// The Job itself is checked too: one this dataset does not control is not ours, and
+// neither are its pods.
+func TestReconcileReclaimIgnoresAForeignJob(t *testing.T) {
+	ctx := context.Background()
+	ds := finishedDataset(compilePodRetention + time.Minute)
+	job := succeededJob(ds)
+	job.OwnerReferences = nil
+	pod := compilePod(ds, job, "not-our-job-pod")
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, job, pod).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue for a Job we do not own", result)
+	}
+	if !compilePodExists(t, c, ds, pod.Name) {
+		t.Error("deleted a pod belonging to a Job this dataset does not control")
+	}
+}
+
+// The invariant the terminal short-circuit exists for: a Finished dataset whose Job
+// has already been collected by its TTL must not rebuild anything. The cleanup
+// carve-out must not become a path back into the build steps.
+func TestReconcileFinishedDatasetNeverRecompiles(t *testing.T) {
+	ctx := context.Background()
+	ds := finishedDataset(compilePodRetention + time.Hour)
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, wffcStorageClass(), defaultSnapshotClass()).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue", result)
+	}
+
+	jobs := &batchv1.JobList{}
+	if err := c.List(ctx, jobs, client.InNamespace(ds.Namespace)); err != nil {
+		t.Fatalf("listing jobs: %v", err)
+	}
+	if len(jobs.Items) != 0 {
+		t.Errorf("a Finished dataset recreated %d compile Job(s)", len(jobs.Items))
+	}
+	pvcs := &corev1.PersistentVolumeClaimList{}
+	if err := c.List(ctx, pvcs, client.InNamespace(ds.Namespace)); err != nil {
+		t.Fatalf("listing pvcs: %v", err)
+	}
+	if len(pvcs.Items) != 0 {
+		t.Errorf("a Finished dataset recreated %d build PVC(s)", len(pvcs.Items))
+	}
 }
