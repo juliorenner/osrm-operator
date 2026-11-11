@@ -61,8 +61,8 @@ func (k *k8sHandler) listJobPods(ctx context.Context, job *batchv1.Job) ([]corev
 	return pods.Items, nil
 }
 
-// deleteJobPods deletes the pods the compile Job created. Pods already gone are
-// not an error: the only caller runs repeatedly until none are left.
+// deleteJobPods deletes the pods it is given. A pod already gone is not an error:
+// the caller re-lists on a later pass, so a concurrent delete is just a no-op.
 func (k *k8sHandler) deleteJobPods(ctx context.Context, pods []corev1.Pod) error {
 	for i := range pods {
 		if err := k.client.Delete(ctx, &pods[i]); err != nil && !apierrors.IsNotFound(err) {

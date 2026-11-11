@@ -67,6 +67,7 @@ const (
 	EventSnapshotFailed            OSRMDatasetEvent = "SnapshotFailed"
 	EventBuildVolumeCleanupFailed  OSRMDatasetEvent = "BuildVolumeCleanupFailed"
 	EventSourceNotFound            OSRMDatasetEvent = "SourceNotFound"
+	EventCompilePodCleanupFailed   OSRMDatasetEvent = "CompilePodCleanupFailed"
 )
 
 // snapshotAPIMissingMsg is the condition message for a cluster without the
@@ -278,14 +279,23 @@ func (r *OSRMDatasetReconciler) reclaimCompilePods(ctx context.Context,
 		return ctrl.Result{RequeueAfter: compilePodRetention - waited}, nil
 	}
 
-	reclaimed, err := r.CompilerHandler.ReclaimPods(ctx, ds)
+	pending, err := r.CompilerHandler.ReclaimPods(ctx, ds)
 	if err != nil {
+		// A terminal dataset writes no status, so the condition every other cleanup
+		// failure sets is not available here — without an event, a missing pods/delete
+		// permission would leak every build's disk with nothing visible on the CR.
+		r.triggerWarningEvent(ds, EventCompilePodCleanupFailed, err.Error())
 		return ctrl.Result{}, fmt.Errorf("reclaiming compile pods: %w", err)
 	}
-	if reclaimed {
-		logf.FromContext(ctx).Info("Deleted the finished compile Job's pods, releasing the build volume")
+	if !pending {
+		return ctrl.Result{}, nil
 	}
-	return ctrl.Result{}, nil
+
+	// Deleted, not yet gone: a pod can sit Terminating — a node that stopped
+	// reporting, say — while it still pins the volume. Poll until a pass finds none,
+	// so a pod that never goes keeps the reclaim trying instead of being forgotten.
+	logf.FromContext(ctx).Info("Deleted the finished compile Job's pods, releasing the build volume")
+	return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
 }
 
 // failBuild records a terminal build failure: the build PVC is reclaimed first, then the

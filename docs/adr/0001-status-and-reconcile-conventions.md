@@ -83,7 +83,16 @@ after `Finished` was stamped. Three rules keep this inside the ADR:
   a test pins that a `Finished` dataset whose Job is already collected creates neither a Job nor
   a PVC.
 - **No status writes.** It returns before the deferred status patch is armed, so a terminal
-  dataset still never writes status.
+  dataset still never writes status. A reclaim that fails therefore has no condition to set, and
+  surfaces as a warning event instead — otherwise a missing `pods/delete` permission would leak
+  every build's disk with nothing visible on the CR.
+- **It repeats until the pods are observed gone.** A delete only asks a pod to leave; one can sit
+  `Terminating` on an unreachable node while it still pins the volume. The pass requeues until it
+  finds none, so a pod that never goes keeps the reclaim trying rather than being forgotten.
+- **Ownership is verified before deleting.** The job-name label is client-forgeable, and a delete
+  cannot be taken back, so both the Job and each pod are checked with `IsControlledBy` first
+  (ADR-0008's verify-before-adopt rule). Without that, a user workload that happened to reuse the
+  name `<dataset>-compile` after the Job's TTL collected the original would have its pods deleted.
 - **The delay is read, not remembered.** The hour is measured from the `Finished` condition's
   `LastTransitionTime`, so a manager that restarts inside the window reclaims on its next wake
   instead of forgetting. The `RequeueAfter` is the normal path, not the guarantee.
@@ -97,6 +106,13 @@ offer that: the status patch is deferred, so no moment inside a pass comes after
 The hour keeps `kubectl logs` and any log collector working for a build that has just finished.
 The Job itself is untouched and still GC'd by its own TTL, so finished builds stay visible and
 alertable.
+
+The trade this makes is deliberate rather than overlooked: the Job survives seven days while its
+pods go after one, so a build that failed overnight is diagnosed from the condition's reason and
+whatever a collector shipped, not from `kubectl logs`. The attributed reason is the part that
+names the fix (`CompileOOMKilled` says to raise `limits.memory`), and it is persisted before any
+pod is deleted. A cluster with no log collector gets one hour; that was accepted knowingly in
+exchange for not holding a region-sized disk for a week.
 
 ## References
 

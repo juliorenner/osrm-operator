@@ -1004,11 +1004,94 @@ func TestReconcileReclaimsCompilePodsAfterRetentionWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result != (ctrl.Result{}) {
-		t.Errorf("result = %+v, want no requeue once the pods are gone", result)
+	// A delete only asks the pod to go, so the pass polls rather than declaring victory.
+	if result.RequeueAfter <= 0 {
+		t.Errorf("result = %+v, want a requeue until the pods are observed gone", result)
 	}
 	if compilePodExists(t, c, ds, pod.Name) {
 		t.Error("compile pod outlived the retention window")
+	}
+
+	// Second pass: nothing left, so the dataset finally goes quiet.
+	result, err = newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error on the second pass: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue once no pods remain", result)
+	}
+}
+
+// A delete cannot be taken back, so the reclaim must verify ownership and not trust
+// the client-forgeable job-name label: a labeled pod this Job does not control is
+// someone else's workload.
+func TestReconcileReclaimLeavesForeignPodsAlone(t *testing.T) {
+	ctx := context.Background()
+	ds := finishedDataset(compilePodRetention + time.Minute)
+	job := succeededJob(ds)
+
+	ours := compilePod(ds, job, "ds-compile-ours")
+	// Same label, no controller owner at all — a bare pod someone created.
+	orphan := compilePod(ds, job, "someone-elses-pod")
+	orphan.OwnerReferences = nil
+	// Same label, controlled by a different Job that merely reuses the name.
+	foreignJob := succeededJob(ds)
+	foreignJob.UID = "a-different-job"
+	adopted := compilePod(ds, foreignJob, "another-jobs-pod")
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, job, ours, orphan, adopted).
+		Build()
+
+	if _, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if compilePodExists(t, c, ds, ours.Name) {
+		t.Error("the dataset's own compile pod should have been reclaimed")
+	}
+	if !compilePodExists(t, c, ds, orphan.Name) {
+		t.Error("deleted an unowned pod that merely carried the job-name label")
+	}
+	if !compilePodExists(t, c, ds, adopted.Name) {
+		t.Error("deleted a pod controlled by a different Job of the same name")
+	}
+}
+
+// The Job itself is checked too: one this dataset does not control is not ours, and
+// neither are its pods.
+func TestReconcileReclaimIgnoresAForeignJob(t *testing.T) {
+	ctx := context.Background()
+	ds := finishedDataset(compilePodRetention + time.Minute)
+	job := succeededJob(ds)
+	job.OwnerReferences = nil
+	pod := compilePod(ds, job, "not-our-job-pod")
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, job, pod).
+		Build()
+
+	result, err := newFakeReconciler(c, s, events.NewFakeRecorder(10)).Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue for a Job we do not own", result)
+	}
+	if !compilePodExists(t, c, ds, pod.Name) {
+		t.Error("deleted a pod belonging to a Job this dataset does not control")
 	}
 }
 
