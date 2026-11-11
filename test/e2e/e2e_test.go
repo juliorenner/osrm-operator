@@ -19,8 +19,10 @@ limitations under the License.
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +32,11 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"k8s.io/apimachinery/pkg/util/rand"
+	clocktesting "k8s.io/utils/clock/testing"
+
+	"github.com/juliorenner/osrm-operator/internal/compiler"
+	"github.com/juliorenner/osrm-operator/internal/upgrade"
 	"github.com/juliorenner/osrm-operator/test/utils"
 )
 
@@ -79,6 +86,11 @@ var _ = Describe("Manager", Ordered, func() {
 	AfterAll(func() {
 		By("cleaning up the curl pod for metrics")
 		cmd := exec.Command("kubectl", "delete", "pod", "curl-metrics", "-n", namespace)
+		_, _ = utils.Run(cmd)
+
+		By("removing the metrics ClusterRoleBinding")
+		cmd = exec.Command("kubectl", "delete", "clusterrolebinding", metricsRoleBindingName,
+			"--ignore-not-found")
 		_, _ = utils.Run(cmd)
 
 		By("undeploying the controller-manager")
@@ -175,6 +187,11 @@ var _ = Describe("Manager", Ordered, func() {
 
 		It("should ensure the metrics endpoint is serving metrics", func() {
 			By("creating a ClusterRoleBinding for the service account to allow access to metrics")
+			// A failed run leaves the cluster behind, because test-e2e aborts before
+			// cleanup-test-e2e. This binding is cluster-scoped, so it outlives the
+			// namespace teardown and would make the next run fail as AlreadyExists.
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "clusterrolebinding",
+				metricsRoleBindingName, "--ignore-not-found"))
 			cmd := exec.Command("kubectl", "create", "clusterrolebinding", metricsRoleBindingName,
 				"--clusterrole=osrm-operator-metrics-reader",
 				fmt.Sprintf("--serviceaccount=%s:%s", namespace, serviceAccountName),
@@ -311,17 +328,7 @@ var _ = Describe("Manager", Ordered, func() {
 			if !CurrentSpecReport().Failed() {
 				return
 			}
-			for _, args := range [][]string{
-				{"describe", "osrmdataset", datasetName, "-n", datasetNamespace},
-				{"get", "pods,pvc,job,volumesnapshot", "-n", datasetNamespace},
-				{"get", "events", "-n", datasetNamespace, "--sort-by=.lastTimestamp"},
-			} {
-				out, err := utils.Run(exec.Command("kubectl", args...))
-				if err != nil {
-					out = err.Error()
-				}
-				_, _ = fmt.Fprintf(GinkgoWriter, "kubectl %s:\n%s\n", strings.Join(args, " "), out)
-			}
+			dumpNamespace(datasetNamespace)
 		})
 
 		It("should clear the build-prereq gate and create the compile Job", func() {
@@ -369,7 +376,322 @@ var _ = Describe("Manager", Ordered, func() {
 				"the controller hit an RBAC denial, so its markers are missing a verb (ADR-0006)")
 		})
 	})
+
+	// These specs build europe/monaco for real — 707KB of source and a 23MB engine
+	// image, so a complete build is seconds of CPU rather than the hours a continent
+	// would take. That buys the coverage the Compiling specs above cannot reach: a
+	// finished snapshot, pods actually answering /route, and a swap between two
+	// datasets. The cost is a dependency on download.geofabrik.de being reachable.
+	Context("real build", Ordered, func() {
+		const buildNamespace = "osrm-e2e-build"
+		const deploymentName = "e2e-serving"
+		const datasetName = "e2e-build"
+
+		// Geofabrik keeps dated extracts for about a week, so the dates cannot be
+		// literals: a hardcoded one turns into SourceNotFound within days. Both are
+		// resolved against upstream when the suite runs.
+		var latestDate, previousDate string
+		var createdBuildNamespace bool
+
+		BeforeAll(func() {
+			By("resolving the dates upstream actually serves")
+			var err error
+			latestDate, previousDate, err = resolveTwoSourceDates(buildRegion)
+			Expect(err).NotTo(HaveOccurred(),
+				"could not resolve two dated extracts for %s; upstream may be unreachable", buildRegion)
+			_, _ = fmt.Fprintf(GinkgoWriter, "resolved sourceDates: latest=%s previous=%s\n",
+				latestDate, previousDate)
+
+			By("creating the build namespace")
+			cmd := exec.Command("kubectl", "create", "ns", buildNamespace)
+			_, err = utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred(), "Failed to create the build namespace")
+			createdBuildNamespace = true
+		})
+
+		AfterAll(func() {
+			if !createdBuildNamespace {
+				return
+			}
+			By("removing the build namespace")
+			cmd := exec.Command("kubectl", "delete", "ns", buildNamespace, "--ignore-not-found")
+			_, _ = utils.Run(cmd)
+		})
+
+		AfterEach(func() {
+			if !CurrentSpecReport().Failed() {
+				return
+			}
+			dumpNamespace(buildNamespace)
+		})
+
+		It("should build a dataset through to a ready snapshot", func() {
+			By("applying an OSRMDataset pinned to the newest upstream date")
+			applyManifest(buildNamespace, buildDatasetManifest(datasetName, latestDate))
+
+			By("waiting for the build to finish")
+			Eventually(func(g Gomega) {
+				g.Expect(conditionReason(g, buildNamespace, "osrmdataset", datasetName, "Ready")).
+					To(Equal("Succeeded"), "build did not succeed; see the compile Job's logs")
+				g.Expect(conditionStatus(g, buildNamespace, "osrmdataset", datasetName, "Finished")).
+					To(Equal("True"))
+			}, buildTimeout, 5*time.Second).Should(Succeed())
+
+			By("verifying the snapshot is ready to use")
+			Eventually(func(g Gomega) {
+				out := kubectlOut(g, "get", "volumesnapshot", "-n", buildNamespace,
+					"-l", "osrm.juliorenner/dataset="+datasetName,
+					"-o", "jsonpath={.items[*].status.readyToUse}")
+				g.Expect(out).To(Equal("true"), "the dataset's VolumeSnapshot is not readyToUse")
+			}, 5*time.Minute, 5*time.Second).Should(Succeed())
+
+			// ADR-0009 orders the build PVC's delete before Finished, and that ordering is
+			// what this asserts. The object itself outlives the assertion: Kubernetes holds
+			// kubernetes.io/pvc-protection while the compile pod exists, and the pod lives
+			// as long as its Job, so the PVC stays Terminating for the Job's TTL. Asserting
+			// the deletionTimestamp checks the part the operator controls.
+			By("verifying the build PVC was marked for deletion before Finished")
+			Eventually(func(g Gomega) {
+				out := kubectlOut(g, "get", "pvc", "-n", buildNamespace,
+					"-l", "osrm.juliorenner/dataset="+datasetName,
+					"-o", "jsonpath={.items[*].metadata.deletionTimestamp}")
+				g.Expect(out).NotTo(BeEmpty(),
+					"the build PVC was never deleted, so the disk behind it leaks (ADR-0009)")
+			}, 2*time.Minute, 5*time.Second).Should(Succeed())
+		})
+
+		It("should serve routes from the finished dataset", func() {
+			By("applying an OSRMDeployment on the same date")
+			applyManifest(buildNamespace, buildDeploymentManifest(deploymentName, latestDate))
+
+			By("waiting for the deployment to report Ready")
+			Eventually(func(g Gomega) {
+				g.Expect(conditionStatus(g, buildNamespace, "osrmdeployment", deploymentName, "Ready")).
+					To(Equal("True"))
+			}, buildTimeout, 5*time.Second).Should(Succeed())
+
+			By("verifying the serving Deployment and Service exist")
+			Eventually(func(g Gomega) {
+				ready := kubectlOut(g, "get", "deployment", deploymentName, "-n", buildNamespace,
+					"-o", "jsonpath={.status.readyReplicas}")
+				g.Expect(ready).To(Equal("1"), "no serving pod is ready")
+			}, 5*time.Minute, 5*time.Second).Should(Succeed())
+			out, err := utils.Run(exec.Command("kubectl", "get", "service", deploymentName,
+				"-n", buildNamespace, "-o", "jsonpath={.spec.type}"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(Equal("ClusterIP"), "the Service should stay ClusterIP (ADR-0010)")
+
+			By("asking the serving pods for a real route")
+			Eventually(func(g Gomega) {
+				g.Expect(routeResponse(buildNamespace, deploymentName)).To(ContainSubstring(`"code":"Ok"`),
+					"osrm-routed did not answer the route request")
+			}, 5*time.Minute, 10*time.Second).Should(Succeed())
+		})
+
+		It("should swap to a second dataset and collect the superseded one", func() {
+			By("recording the dataset currently served")
+			servedBefore, err := utils.Run(exec.Command("kubectl", "get", "osrmdeployment", deploymentName,
+				"-n", buildNamespace, "-o", "jsonpath={.status.served.dataset}"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(servedBefore).NotTo(BeEmpty(), "nothing is served yet, so there is no swap to make")
+
+			By("repointing the deployment at the previous date")
+			_, err = utils.Run(exec.Command("kubectl", "patch", "osrmdeployment", deploymentName,
+				"-n", buildNamespace, "--type=merge",
+				"-p", fmt.Sprintf(`{"spec":{"dataset":{"sourceDate":%q}}}`, previousDate)))
+			Expect(err).NotTo(HaveOccurred(), "Failed to patch the sourceDate")
+
+			By("waiting for the swap to complete")
+			Eventually(func(g Gomega) {
+				g.Expect(conditionStatus(g, buildNamespace, "osrmdeployment", deploymentName,
+					"DatasetUpToDate")).To(Equal("True"), "the swap did not complete")
+				served := kubectlOut(g, "get", "osrmdeployment", deploymentName, "-n", buildNamespace,
+					"-o", "jsonpath={.status.served.sourceDate}")
+				g.Expect(served).To(Equal(previousDate), "the pods still serve the old date")
+			}, buildTimeout, 5*time.Second).Should(Succeed())
+
+			By("verifying the superseded dataset was collected")
+			Eventually(func(g Gomega) {
+				out := kubectlOut(g, "get", "osrmdataset", "-n", buildNamespace,
+					"-o", "jsonpath={.items[*].metadata.name}")
+				g.Expect(out).NotTo(ContainSubstring(servedBefore),
+					"the superseded dataset was not garbage-collected")
+			}, 5*time.Minute, 5*time.Second).Should(Succeed())
+
+			By("asking the swapped pods for a route")
+			Eventually(func(g Gomega) {
+				g.Expect(routeResponse(buildNamespace, deploymentName)).To(ContainSubstring(`"code":"Ok"`))
+			}, 5*time.Minute, 10*time.Second).Should(Succeed())
+		})
+	})
 })
+
+const (
+	// buildRegion is the smallest Geofabrik extract that still routes: ~707KB, so a
+	// full osrm-extract/osrm-contract cycle is seconds rather than hours.
+	buildRegion = "europe/monaco"
+
+	// buildTimeout covers a download, a compile, a snapshot and a rollout. Generous
+	// because a cold run also pulls the engine image onto the node.
+	buildTimeout = 15 * time.Minute
+
+	// routeQuery is two points inside Monaco, so a successful build can answer it.
+	routeQuery = "/route/v1/driving/7.4197,43.7312;7.4256,43.7384?overview=false"
+
+	// resolveProbeTimeout bounds one upstream probe. Well above the sub-second a
+	// present extract takes, because a probe that misses is answered far more slowly
+	// and a timeout aborts the whole resolution rather than trying the next day.
+	resolveProbeTimeout = 60 * time.Second
+
+	// resolveBudget bounds resolving both dates, however many probes that takes.
+	resolveBudget = 5 * time.Minute
+)
+
+// resolveTwoSourceDates returns two dated extracts upstream actually serves: the
+// newer one the build and serving specs use, and an older one the swap spec moves
+// to. It reuses the operator's own resolver rather than probing upstream again.
+//
+// Both resolutions start a day in the past, not today. Geofabrik answers a request
+// for a file that exists in well under a second but takes tens of seconds to answer
+// one that does not, and today's extract is usually not published yet — so starting
+// at today means the first probe is the slow case every time. Starting at yesterday
+// makes the common path two fast requests, which also keeps this suite's load on a
+// free service to a minimum.
+func resolveTwoSourceDates(region string) (newer, older string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), resolveBudget)
+	defer cancel()
+
+	client := &http.Client{Timeout: resolveProbeTimeout}
+
+	// One day per call, so a day upstream does not serve is skipped instead of
+	// ending the search: LatestSourceDate stops its walk on any transport error,
+	// and a missing day is exactly the slow case that can time out.
+	probeDay := func(daysBack int) (string, bool) {
+		resolver := upgrade.NewGeofabrikResolver(client, compiler.GeofabrikBaseURL,
+			clocktesting.NewFakeClock(time.Now().UTC().AddDate(0, 0, -daysBack)))
+		resolver.ProbeDays = 1
+		date, probeErr := resolver.LatestSourceDate(ctx, region)
+		if probeErr != nil {
+			_, _ = fmt.Fprintf(GinkgoWriter, "no usable extract %d day(s) back: %v\n", daysBack, probeErr)
+			return "", false
+		}
+		return date, true
+	}
+
+	var found []string
+	for daysBack := 1; daysBack <= upgrade.DefaultProbeDays && len(found) < 2; daysBack++ {
+		date, ok := probeDay(daysBack)
+		if !ok {
+			continue
+		}
+		if len(found) == 0 || date != found[0] {
+			found = append(found, date)
+		}
+	}
+	if len(found) < 2 {
+		return "", "", fmt.Errorf("found %d dated extract(s) for %s within %d days; the swap needs two",
+			len(found), region, upgrade.DefaultProbeDays)
+	}
+	return found[0], found[1], nil
+}
+
+// routeResponse asks the serving Service for a route from inside the cluster, which
+// is the only way to reach a ClusterIP (ADR-0010 keeps ingress out of the operator).
+func routeResponse(ns, name string) (string, error) {
+	url := fmt.Sprintf("http://%s.%s.svc.cluster.local%s", name, ns, routeQuery)
+	cmd := exec.Command("kubectl", "run", "route-check-"+rand.String(5),
+		"-n", ns, "--rm", "--attach", "--restart=Never", "--quiet",
+		"--image=curlimages/curl:8.11.1", "--command", "--",
+		"curl", "-sS", "--max-time", "20", url)
+	return utils.Run(cmd)
+}
+
+// applyManifest writes a manifest to a temp file and applies it, so a failure names
+// a file a reader can open rather than a here-doc.
+func applyManifest(ns, manifest string) {
+	path := filepath.Join(GinkgoT().TempDir(), "manifest.yaml")
+	ExpectWithOffset(1, os.WriteFile(path, []byte(manifest), os.FileMode(0o644))).To(Succeed())
+	_, err := utils.Run(exec.Command("kubectl", "apply", "-n", ns, "-f", path))
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to apply manifest:\n%s", manifest)
+}
+
+// kubectlOut runs kubectl inside an Eventually block, failing that attempt rather
+// than the spec so the poll keeps going while a resource is still appearing.
+func kubectlOut(g Gomega, args ...string) string {
+	out, err := utils.Run(exec.Command("kubectl", args...))
+	g.Expect(err).NotTo(HaveOccurred())
+	return out
+}
+
+// conditionStatus reads one condition's status (True/False) off any of our kinds.
+func conditionStatus(g Gomega, ns, kind, name, condition string) string {
+	return kubectlOut(g, "get", kind, name, "-n", ns, "-o",
+		fmt.Sprintf("jsonpath={.status.conditions[?(@.type=='%s')].status}", condition))
+}
+
+// conditionReason reads one condition's reason, which carries the verdict our
+// conventions put the detail in (ADR-0001).
+func conditionReason(g Gomega, ns, kind, name, condition string) string {
+	return kubectlOut(g, "get", kind, name, "-n", ns, "-o",
+		fmt.Sprintf("jsonpath={.status.conditions[?(@.type=='%s')].reason}", condition))
+}
+
+// dumpNamespace prints what a reader needs to diagnose a failed build: the objects,
+// their events, and the compile Job's logs.
+func dumpNamespace(ns string) {
+	for _, args := range [][]string{
+		{"get", "osrmdataset,osrmdeployment,pods,pvc,job,volumesnapshot,deployment,svc", "-n", ns},
+		{"describe", "osrmdataset", "-n", ns},
+		{"describe", "osrmdeployment", "-n", ns},
+		{"get", "events", "-n", ns, "--sort-by=.lastTimestamp"},
+		{"logs", "-n", ns, "-l", "app.kubernetes.io/name=osrm", "--all-containers", "--tail=100"},
+	} {
+		out, err := utils.Run(exec.Command("kubectl", args...))
+		if err != nil {
+			out = err.Error()
+		}
+		_, _ = fmt.Fprintf(GinkgoWriter, "kubectl %s:\n%s\n", strings.Join(args, " "), out)
+	}
+}
+
+// buildDatasetManifest returns a standalone OSRMDataset for a real compile.
+func buildDatasetManifest(name, sourceDate string) string {
+	return fmt.Sprintf(`apiVersion: osrm.juliorenner/v1alpha1
+kind: OSRMDataset
+metadata:
+  name: %s
+spec:
+  region: %q
+  profile: "car"
+  sourceDate: %q
+  storage:
+    storageClassName: csi-hostpath-sc
+    snapshotClassName: csi-hostpath-snapclass
+    size: 2Gi
+`, name, buildRegion, sourceDate)
+}
+
+// buildDeploymentManifest returns an OSRMDeployment serving one replica of the
+// dataset for sourceDate.
+func buildDeploymentManifest(name, sourceDate string) string {
+	return fmt.Sprintf(`apiVersion: osrm.juliorenner/v1alpha1
+kind: OSRMDeployment
+metadata:
+  name: %s
+spec:
+  dataset:
+    region: %q
+    profile: "car"
+    backendVersion: "v6.0.0"
+    sourceDate: %q
+  serving:
+    replicas: 1
+  storage:
+    storageClassName: csi-hostpath-sc
+    snapshotClassName: csi-hostpath-snapclass
+    size: 2Gi
+`, name, buildRegion, sourceDate)
+}
 
 // datasetManifest returns an OSRMDataset that references the snapshot-capable storage
 // `make kind-install-snapshot` provisions. The size is the smallest the build PVC needs,
