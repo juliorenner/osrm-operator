@@ -67,6 +67,37 @@ it when no schedule is set. `releaseSwapVerdict` is the one named exception to `
 being that condition's only writer: a tick moves the target without a spec generation change, so
 the controller forgets a persisted `SwapFailed` on that pass and step 4 rewrites the condition.
 
+## Amendment (2026-11-11): a terminal dataset still reclaims its compile pods
+
+"Inert until deleted" was too strong in one place. Kubernetes holds
+`kubernetes.io/pvc-protection` on a PVC while any pod references it, whatever that pod's
+phase, so the build PVC the controller deletes before `Finished` cannot finalize while the
+compile Job's pods exist — and they exist for the Job's TTL. The disk the delete was meant to
+free stayed allocated for days.
+
+So a `Finished` OSRMDataset now does exactly one thing: delete its compile Job's pods, an hour
+after `Finished` was stamped. Three rules keep this inside the ADR:
+
+- **One action, nothing else.** The carve-out deletes pods and returns. It never falls through
+  to the build steps, so the "recompile after Job TTL" bug the short-circuit fixed stays fixed;
+  a test pins that a `Finished` dataset whose Job is already collected creates neither a Job nor
+  a PVC.
+- **No status writes.** It returns before the deferred status patch is armed, so a terminal
+  dataset still never writes status.
+- **The delay is read, not remembered.** The hour is measured from the `Finished` condition's
+  `LastTransitionTime`, so a manager that restarts inside the window reclaims on its next wake
+  instead of forgetting. The `RequeueAfter` is the normal path, not the guarantee.
+
+Deleting the pods post-terminal rather than in the failing pass is deliberate. Reading
+`Finished=True` back from the API server proves the attributed failure reason
+(`CompileOOMKilled`, `SourceNotFound`) was persisted, so the pod — the only source of that
+attribution — is never destroyed before the diagnosis is durable. An in-pass delete could not
+offer that: the status patch is deferred, so no moment inside a pass comes after the write.
+
+The hour keeps `kubectl logs` and any log collector working for a build that has just finished.
+The Job itself is untouched and still GC'd by its own TTL, so finished builds stay visible and
+alertable.
+
 ## References
 
 - `internal/controller/osrmdataset_controller.go` (`Reconcile`, `setReady`, `isTerminal`, the deferred patch).

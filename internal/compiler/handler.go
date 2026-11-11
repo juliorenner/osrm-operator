@@ -77,6 +77,37 @@ func (c *CompilerHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 	return JobOutcome{Phase: JobRunning}, nil
 }
 
+// ReclaimPods deletes the finished compile Job's pods, releasing the build PVC
+// they pin: Kubernetes holds kubernetes.io/pvc-protection on a PVC for as long as
+// a pod references it, whatever the pod's phase, so the PVC the controller already
+// deleted cannot finalize until these are gone. The Job object itself is left for
+// its TTL, so a finished build stays visible and alertable.
+//
+// Reports whether any pod was deleted so the caller can tell a reclaim from a
+// no-op. Called only once a dataset is terminal, which is what makes deleting a
+// failed pod safe: its termination state has already been attributed into the
+// dataset's condition (see attributePolicyFailure).
+func (c *CompilerHandler) ReclaimPods(ctx context.Context, ds *v1alpha1.OSRMDataset) (bool, error) {
+	key := client.ObjectKey{Name: GetCompileJobName(ds.Name), Namespace: ds.Namespace}
+
+	job, exists, err := c.k8s.getJob(ctx, key)
+	if err != nil {
+		return false, fmt.Errorf("retrieving compile job: %w", err)
+	}
+	if !exists {
+		return false, nil
+	}
+
+	pods, err := c.k8s.listJobPods(ctx, job)
+	if err != nil {
+		return false, fmt.Errorf("listing compile job pods: %w", err)
+	}
+	if len(pods) == 0 {
+		return false, nil
+	}
+	return true, c.k8s.deleteJobPods(ctx, pods)
+}
+
 // jobOutcome maps a Job's conditions to a JobOutcome. A Job is terminal only when
 // it carries a JobComplete or JobFailed condition set to True; otherwise it is
 // still running. A JobFailed condition stamped with reason PodFailurePolicy means

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
@@ -87,10 +88,12 @@ const compileOOMKilledMsg = "Compile job failed: the compile container was OOMKi
 // the controller can update the owner's finalizers subresource. See ADR-0006.
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create
-// pods (read-only) let the controller attribute a compile Job failure stamped with the
-// podFailurePolicy reason: every fail-fast rule shares that Job reason, so the cause is read
-// from the newest failed pod's container termination states (source extract missing vs OOMKilled).
-// +kubebuilder:rbac:groups="",resources=pods,verbs=list
+// pods let the controller attribute a compile Job failure stamped with the podFailurePolicy
+// reason: every fail-fast rule shares that Job reason, so the cause is read from the newest
+// failed pod's container termination states (source extract missing vs OOMKilled). Delete is
+// for reclaiming those pods once the dataset is terminal, which releases the build PVC they
+// pin. Still no watch: a cached pod read would start a cluster-wide informer this RBAC forbids.
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list;delete
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshotclasses,verbs=get;list;watch
@@ -119,12 +122,13 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	// Terminal short-circuit: once the dataset is Finished — either a successful build
 	// (Ready, build PVC reclaimed) or a non-retried failure (e.g. SourceNotFound) — the
-	// controller has nothing left to do. Return before arming the deferred status patch so a
-	// terminal dataset does no work and no writes. This absorbs the self-wakes from the
-	// Owns(PVC)/Owns(Job) deletes and the compile Job's TTL expiry — including a failed Job's
-	// TTL, which would otherwise re-trigger a compile.
-	if meta.IsStatusConditionTrue(ds.Status.Conditions, string(osrmv1alpha1.ConditionFinished)) {
-		return ctrl.Result{}, nil
+	// controller runs one last cleanup and nothing else. Return before arming the deferred
+	// status patch so a terminal dataset writes no status. This absorbs the self-wakes from
+	// the Owns(PVC)/Owns(Job) deletes and the compile Job's TTL expiry — including a failed
+	// Job's TTL, which would otherwise re-trigger a compile.
+	if finished := meta.FindStatusCondition(ds.Status.Conditions,
+		string(osrmv1alpha1.ConditionFinished)); finished != nil && finished.Status == metav1.ConditionTrue {
+		return r.reclaimCompilePods(ctx, ds, finished.LastTransitionTime.Time)
 	}
 
 	statusBase := client.MergeFrom(ds.DeepCopy())
@@ -256,6 +260,32 @@ func (r *OSRMDatasetReconciler) reclaimBuildPVC(ctx context.Context, ds *osrmv1a
 		return fmt.Errorf("deleting build PVC: %w", err)
 	}
 	return nil
+}
+
+// reclaimCompilePods is the one piece of work a terminal dataset still does: it frees
+// the build PVC that the finished compile Job's pods pin. It runs post-terminal rather
+// than in the pass that fails the build, and that ordering is the point — reading
+// Finished=True back from the API server proves the attributed failure reason
+// (CompileOOMKilled, SourceNotFound) was persisted, so deleting the pod cannot lose
+// the only copy of the diagnosis. Deleting it in-pass could: the status patch is
+// deferred, so no in-pass moment comes after the write.
+//
+// The delay is measured from the condition rather than held in memory, so a manager
+// that restarts inside the window still reclaims on its next wake instead of forgetting.
+func (r *OSRMDatasetReconciler) reclaimCompilePods(ctx context.Context,
+	ds *osrmv1alpha1.OSRMDataset, finishedAt time.Time) (ctrl.Result, error) {
+	if waited := time.Since(finishedAt); waited < compilePodRetention {
+		return ctrl.Result{RequeueAfter: compilePodRetention - waited}, nil
+	}
+
+	reclaimed, err := r.CompilerHandler.ReclaimPods(ctx, ds)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("reclaiming compile pods: %w", err)
+	}
+	if reclaimed {
+		logf.FromContext(ctx).Info("Deleted the finished compile Job's pods, releasing the build volume")
+	}
+	return ctrl.Result{}, nil
 }
 
 // failBuild records a terminal build failure: the build PVC is reclaimed first, then the

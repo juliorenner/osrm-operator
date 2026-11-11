@@ -43,6 +43,23 @@ resources (Job, PVC, VolumeSnapshot) are all in-cluster.
   becomes justified — add it deliberately (and the matching `finalizers` RBAC), superseding the "no
   finalizers" stance here.
 
+## Amendment (2026-11-11): deleting the build PVC is not the same as freeing the disk
+
+The delete-before-`Finished` ordering below is right, and it is not sufficient. Kubernetes holds
+`kubernetes.io/pvc-protection` on a PVC while any pod still references it, including a pod that
+has already succeeded, so the deleted PVC sat in `Terminating` for as long as the compile Job's
+pods lived — the Job's TTL, seven days. Measured on a Kind cluster: still `Terminating` after
+seven minutes, gone five seconds after the compile pod was deleted. The disk, sized for a whole
+region, was billed for that whole window.
+
+The PVC delete stays where it is. What changed is that a `Finished` dataset now also deletes its
+compile Job's pods an hour later, which is what actually lets the PVC finalize — see ADR-0001's
+2026-11-11 amendment for why that runs post-terminal and how it stays inside the short-circuit.
+
+So the guarantee this ADR makes is precise: the controller *issues* the delete before `Finished`,
+and the volume is released about an hour after the build ends rather than immediately. Anyone
+finding a build PVC in `Terminating` should look for a surviving compile pod first.
+
 ## References
 
 - `controllerutil.SetControllerReference` in every `Build*` func (`internal/*/kubernetes.go`);
