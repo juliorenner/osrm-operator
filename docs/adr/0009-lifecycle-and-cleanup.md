@@ -33,6 +33,10 @@ resources (Job, PVC, VolumeSnapshot) are all in-cluster.
   indefinitely. The compile Job is kept for diagnosis (ADR-0004).
 - **Owner refs are set even on the reclaimed PVC**, so if the dataset is deleted mid-build (before the
   explicit delete runs) the PVC is still GC'd.
+- **The compile Job's pods are the second in-lifecycle deletion.** Deleting the build PVC only marks
+  it: Kubernetes pins a PVC while any pod references it, whatever that pod's phase, so the volume is not
+  released until the compile pods are gone. A `Finished` dataset deletes them an hour later. The Job is
+  left to its own TTL, so finished builds stay visible and alertable. See the 2026-11-11 amendment.
 
 ## Consequences
 
