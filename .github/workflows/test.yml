@@ -37,3 +37,9 @@ jobs:
           fail_ci_if_error: false
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+      # Last, so a run that trips the floor has still reported its coverage: a failing
+      # step skips the rest of the job, and the PRs that need the report most are
+      # exactly the ones that would lose it. Reads the profile the test step wrote.
+      - name: Check coverage floor
+        run: make cover-check
