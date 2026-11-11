@@ -65,7 +65,12 @@ func (k *k8sHandler) listJobPods(ctx context.Context, job *batchv1.Job) ([]corev
 // the caller re-lists on a later pass, so a concurrent delete is just a no-op.
 func (k *k8sHandler) deleteJobPods(ctx context.Context, pods []corev1.Pod) error {
 	for i := range pods {
-		if err := k.client.Delete(ctx, &pods[i]); err != nil && !apierrors.IsNotFound(err) {
+		// Delete the object that was ownership-checked, not whatever holds its name by
+		// the time the request lands: a UID precondition makes the API server reject the
+		// delete if the pod was replaced in between.
+		precondition := client.Preconditions{UID: &pods[i].UID}
+		if err := k.client.Delete(ctx, &pods[i], precondition); err != nil &&
+			!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 			return fmt.Errorf("deleting compile pod %s: %w", pods[i].Name, err)
 		}
 	}

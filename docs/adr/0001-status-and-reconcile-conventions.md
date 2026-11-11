@@ -21,9 +21,10 @@ stop reconciling entirely, and status writes to be diff-based rather than full o
 - **Single status-writing chokepoint.** `setReady(status, reason, msg)` is the only place that writes the
   `Ready` condition, and it derives the `Finished` condition from the same `(status, reason)` in the same
   call — so the two can never drift. A helper (`isTerminal`) maps reason → terminal.
-- **Terminal short-circuit.** At the top of `Reconcile`, once `Finished=True`, return immediately (before
-  arming the status patch). A finished resource does no work and no writes; this also absorbs self-wakes
-  from `Owns()` deletes and Job TTL expiry.
+- **Terminal short-circuit.** At the top of `Reconcile`, once `Finished=True`, return before arming the
+  status patch. A finished resource writes no status and never re-runs its pipeline; this also absorbs
+  self-wakes from `Owns()` deletes and Job TTL expiry. It does one bounded piece of cleanup and nothing
+  else — see the 2026-11-11 amendment, which lists the rules that keep it from becoming a way back in.
 - **Deferred status patch.** Capture `statusBase := client.MergeFrom(obj.DeepCopy())`, mutate `obj.Status`
   during reconcile, and `r.Status().Patch(ctx, obj, statusBase)` in a `defer` using a named return error.
   Patches are diffs, so concurrent spec changes aren't clobbered.
@@ -45,8 +46,8 @@ stop reconciling entirely, and status writes to be diff-based rather than full o
 
 - Adding a new state = a new `Reason` (and, if terminal, extend `isTerminal`) — no enum migration.
 - Because only `setReady` writes conditions, an agent must route all status changes through it.
-- The short-circuit means a terminal resource is inert until deleted/recreated (see ADR-0003); this is
-  intentional and fixes the "recompile after Job TTL" class of bugs.
+- The short-circuit means a terminal resource runs no pipeline work until deleted/recreated (see
+  ADR-0003); this is intentional and fixes the "recompile after Job TTL" class of bugs.
 - New controllers (e.g. `OSRMDeployment`) should mirror this shape.
 
 ## Amendment (2026-09-11): the schedule wake is a second time-based requeue
