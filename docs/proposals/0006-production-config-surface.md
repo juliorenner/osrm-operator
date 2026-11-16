@@ -35,7 +35,8 @@
   anti-affinity is deliberately not the default: it would deadlock every dataset swap, and for the
   large regions a correctly sized memory request already separates them on its own.
 - Memory sizing is **documented, not derived.** Measured per-region figures from a live
-  seven-region production deployment go in the runbook: serving RSS is 0.42–0.57 of the compiled
+  seven-region production deployment go in the runbook: a serving pod's working set is 0.42–0.57 of
+  the compiled
   dataset across a 28× size span. A derived default is deferred — the operator has no input that
   measures the compiled bytes (see [Alternatives](#alternatives-considered)).
 - The operator-owned HPA carries a **deliberately slow `behavior`** in both directions: one pod per
@@ -414,10 +415,23 @@ So neither load mode shares: `heap` gives each pod its own resident copy, and `m
 Measured 2026-11-04 on a live seven-region deployment — **not** this operator, a hand-rolled
 deployment of the same workload. Its Prometheus holds both a production and a staging copy; every
 figure below is filtered to **production** (14 pods, 2 per region, on 7 nodes). Dataset size is
-`kubelet_volume_stats_used_bytes` on each region's dataset volume; peak RSS is `max` of
-`container_memory_working_set_bytes`:
+`kubelet_volume_stats_used_bytes` on each region's dataset volume; peak memory is `max` of
+`container_memory_working_set_bytes`.
 
-| Region | Dataset on disk | Peak serving RSS | RSS ÷ disk | Configured request | Request ÷ disk |
+**"Working set", not RSS.** The two are different and the difference matters here. RSS is a
+per-process kernel number — the anonymous and mapped file pages resident for that process. The
+working set is a cgroup number: everything charged to the container, page cache included, minus the
+pages the kernel has aged out as *inactive* file. So actively-read file pages count toward it even
+though they are reclaimable under pressure.
+
+Working set is the right quantity to size against, because it is what the kubelet compares with the
+memory limit when deciding to evict or OOMKill. It also explains the load-mode split: under `heap`
+the graph is anonymous memory, so working set and RSS are close and the figures below transfer
+directly. Under `mmap` the data is page cache, which counts toward the working set while it stays
+active but not toward RSS — so the same number would both over-reserve and move with memory
+pressure, which is why `mmap` sizing is an open question rather than a reuse of this one.
+
+| Region | Dataset on disk | Peak working set | Working set ÷ disk | Configured request | Request ÷ disk |
 | --- | --- | --- | --- | --- | --- |
 | central-america | 3.46 GiB | 1.84 GiB | 0.53 | 2 GiB | 0.58 |
 | australia-oceania | 4.75 GiB | 2.28 GiB | 0.48 | 2.5 GiB | 0.53 |
@@ -428,9 +442,10 @@ figure below is filtered to **production** (14 pods, 2 per region, on 7 nodes). 
 | asia | 95.28 GiB | 53.07 GiB | 0.56 | 57 GiB | 0.60 |
 | | | | **0.42–0.57**<br>mean 0.52 | | **0.45–0.75**<br>mean 0.58 |
 
-**Serving RSS is about half the compiled dataset, and the ratio holds across a 28× span of dataset
-sizes.** `osrm-routed` loads only the `.osrm.*` blocks it needs, not the whole file set, which is why
-serving RSS sits well below the bytes on disk.
+**A serving pod's working set is about half the compiled dataset, and the ratio holds across a 28×
+span of dataset sizes.** `osrm-routed` loads only the `.osrm.*` blocks it needs, not the whole file
+set, which is why it sits well below the bytes on disk. Every figure above is `heap` mode, where the
+graph is anonymous memory.
 
 ### Build memory is a different, larger number
 
@@ -472,7 +487,7 @@ large amount of capacity, so the anti-affinity has to select only this deploymen
 - The operator derives **no memory request.** Sizing is the user's, guided by the table above.
 
 The table is the guidance: a serving pod needs roughly **0.6 × the compiled dataset size** as a
-memory request, which clears every measured RSS ratio (max 0.57) and sits inside what operators
+memory request, which clears every measured working-set ratio (max 0.57) and sits inside what operators
 configured by hand (0.45–0.75, mean 0.58). The runbook carries it with the per-region figures.
 
 Deriving that automatically is deferred, and not for want of a coefficient: the operator has no
@@ -873,7 +888,8 @@ ignored and drains fall back to the blocking behaviour rule 12 exists to avoid.
 11. **Deriving the memory request.** Three shapes were written and all three failed on the input,
     which is why sizing ships as guidance. `5 × spec.storage.size` fails twice over: the "5×" rule
     of thumb is anchored to the source `.osm.pbf` and compiled `.osrm.*` is itself 2–4× the PBF, so
-    applying it to a compiled size double-counts — and the direction is wrong, since serving RSS is
+    applying it to a compiled size double-counts — and the direction is wrong, since a serving pod's
+    working set is
     about *half* the compiled bytes, `osrm-routed` loading only the blocks it needs. Any multiple of
     `spec.storage.size` fails because that field is user-declared and over-provisioned (the samples
     use `2Gi` for Monaco). And `0.6 × restoreSize`, which looked right because the coefficient was
@@ -901,7 +917,7 @@ disk against its estimated 90–120 GB, but `central-america` measured 3.46 GiB 
 600 MB–1 GB (3.5–5.8×, the largest relative miss), `asia` 95.28 GiB against 45–60 GB and
 `north-america` 79.86 GiB against 30–45 GB, so the table runs low across the range. The code PR
 should record the measured figures alongside the estimates, and add the line that matters for
-sizing: **serving RSS is roughly half the compiled bytes, not equal to them** — the mistake this
+sizing: **a serving pod's working set is roughly half the compiled bytes, not equal to them** — the mistake this
 proposal made first, and the reason the guidance is `0.6×` rather than `1×`.
 
 **ADR-0011 (serving resources via SSA)** — needs an `## Amendment` in the code PR. Its scope
@@ -992,9 +1008,11 @@ currently forbids — that would be its own amendment, and this proposal does no
    re-reconcile on every HPA status write, which is the hot loop ADR-0011 exists to avoid; avoiding
    *that* needs a generation predicate, which ADR-0001 forbids. So this is a real choice between an
    ADR-0001 amendment and accepting slow drift correction, and the proposal takes neither yet.
-8. **Sizing guidance under `mmap`.** The measured figures are working-set bytes, which for an
-   mmap'd dataset include reclaimable page cache charged to the cgroup. A request sized like a
-   `heap` pod would over-reserve; what the right number is has not been measured.
+8. **Sizing guidance under `mmap`.** The figures above are `heap` pods, where the graph is
+   anonymous memory. Under `mmap` the same bytes are active page cache: still charged to the cgroup
+   and still counted in the working set, but reclaimable under pressure, so the measured number both
+   over-reserves and moves with load. A request sized like a `heap` pod is therefore the wrong
+   shape, not merely the wrong value, and what the right one is has not been measured.
 
 ## Verification record
 
@@ -1032,9 +1050,9 @@ ratio by under 3%, but the filter is what the figures above are taken from.
 
 | Check | Query | Result |
 | --- | --- | --- |
-| Peak RSS per region | `max by (region) (container_memory_working_set_bytes{…})` | 1.84 GiB (central-america) to 53.07 GiB (asia) |
+| Peak working set per region | `max by (region) (container_memory_working_set_bytes{…})` | 1.84 GiB (central-america) to 53.07 GiB (asia) |
 | Dataset size per region | `max by (region) (kubelet_volume_stats_used_bytes{persistentvolumeclaim=~"osrm-map-.+"})` | 3.46 GiB to 95.28 GiB — a **28× span** |
-| **RSS ÷ dataset size** | the two above, per region | **0.421–0.573, mean 0.515.** The basis for the `0.6` coefficient |
+| **Working set ÷ dataset size** | the two above, per region | **0.421–0.573, mean 0.515.** The basis for the `0.6` coefficient |
 | Configured memory request | `max by (region) (kube_pod_container_resource_requests{resource="memory"})` | 0.45–0.75 × dataset size, mean 0.58 — hand-set practice brackets `0.6` |
 | Same-region pods per node | `max by (region) (count by (node, region) (…))` | **1 for every region** — no same-region co-location |
 | Any OSRM pods per node | `count by (node) (…)` | 5 of 7 nodes carry **2–3** pods, all of *different* regions |
@@ -1042,7 +1060,7 @@ ratio by under 3%, but the filter is what the figures above are taken from.
 | Peak CPU per pod, 7 days | `max_over_time(rate(container_cpu_usage_seconds_total[5m])[7d:10m])` | 0.003–0.99 cores against requests of 1–2.5 cores: **under 40% of request for the busiest region, under 10% for the other six.** This workload is memory-sized, not CPU-sized |
 | Node allocatable memory | `kube_node_status_allocatable` | **Not retrievable** — node-level series are aggregated away, so node size is inferred from the per-node request sums, not measured |
 | Whether that deployment sets anti-affinity | not determinable from metrics | **Unverified.** The separation is consistent with both an explicit rule and the request arithmetic; the arithmetic alone suffices for the large regions |
-| `restoreSize` → RSS on an operator-built dataset | not measurable there | **Unverified.** Open question 6; this operator's snapshot is PBF-free by construction, so the quantities should match, but it has not been measured |
+| `restoreSize` → working set on an operator-built dataset | not measurable there | **Unverified.** Open question 6; this operator's snapshot is PBF-free by construction, so the quantities should match, but it has not been measured |
 | HPA writes Scale only when desired ≠ current | reasoned from the controller's write condition | **Unverified on a cluster.** It is why rule 6 gates on `managedFields`; confirm on Kind in the code PR |
 | A real HPA claims `.spec.replicas` the way the probe's `kubectl scale` did | inferred from the scale-subresource probe | **Partly unverified.** The probe used `kubectl scale`, not a live HPA |
 | 7-day peak CPU understates bursts | 5m rate sampled at 10m over 7d | **Known limitation.** Sub-minute spikes are smoothed away, so the true instantaneous peak is higher than the figures above |
