@@ -214,15 +214,54 @@ spec:
 | `spec.serving.priorityClassName` | optional; max 253 chars; DNS subdomain pattern | `Bad_Name`, `""` | `routing-critical` |
 | `spec.serving.affinity` | optional; `corev1.Affinity` pass-through, no added validation. Leaving `podAntiAffinity` unset gets the soft host anti-affinity default (rule 14) | | any valid affinity |
 
-**How `affinity` reaches the apply payload.** ADR-0011 requires client-go apply configurations, and
-client-go ships no typed-to-apply-configuration converter for `Affinity`. The repo's precedent is
-hand-written field-by-field conversion, which for `Affinity` means roughly 150 lines across six
-levels of nesting — and every field the conversion forgets is silently absent from the payload, with
-nothing failing to compile. `matchLabelKeys`, `mismatchLabelKeys`, `namespaceSelector` and
-`matchFields` are the obvious casualties. So this one field converts by **JSON round-trip** instead,
-the mirror of the existing apply-configuration-to-typed helper, accepting that the round-trip
-asserts zero-valued leaves. It is the largest single implementation cost in this proposal, and the
-code PR should not be discovering it.
+### How `affinity` reaches the apply payload
+
+ADR-0011 requires payloads to be client-go **apply configurations**, which are a different type from
+the ordinary API structs: every field is a pointer, so "unset" is distinguishable from "set to
+zero". Something has to turn the user's `corev1.Affinity` into a
+`*corev1ac.AffinityApplyConfiguration`, and **client-go ships no such converter** — by design.
+Upstream's position is that the ordinary structs are incompatible with apply, which is why the
+generated apply-configuration types exist; you are meant to *build* them with the `With*` methods.
+The `Extract*` helpers are the nearest official thing and solve a different problem: recovering a
+manager's own previously-applied fields from a live object. controller-runtime's
+`ApplyConfigurationFromUnstructured` converts a whole unstructured object for an apply call, not a
+nested field for embedding in a `PodSpec`.
+
+So the repo's existing hand-written converters are the upstream-intended idiom, not a workaround,
+and they stay. `Affinity` is the exception, on two grounds that do not apply to the others: it is
+roughly 150 lines across six levels of nesting, and **a field the conversion forgets is silently
+absent from the payload** — nothing fails to compile and no test fails unless someone wrote that
+exact case. `matchLabelKeys`, `mismatchLabelKeys`, `namespaceSelector` and `matchFields` are the
+obvious casualties. It converts by **JSON round-trip** instead: both types carry identical JSON
+tags, which is the same premise the repo already relies on in the inverse direction.
+
+The rule, so the inconsistency reads as a principle rather than an accident:
+
+> **Hand-write while the struct is small and flat. Round-trip when it is deep enough that an
+> omission becomes likely and silent.**
+
+`Affinity` is the only field in `spec.serving` on the far side of that line. The other two converters
+are not merely smaller — neither would survive the swap. The resources converter is not a conversion
+at all: it translates the operator's own `ComputeResources` into a `ResourceList`, and returns `nil`
+when nothing is set so the caller emits no `resources` field, which is the assert-only-what-you-mean
+semantics rather than mechanics. The toleration converter deliberately asserts empty scalars,
+because a pod treats an empty key, operator, value or effect as its documented default; a round-trip
+with `omitempty` would drop them. Equivalent in effect today — the list is atomic under SSA — but
+the code would stop saying what it currently says on purpose.
+
+What the round-trip costs is compile-time checking: nothing catches it if the two types' JSON tags
+ever diverge, and it would fail at runtime and silently. **The mitigation is a test**, which the code
+PR owes: round-trip a fully populated `Affinity` — every optional field on every nesting level,
+`matchLabelKeys` and `namespaceSelector` included — and assert that each one survives.
+
+What it does **not** cost is spurious assertions. The fields in these structs that lack `omitempty`
+are `key`, `operator`, `weight`, `topologyKey`, `podAffinityTerm` and `preference` — all required
+fields of structs the user must populate for the object to be valid at all, and whose zero values
+the API server rejects regardless. So there is no realistic case where the round-trip asserts a zero
+that would otherwise have been meaningfully absent.
+
+This is the largest single implementation cost in the proposal, and the code PR should not be
+discovering it.
 
 The CPU-request rule is the one that is easy to miss. An HPA's CPU utilisation target is a
 percentage **of the container's CPU request**. With no request there is nothing to take a percentage
