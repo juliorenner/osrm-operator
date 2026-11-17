@@ -38,8 +38,8 @@ import (
 // pass with autoscaling on leaves alone.
 // ---------------------------------------------------------------------------
 
-// withAutoscaling sets the autoscaling block and the CPU request admission requires
-// beside it.
+// enableAutoscaling sets the autoscaling block and the CPU request admission
+// requires beside it, mirroring the serving package's fixture helper.
 func enableAutoscaling(dep *osrmv1alpha1.OSRMDeployment, minReplicas, maxReplicas int32) {
 	dep.Spec.Serving.Autoscaling = &osrmv1alpha1.AutoscalingSpec{
 		MinReplicas: minReplicas,
@@ -50,8 +50,8 @@ func enableAutoscaling(dep *osrmv1alpha1.OSRMDeployment, minReplicas, maxReplica
 	}
 }
 
-// foreignHPA holds the generated autoscaler name without the OSRMDeployment's owner
-// reference.
+// foreignAutoscaler holds the generated autoscaler name without the OSRMDeployment's
+// owner reference.
 func foreignAutoscaler(dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2.HorizontalPodAutoscaler {
 	return &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: metav1.ObjectMeta{
@@ -64,7 +64,7 @@ func foreignAutoscaler(dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2.Horizont
 	}
 }
 
-// getHPA fetches the autoscaler of the generated name.
+// getAutoscaler fetches the autoscaler of the generated name.
 func getAutoscaler(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2.HorizontalPodAutoscaler {
 	t.Helper()
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
