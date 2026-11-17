@@ -4,29 +4,27 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.claude/**'
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.claude/**'
 
 permissions: {}
 
-# A label change re-triggers these, so cancel the run it supersedes.
+# Cancel a run this one supersedes.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Supersede a pull request's own earlier run, but never cancel a run for main:
+  # on main this is the only automatic verification the commit gets.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
-    # Skip only a pull request that is documentation and nothing else: a docs or
-    # proposal label with no code label on it. A PR carrying both — an ADR amendment
-    # riding with the code it describes — still runs everything. A push to main is
-    # never skipped. The label is read on open, push, label and unlabel, so removing
-    # a docs label gets the tests it now needs.
-    if: >-
-      github.event_name != 'pull_request' ||
-      (!contains(github.event.pull_request.labels.*.name, 'docs') && !contains(github.event.pull_request.labels.*.name, 'proposal')) ||
-      contains(github.event.pull_request.labels.*.name, 'feature') || contains(github.event.pull_request.labels.*.name, 'fix') ||
-      contains(github.event.pull_request.labels.*.name, 'bugfix') || contains(github.event.pull_request.labels.*.name, 'bug') ||
-      contains(github.event.pull_request.labels.*.name, 'refactor') || contains(github.event.pull_request.labels.*.name, 'chore')
     permissions:
       contents: read
     name: Run on Ubuntu

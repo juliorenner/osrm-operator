@@ -23,7 +23,9 @@ permissions: {}
 # Cancel a superseded run: this is the eleven-minute job.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Supersede a pull request's own earlier run, but never cancel a run for main:
+  # on main this is the only automatic verification the commit gets.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test-e2e:
