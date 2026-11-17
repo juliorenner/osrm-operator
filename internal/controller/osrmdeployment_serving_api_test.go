@@ -22,24 +22,16 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
-	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/client-go/tools/events"
-	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
-	"github.com/juliorenner/osrm-operator/internal/dataset"
-	"github.com/juliorenner/osrm-operator/internal/serving"
-	"github.com/juliorenner/osrm-operator/internal/upgrade"
 )
 
 // The serving config surface — the autoscaling bounds, the disruption budget, the
@@ -391,123 +383,6 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			scale := &autoscalingv1.Scale{}
 			Expect(k8sClient.SubResource("scale").Get(ctx, fetched, scale)).To(Succeed())
 			Expect(scale.Spec.Replicas).To(Equal(int32(1)))
-		})
-	})
-
-	// The status half of the scale subresource is the operator's to maintain, so this
-	// context runs real reconcile passes against the API server instead of validating
-	// a schema.
-	Context("Scale subresource status", func() {
-		ctx := context.Background()
-
-		newScaleReconciler := func() *OSRMDeploymentReconciler {
-			return &OSRMDeploymentReconciler{
-				Client:         k8sClient,
-				APIReader:      k8sClient,
-				Scheme:         k8sClient.Scheme(),
-				DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
-				ServingHandler: serving.New(k8sClient),
-				UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown},
-					clocktesting.NewFakeClock(trackingNow)),
-				Recorder: events.NewFakeRecorder(10),
-			}
-		}
-
-		// P7: `kubectl scale osrmdeployment` writes the same field an autoscaler does,
-		// and what it reads back has to be the live pod count.
-		It("should report the live replica count through the subresource after a scale write", func() {
-			deployment := newDeployment("scale-live-count")
-			storageClassName := "scale-live-count-sc"
-			deployment.Spec.Storage.StorageClassName = storageClassName
-
-			bindWhenScheduled := storagev1.VolumeBindingWaitForFirstConsumer
-			Expect(k8sClient.Create(ctx, &storagev1.StorageClass{
-				ObjectMeta:        metav1.ObjectMeta{Name: storageClassName},
-				Provisioner:       testCSIDriver,
-				VolumeBindingMode: &bindWhenScheduled,
-			})).To(Succeed())
-			DeferCleanup(func() {
-				Expect(k8sClient.Delete(ctx, &storagev1.StorageClass{
-					ObjectMeta: metav1.ObjectMeta{Name: storageClassName},
-				})).To(Succeed())
-			})
-			snapClass := defaultSnapshotClass()
-			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, snapClass))).To(Succeed())
-			DeferCleanup(func() {
-				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, snapClass))).To(Succeed())
-			})
-
-			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
-			DeferCleanup(func() {
-				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
-			})
-			generationAtCreate := deployment.Generation
-
-			By("seeding the built dataset the serving pass needs")
-			// builtDataset carries its conditions in status, which Create drops and
-			// the create response then clears locally, so they are kept aside and
-			// written through the status subresource.
-			ds := builtDataset(deployment)
-			built := ds.Status.DeepCopy()
-			Expect(k8sClient.Create(ctx, ds)).To(Succeed())
-			DeferCleanup(func() {
-				Expect(k8sClient.Delete(ctx, ds)).To(Succeed())
-			})
-			ds.Status = *built
-			Expect(k8sClient.Status().Update(ctx, ds)).To(Succeed())
-
-			By("applying the serving Deployment on a first pass")
-			reconciler := newScaleReconciler()
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: client.ObjectKeyFromObject(deployment),
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			servingKey := client.ObjectKey{
-				Name: serving.GetServingName(deployment), Namespace: deployment.Namespace,
-			}
-			servingDeploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, servingKey, servingDeploy)).To(Succeed())
-			DeferCleanup(func() {
-				Expect(k8sClient.Delete(ctx, &appsv1.Deployment{
-					ObjectMeta: metav1.ObjectMeta{Name: servingKey.Name, Namespace: servingKey.Namespace},
-				})).To(Succeed())
-				Expect(k8sClient.Delete(ctx, &corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: serving.GetServiceName(deployment), Namespace: deployment.Namespace,
-					},
-				})).To(Succeed())
-			})
-			// No Deployment controller runs in envtest, so the pod count the
-			// subresource must report is seeded here.
-			servingDeploy.Status.Replicas = 5
-			Expect(k8sClient.Status().Update(ctx, servingDeploy)).To(Succeed())
-
-			By("scaling through the subresource")
-			scale := &autoscalingv1.Scale{}
-			Expect(k8sClient.SubResource("scale").Get(ctx, deployment, scale)).To(Succeed())
-			scale.Spec.Replicas = 5
-			Expect(k8sClient.SubResource("scale").Update(ctx, deployment,
-				client.WithSubResourceBody(scale))).To(Succeed())
-
-			_, err = reconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: client.ObjectKeyFromObject(deployment),
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			Expect(k8sClient.SubResource("scale").Get(ctx, deployment, scale)).To(Succeed())
-			Expect(scale.Spec.Replicas).To(Equal(int32(5)))
-			Expect(scale.Status.Replicas).To(Equal(int32(5)))
-			Expect(scale.Status.Selector).To(Equal("osrm.juliorenner/deployment=scale-live-count"))
-
-			fetched := &osrmv1alpha1.OSRMDeployment{}
-			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deployment), fetched)).To(Succeed())
-			Expect(fetched.Generation).To(BeNumerically(">", generationAtCreate))
-			Expect(serving.DesiredReplicas(servingDeploy)).To(Equal(int32(1)),
-				"the count read before the scale write")
-			Expect(k8sClient.Get(ctx, servingKey, servingDeploy)).To(Succeed())
-			Expect(serving.DesiredReplicas(servingDeploy)).To(Equal(int32(5)),
-				"the operator asserts the scaled count on the serving Deployment")
 		})
 	})
 })

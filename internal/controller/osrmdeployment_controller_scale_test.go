@@ -71,6 +71,7 @@ func servingDesiredReplicas(t *testing.T, c client.Client, dep *osrmv1alpha1.OSR
 // exist, never the count the spec asks for.
 func TestDeployScaleStatusWrittenWithoutAutoscaling(t *testing.T) {
 	dep := unitOSRMDeployment()
+	// No autoscaling block: the fixture leaves spec.serving.autoscaling unset.
 	dep.Spec.Serving.Replicas = ptr.To(int32(4))
 	ds := builtDataset(dep)
 	markServed(dep, ds)
@@ -91,16 +92,16 @@ func TestDeployScaleStatusWrittenWithoutAutoscaling(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if dep.Spec.Serving.Autoscaling != nil {
-		t.Fatal("fixture should carry no autoscaling block")
-	}
 	assertDeployReadyTrue(t, c, dep)
 	assertScaleStatus(t, c, dep, 3)
 }
 
-// P23b: a conflict aborts the pass before the serving Deployment is applied, so there
-// is no live Deployment to read a count from. The values an earlier pass recorded
-// stand — publishing a foreign object's counts would report someone else's pods.
+// P23b records a decision rather than guarding a branch: a conflict returns at step 3,
+// so no step-4 writer runs at all and the values an earlier pass recorded stand.
+// Publishing a foreign object's counts would report someone else's pods. Nothing in
+// the current structure can violate this — the row would pass with the scale status
+// written anywhere in step 4 — so it is documentation, not coverage. The row that
+// covers the step-4 guard is TestDeployScaleStatusKeptWhenNothingIsApplied.
 func TestDeployScaleStatusKeptOnDeploymentConflict(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
 	dep.Status.Replicas = 3
@@ -123,6 +124,33 @@ func TestDeployScaleStatusKeptOnDeploymentConflict(t *testing.T) {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploymentConflict)
+	assertScaleStatus(t, c, dep, 3)
+}
+
+// The step-4 guard: a pass that reaches step 4 having applied nothing — the target is
+// still building and nothing is served — leaves the recorded scale status alone. There
+// is no live Deployment to read a count from, and zeroing the fields would tell an
+// autoscaler this deployment has no pods while its pods are serving.
+func TestDeployScaleStatusKeptWhenNothingIsApplied(t *testing.T) {
+	dep := unitOSRMDeployment()
+	// Recorded by an earlier pass, when the serving Deployment was applied.
+	dep.Status.Replicas = 3
+	dep.Status.Selector = osrmv1alpha1.DeploymentSelector(dep.Name)
+	// The target exists and is still compiling, so the serving pass applies nothing.
+	target := ownedDataset(dep)
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), target).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetNotReady)
+	assertNoServingDeployment(t, c, dep)
 	assertScaleStatus(t, c, dep, 3)
 }
 
@@ -206,6 +234,12 @@ func TestDeployReplicasFollowSpecOnEveryPass(t *testing.T) {
 // accepted cost of putting the autoscaler on the CR, recorded in proposal 0006, not a
 // defect: the retry stalls and reverts once per progress deadline, and traffic stays
 // up throughout. The test pins the behaviour so the trade-off reads as a choice.
+//
+// The fake client does not move the generation on a spec write, so the bump is applied
+// by hand here and this row cannot tell a scale write from any other spec edit. That a
+// scale write really moves the generation is proven against a real API server by the
+// envtest spec in osrmdeployment_scale_api_test.go; this row pins what the controller
+// does once the generation has moved.
 func TestDeployScaleWriteReArmsPersistedSwapFailed(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
 	targetDS := builtDataset(dep)
