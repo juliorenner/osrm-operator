@@ -10,6 +10,14 @@ permissions: {}
 
 jobs:
   test:
+    # Documentation-only pull requests skip the build matrix: they cannot change
+    # behaviour, and the runs are not free. A push to main always runs, so nothing
+    # reaches the default branch unverified. Mislabelling a code change as docs
+    # would skip its tests, so the label is the thing to get right.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (!contains(github.event.pull_request.labels.*.name, 'docs') &&
+       !contains(github.event.pull_request.labels.*.name, 'proposal'))
     permissions:
       contents: read
     name: Run on Ubuntu

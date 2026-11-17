@@ -1,10 +1,11 @@
 name: E2E Tests
 
+# Manual only. The Kind end-to-end run is by far the most expensive job here
+# (roughly eleven minutes a go), and running it on every push and pull request is
+# what exhausts the Actions allowance. Trigger it deliberately from the Actions tab
+# once the cheap checks are green and the change is otherwise ready.
 on:
-  push:
-    branches:
-      - main
-  pull_request:
+  workflow_dispatch:
 
 permissions: {}
 
