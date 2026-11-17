@@ -184,7 +184,12 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// Step 4 — status. The served triple flips only on a completed rollout, and
 	// DatasetUpToDate compares recorded names, so a completed swap reads as up to
-	// date in the same pass.
+	// date in the same pass. The scale status is written on every pass that applied
+	// the Deployment, rollout complete or not, because the subresource is part of the
+	// API rather than a feature of a finished rollout.
+	if outcome.Deploy != nil {
+		r.recordScale(dep, outcome.Deploy)
+	}
 	if serving.RolloutComplete(outcome.Deploy) {
 		r.recordServed(dep, outcome.Applied)
 	}
@@ -386,6 +391,17 @@ func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment
 	dep.Status.Served.BackendVersion = ds.Spec.BackendVersion
 	dep.Status.Served.Algorithm = ds.Spec.AlgorithmOrDefault()
 	dep.Status.ServiceName = serving.GetServiceName(dep)
+}
+
+// recordScale writes the status half of the scale subresource — its single writer.
+// Replicas is the serving Deployment's own count, the pods that exist, not the count
+// the spec asks for: an autoscaler dividing a metric by it would otherwise divide by a
+// number no pod backs yet. Selector must match the labels the serving pods carry, or
+// the autoscaler finds no metrics at all.
+func (r *OSRMDeploymentReconciler) recordScale(dep *osrmv1alpha1.OSRMDeployment,
+	deploy *appsv1.Deployment) {
+	dep.Status.Replicas = deploy.Status.Replicas
+	dep.Status.Selector = osrmv1alpha1.DeploymentSelector(dep.Name)
 }
 
 // warningFor is the warning event of this pass and its message, or "" when there is
