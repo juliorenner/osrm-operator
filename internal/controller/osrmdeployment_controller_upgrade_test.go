@@ -36,7 +36,7 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/upgrade"
 )
 
-// Rows of the scheduled-upgrade contract (proposal 0005, T1–T17), black-box
+// Rows of the scheduled-upgrade contract (proposal 0005, T1–T19), black-box
 // through Reconcile. The served date is unitOSRMDeployment's "260713".
 
 const (
@@ -402,6 +402,35 @@ func TestDeployServingEditWhileTrackingDoesNotCheck(t *testing.T) {
 	if got := len(ownedDatasetDates(t, c, dep)); got != 1 {
 		t.Errorf("%d owned datasets, want only the served one", got)
 	}
+}
+
+// T19: without a schedule, an edit that is not the schedule leaves an owed check
+// owed: the pass runs it and builds the newer date, and nothing is reported.
+func TestDeployFrozenSpecEditKeepsAnOwedCheck(t *testing.T) {
+	dep, servedDS, live := trackingFixture()
+	dep.Spec.Upgrade = nil // frozen; the due anchor is a check still owed
+	dep.Generation = 2     // spec.serving.replicas was edited, the schedule was not
+	dep.Spec.Serving.Replicas = new(int32)
+	*dep.Spec.Serving.Replicas = 2
+	resolver := &stubResolver{date: newerUpstreamDate}
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, live).Build()
+
+	if _, err := reconcileDeploy(t, trackingReconciler(c, s, events.NewFakeRecorder(10), resolver), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if _, ok := ownedDatasetDates(t, c, dep)[newerUpstreamDate]; !ok || resolver.calls != 1 {
+		t.Errorf("dataset for %s created = %v after %d calls; want created after one call",
+			newerUpstreamDate, ok, resolver.calls)
+	}
+	tracked := getDeploy(t, c, dep).Status.Upgrade
+	if tracked.SourceDate != newerUpstreamDate || tracked.NextCheckTime != nil {
+		t.Errorf("status.upgrade = %+v, want %s known and the anchor consumed", tracked, newerUpstreamDate)
+	}
+	assertNoUpstreamTracking(t, c, dep)
 }
 
 // T18: a tick that moves the target also sweeps a terminally failed non-target dataset.

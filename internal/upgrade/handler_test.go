@@ -688,7 +688,7 @@ func TestReconcileRemovingTheScheduleDropsADeferredSlot(t *testing.T) {
 	dep := withTrackingCondition(withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonRollingOut))
 	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute)) // a tick deferred by the rollout
 	dep.Spec.Upgrade = nil
-	dep.Generation = 2 // the edit that removed the schedule
+	dep.Generation = 2 // the removal bumps the generation too; the signal is the condition
 
 	out := reconcile(t, newHandler(resolver), dep)
 
@@ -697,13 +697,14 @@ func TestReconcileRemovingTheScheduleDropsADeferredSlot(t *testing.T) {
 	}
 }
 
-// The scale write the fix exists for: a replica edit coalesces into a pass whose
-// check is owed but deferred by a build, and the anchor has to survive it.
-func TestReconcileDeferredAnchorSurvivesAScaleWrite(t *testing.T) {
+// The case the fix exists for: an edit that is not the schedule — a replicas edit
+// by hand today, a scale write once the subresource lands — coalesces into a pass
+// whose check is owed but deferred by a build, and the anchor has to survive it.
+func TestReconcileDeferredAnchorSurvivesANonScheduleEdit(t *testing.T) {
 	resolver := &fakeResolver{date: newerDate}
 	dep := withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonBuildingDataset)
 	dep.Spec.Upgrade = nil
-	dep.Generation = 2 // the autoscaler wrote spec.serving.replicas
+	dep.Generation = 2 // spec.serving.replicas was edited, the schedule was not
 	due := now.Add(-time.Minute)
 	dep.Status.Upgrade.NextCheckTime = metaTime(due)
 
@@ -715,8 +716,8 @@ func TestReconcileDeferredAnchorSurvivesAScaleWrite(t *testing.T) {
 	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, due)
 }
 
-// A scale write bumps the generation without touching the schedule, so the
-// generation alone cannot tell a removed schedule from a replica change.
+// Any spec write bumps the generation without touching the schedule, so the
+// generation alone cannot tell a removed schedule from an unrelated edit.
 func TestReconcileFrozenAnchorSurvivesAGenerationBumpThatIsNotAScheduleRemoval(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -725,7 +726,7 @@ func TestReconcileFrozenAnchorSurvivesAGenerationBumpThatIsNotAScheduleRemoval(t
 		specEngine string
 		wantCalls  int
 	}{
-		{"scale write while a check is owed", 2, false, servedEngine, 1},
+		{"replicas edit while a check is owed", 2, false, servedEngine, 1},
 		{"removed schedule drops the check", 2, true, servedEngine, 0},
 		{"engine bump keeps the check", 2, true, bumpedEngine, 1},
 		{"no edit at all", 1, false, servedEngine, 1},
