@@ -68,6 +68,19 @@ re-checks until it observes no pods left, so it keeps trying rather than giving 
 cannot make a wedged pod leave. Anyone finding a build PVC in `Terminating` should look for a
 surviving compile pod first.
 
+## Amendment (2026-11-17): two more in-lifecycle deletions
+
+Proposal 0006's optional serving resources — the HorizontalPodAutoscaler and the
+PodDisruptionBudget — are deleted by the operator on the pass that stops wanting them, which makes
+them the third and fourth deletions this controller performs itself.
+
+They follow the build-PVC idiom: read the object, verify this deployment controls it, then delete
+it preconditioned on that object's UID, treating NotFound and Conflict as success. The precondition
+is what stops a stale cached read from deleting a stranger's object that happens to hold the name.
+
+Nothing else changes. Owner-reference GC still covers deletion of the OSRMDeployment itself, and
+there is still no finalizer.
+
 ## References
 
 - `controllerutil.SetControllerReference` in every `Build*` func (`internal/*/kubernetes.go`);

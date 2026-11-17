@@ -1243,3 +1243,51 @@ ratio by under 3%, but the filter is what the figures above are taken from.
 | HPA writes Scale only when desired ≠ current | reasoned from the controller's write condition | **Source-confirmed, cluster-unverified.** It is the third of the three reasons Alternative 1 fails |
 | A real HPA claims `.spec.replicas` the way the probe's `kubectl scale` did | inferred from the scale-subresource probe | **Partly unverified.** The probe used `kubectl scale`, not a live HPA |
 | 7-day peak CPU understates bursts | 5m rate sampled at 10m over 7d | **Known limitation.** Sub-minute spikes are smoothed away, so the true instantaneous peak is higher than the figures above |
+
+## Verification record (2026-11-17)
+
+Implemented across seven stacked PRs (#68–#74). Every check green on each. What was verified beyond
+unit and envtest coverage:
+
+**On a live API server** (Kind, Kubernetes 1.36.1). The whole validation surface was exercised by
+POSTing objects against the generated CRD: the pod-count floor in both directions (a budget is
+rejected when measured against `autoscaling.minReplicas`, and accepted where a `replicas`-based
+check would have wrongly refused it), percentage rounding up at floors 2, 3 and 4, `maxUnavailable`
+zero caught by value rather than spelling (`0`, `"0%"`, `"00%"`), exactly-one-of enforced both ways,
+malformed percentages, the 32-bit bound, and the CPU-request rule including `"0m"`. The
+`targetCPUUtilizationPercentage` default resolves to 60.
+
+**The scale subresource.** `kubectl scale` writes the custom resource and moves
+`metadata.generation`, which is the accepted cost recorded above. `--replicas=0` is rejected by the
+field's minimum. A CR whose YAML omits `spec.serving` entirely once returned HTTP 500 from
+`GET /scale`, because structural defaulting does not descend into an absent object; `spec.serving`
+now defaults to `{}` so the nested default applies.
+
+**An autoscaler can drive it.** This closes the open question. The HPA controller reads
+`scale.spec.replicas` for its current count, not `status.replicas`, and for CPU metrics never reads
+`status.replicas` at all. A resource reporting zero `status.replicas` with no selector was still
+scaled to `minReplicas`, then reported `InvalidSelector` until a selector appeared, then recovered
+on its own. "Scaled to zero" is unreachable here, so `ScalingDisabled` cannot occur. The field an
+autoscaler strictly needs is `status.selector`.
+
+**RBAC (ADR-0006).** The operator was deployed to Kind and its log carried no `forbidden` line. Both
+new informers started, and all six verbs on each of the two new kinds were confirmed against the
+manager's own ServiceAccount with `kubectl auth can-i`. The `list` and `watch` verbs are load-bearing:
+both objects are watched, so their informers start with the manager.
+
+**The watches.** A pinned deployment that is already serving requeues after nothing, so a deleted
+HPA or PDB would never be repaired without a watch. Both are watched, and each watch spec was run 20
+times with its `Owns(...)` removed and failed 20/20.
+
+### Not verified, and open
+
+- End-to-end scaling with a metrics source present. Kind ships none; the runbook now has the step.
+- Two design questions are still open and are recorded on the tracking issue: an owned object can
+  outlive the removal of its field while nothing is servable, and ownership verified on a cached read
+  can be force-claimed if a foreign object takes the name before the apply (open for all four
+  serving resources, since server-side apply has no UID precondition).
+- No Kubernetes version floor is declared anywhere in this repo. `unhealthyPodEvictionPolicy` is
+  silently pruned before 1.27, which would let a drain block for the whole startup window per
+  unready pod while the operator still reports `Ready=True`.
+
+Status stays **Provisional** until the stack merges and those questions are settled.

@@ -81,6 +81,32 @@ boundary ADR-0008 reserved, it does not supersede it.
   `controller: true` and `blockOwnerDeletion: true` remain load-bearing — GC per ADR-0009 and the `Owns()`
   watches depend on the controller ref.
 
+## Amendment (2026-11-17): the optional serving resources, and the one write that is a delete
+
+Proposal 0006 adds two serving resources that exist only while their `spec.serving` block is set:
+a HorizontalPodAutoscaler and a PodDisruptionBudget. The scope above says "the Deployment and the
+Service". It now covers all four.
+
+Three rules keep this inside the ADR:
+
+- **Each is one guard-then-apply path** under the same frozen field manager. The
+  `metav1.IsControlledBy` guard still runs before any forced write.
+- **Removing the block is the one serving write that is not an apply.** The operator deletes the
+  object it read and verified it controls, preconditioned on that object's UID, and counts both
+  NotFound and Conflict as success. It never deletes by name alone: a foreign object that took the
+  name between the read and the delete would otherwise be destroyed.
+- **A foreign object holding the name is reported, not fought over.** It becomes an outcome field,
+  so the pass still finishes and a dataset swap is never blocked. `Ready` turns False with the
+  matching reason.
+
+Both are watched (`Owns`), because a pinned deployment that is already serving requeues after
+nothing — so without a watch a deleted object would never be repaired.
+
+**Known gap.** Ownership is verified on a cached read. If a foreign object takes the name between
+that read and the apply, the forced apply claims it. Server-side apply has no UID precondition, so
+this is open for all four serving resources, not just the new two. The delete path is safe because
+a delete does take one.
+
 ## References
 
 - Related: [ADR-0008](./0008-build-artifacts-write-once.md) (reserved this scope boundary),
