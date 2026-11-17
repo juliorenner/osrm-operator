@@ -28,6 +28,7 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/upgrade"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -610,6 +611,11 @@ func (r *OSRMDeploymentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&osrmv1alpha1.OSRMDataset{}).
+		// The autoscaler is owned, so its deletion has to wake a pass: a pinned
+		// deployment that is already serving requeues after nothing — the upgrade
+		// step returns no wake for a pinned date, and the blocker poll is zero while
+		// the target is ready — so there is no later pass to repair it with.
+		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
 		WithOptions(runtimecontroller.Options{MaxConcurrentReconciles: 4}).
 		Named("osrmdeployment").
 		Complete(r)
