@@ -235,8 +235,12 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				Expect(err).To(HaveOccurred(), "case %d", i)
 				Expect(err.Error()).To(ContainSubstring(tc.message), "case %d", i)
 				// The percentage rules check the shape before converting, so a
-				// malformed value never also reports a conversion failure.
+				// malformed value reports the shape and nothing else: no
+				// conversion failure, and no complaint about the pod count.
 				Expect(err.Error()).NotTo(ContainSubstring("type conversion error"), "case %d", i)
+				if tc.message == shape {
+					Expect(err.Error()).NotTo(ContainSubstring("pod count floor"), "case %d", i)
+				}
 			}
 		})
 

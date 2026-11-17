@@ -231,13 +231,14 @@ spec:
 | Field | Rule | Rejected examples | Accepted examples |
 | --- | --- | --- | --- |
 | `spec.serving.replicas` | optional; minimum 1; CRD default `1`, unchanged from Slice 1. Writable through the `scale` subresource, so an autoscaler sets it too | `0` | `1`, `6`, `8` |
+| `spec.serving` | optional, and defaults to `{}` so that the `replicas` default below it always applies. Without that, a manifest leaving `spec.serving` out has no `.spec.serving.replicas` at all — defaulting does not descend into an absent object — and `GET /scale` fails with an internal error, which no autoscaler can work with | | unset; any serving block |
 | `spec.serving.autoscaling` | optional; may be set alongside `replicas`, which it then drives | | unset; present with or without `replicas` |
 | `.minReplicas` | required in the group; minimum 1 | `0`, unset | `2` |
 | `.maxReplicas` | required in the group; minimum 1; not below `minReplicas` | `maxReplicas: 2` with `minReplicas: 5` | `10` |
 | `.targetCPUUtilizationPercentage` | optional; 1–100; default 60 | `0`, `150` | `60`, `75` |
 | autoscaling needs a **non-zero** CPU request | CEL: `autoscaling` requires `spec.serving.resources.requests.cpu`, and that value must be above `0` | `autoscaling` with no `resources.requests.cpu`; `autoscaling` with `requests.cpu: "0"` | `autoscaling` + `requests.cpu: "2"` |
 | `spec.serving.disruptionBudget` | optional; **exactly one** of `minAvailable` / `maxUnavailable` | both set; neither set | `minAvailable: 1`; `maxUnavailable: "25%"` |
-| `.minAvailable` / `.maxUnavailable` | int-or-string; the percentage form matches `^([0-9]{1,2}\|100)%$` | `"25 %"`, `"120%"`, `-1` | `1`, `"25%"` |
+| `.minAvailable` / `.maxUnavailable` | int-or-string; the percentage form matches `^([0-9]{1,2}\|100)%$`; the whole-number form stays between `0` and `2147483647`, since a larger number is stored and then decodes into nothing, which breaks every typed client listing the resource | `"25 %"`, `"120%"`, `-1`, `2147483648` | `1`, `"25%"` |
 | the budget must leave room to evict | CEL, against the **floor** F — `autoscaling.minReplicas` when `autoscaling` is set, otherwise `spec.serving.replicas`. Three rules: reject integer `minAvailable >= F`; reject percentage `minAvailable` P when `P * F > 100 * (F - 1)`; reject any `maxUnavailable` that **resolves** to zero — tested by value, `int(…) == 0`, not by spelling | `minAvailable: 2` at F=2; `minAvailable: 4` with `minReplicas: 2`, whatever `replicas` says; `minAvailable: "51%"` at F=2; `minAvailable: "67%"` at F=3; `maxUnavailable: 0`; `maxUnavailable: "0%"`; `maxUnavailable: "00%"` | `minAvailable: 1` at F=2; `minAvailable: 3` with `minReplicas: 5`; `minAvailable: "50%"` at F=2; `maxUnavailable: 1`; `maxUnavailable: "25%"` at any floor |
 | `spec.serving.priorityClassName` | optional; max 253 chars; DNS subdomain pattern | `Bad_Name`, `""` | `routing-critical` |
 | `spec.serving.affinity` | optional; `corev1.Affinity` pass-through, no added validation. Leaving `podAntiAffinity` unset gets the soft host anti-affinity default (rule 9) | | any valid affinity |
