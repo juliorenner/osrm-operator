@@ -22,7 +22,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -78,20 +77,13 @@ var _ = Describe("OSRMDeployment Controller", func() {
 
 			quiesceDeployment(deployment)
 			Expect(k8sClient.Delete(ctx, created)).To(Succeed())
-			// Gone, so the recreate below cannot be the original object still lying
-			// around: a Get that never failed would make the assertion vacuous.
-			Eventually(func() bool {
-				return apierrors.IsNotFound(
-					k8sClient.Get(ctx, autoscalerKey(deployment), &autoscalingv2.HorizontalPodAutoscaler{}))
-			}, 30*time.Second, 200*time.Millisecond).Should(BeTrue())
-
 			recreated := &autoscalingv2.HorizontalPodAutoscaler{}
 			Eventually(func() error {
 				return k8sClient.Get(ctx, autoscalerKey(deployment), recreated)
 			}, 30*time.Second, 200*time.Millisecond).Should(Succeed(),
 				"deleting the owned autoscaler must wake a pass that puts it back")
 			Expect(recreated.UID).NotTo(Equal(created.UID),
-				"a new object, not the one the spec deleted")
+				"a new object, not the one the spec deleted — the differing UID is what\n\t\t\t\trules out a Get that simply never failed")
 			Expect(metav1.IsControlledBy(recreated, deployment)).To(BeTrue())
 			Expect(ptr.Deref(recreated.Spec.MinReplicas, 0)).To(Equal(int32(2)))
 		})

@@ -22,7 +22,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	policyv1 "k8s.io/api/policy/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
@@ -79,20 +78,13 @@ var _ = Describe("OSRMDeployment Controller", func() {
 
 			quiesceDeployment(deployment)
 			Expect(k8sClient.Delete(ctx, created)).To(Succeed())
-			// Gone, so the recreate below cannot be the original object still lying
-			// around: a Get that never failed would make the assertion vacuous.
-			Eventually(func() bool {
-				return apierrors.IsNotFound(
-					k8sClient.Get(ctx, budgetKey(deployment), &policyv1.PodDisruptionBudget{}))
-			}, 30*time.Second, 200*time.Millisecond).Should(BeTrue())
-
 			recreated := &policyv1.PodDisruptionBudget{}
 			Eventually(func() error {
 				return k8sClient.Get(ctx, budgetKey(deployment), recreated)
 			}, 30*time.Second, 200*time.Millisecond).Should(Succeed(),
 				"deleting the owned disruption budget must wake a pass that puts it back")
 			Expect(recreated.UID).NotTo(Equal(created.UID),
-				"a new object, not the one the spec deleted")
+				"a new object, not the one the spec deleted — the differing UID is what\n\t\t\t\trules out a Get that simply never failed")
 			Expect(metav1.IsControlledBy(recreated, deployment)).To(BeTrue())
 			Expect(recreated.Spec.MinAvailable).To(HaveValue(Equal(intstr.FromInt32(1))))
 		})

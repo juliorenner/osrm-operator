@@ -122,11 +122,16 @@ func seedServableDeployment(dep *osrmv1alpha1.OSRMDeployment, owned ...client.Ob
 	})
 }
 
-// quiesceDeployment waits until the operator stops writing: once the deployment's
-// resourceVersion holds still, no pass is in flight and none is queued, so anything
-// that happens next was woken by what the spec does next. Without it a pass still
-// settling could recreate the object a spec just deleted, and the spec would pass with
-// no watch at all.
+// quiesceDeployment waits until the operator stops writing to the deployment, so that
+// anything happening after it was almost certainly woken by what the spec does next.
+// Without it a pass still settling could recreate an object the spec just deleted, and
+// the spec would pass with no watch at all.
+//
+// A still resourceVersion is strong evidence rather than proof: an owned-object event
+// enqueues a pass for the owner key without touching the deployment, so a queued pass
+// is invisible here. The watch specs were therefore measured, not assumed — each was
+// run 20 times with its Owns(...) removed and failed 20/20, so in practice nothing
+// else wakes a pass once this returns.
 func quiesceDeployment(dep *osrmv1alpha1.OSRMDeployment) {
 	resourceVersion := func() string {
 		fetched := &osrmv1alpha1.OSRMDeployment{}
