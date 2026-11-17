@@ -5,7 +5,7 @@
 | **Status**               | Provisional (draft for discussion)                                                           |
 | **Authors**              | @juliorenner                                                                                 |
 | **Created**              | 2026-10-19                                                                                   |
-| **Supersedes (in part)** | [Proposal 0003](./0003-osrmdeployment-api.md) — its reserved "new serving knobs (HPA, PDB, placement, probes)" note, all but probes, and the `spec.serving.replicas` CRD default it shipped |
+| **Supersedes (in part)** | [Proposal 0003](./0003-osrmdeployment-api.md) — its reserved "new serving knobs (HPA, PDB, placement, probes)" note, all but probes |
 | **Tracking issue**       | [#20](https://github.com/juliorenner/osrm-operator/issues/20)                                |
 
 > This is the design of record for the OSRMDeployment production config surface: how many pods run,
@@ -157,8 +157,8 @@ spec:
 
     # ---- new in 0006 ----
     disruptionBudget:
-      minAvailable: 1                     # or maxUnavailable, never both; must stay
-                                          # below the floor (minReplicas when autoscaling)
+      minAvailable: 1                     # or maxUnavailable, never both; minAvailable must
+                                          # stay below the floor (minReplicas when autoscaling)
     priorityClassName: routing-critical
     # declaring podAntiAffinity replaces the soft host-level default (rule 10);
     # omit this block entirely to keep it. The selector must use the label the
@@ -238,7 +238,7 @@ spec:
 | autoscaling needs a **non-zero** CPU request | CEL: `autoscaling` requires `spec.serving.resources.requests.cpu`, and that value must be above `0` | `autoscaling` with no `resources.requests.cpu`; `autoscaling` with `requests.cpu: "0"` | `autoscaling` + `requests.cpu: "2"` |
 | `spec.serving.disruptionBudget` | optional; **exactly one** of `minAvailable` / `maxUnavailable` | both set; neither set | `minAvailable: 1`; `maxUnavailable: "25%"` |
 | `.minAvailable` / `.maxUnavailable` | int-or-string; the percentage form matches `^([0-9]{1,2}\|100)%$` | `"25 %"`, `"120%"`, `-1` | `1`, `"25%"` |
-| the budget must leave room to evict | CEL, against the **floor** F — `autoscaling.minReplicas` when `autoscaling` is set, otherwise `spec.serving.replicas`. Four rules, one per spelling: reject integer `minAvailable >= F`; reject percentage `minAvailable` P when `P * F > 100 * (F - 1)` (it rounds **up**); reject integer `maxUnavailable < 1`; reject percentage `maxUnavailable` P when `P * F < 100` (it rounds **down**) | `minAvailable: 2` at F=2; `minAvailable: 4` with `minReplicas: 2`, whatever `replicas` says; `minAvailable: "51%"` at F=2; `minAvailable: "67%"` at F=3; `maxUnavailable: 0`; `maxUnavailable: "25%"` at F=2 | `minAvailable: 1` at F=2; `minAvailable: 3` with `minReplicas: 5`; `minAvailable: "50%"` at F=2; `maxUnavailable: 1`; `maxUnavailable: "25%"` at F=4 |
+| the budget must leave room to evict | CEL, against the **floor** F — `autoscaling.minReplicas` when `autoscaling` is set, otherwise `spec.serving.replicas`. Three rules: reject integer `minAvailable >= F`; reject percentage `minAvailable` P when `P * F > 100 * (F - 1)`; reject any `maxUnavailable` that **resolves** to zero — tested by value, `int(…) == 0`, not by spelling | `minAvailable: 2` at F=2; `minAvailable: 4` with `minReplicas: 2`, whatever `replicas` says; `minAvailable: "51%"` at F=2; `minAvailable: "67%"` at F=3; `maxUnavailable: 0`; `maxUnavailable: "0%"`; `maxUnavailable: "00%"` | `minAvailable: 1` at F=2; `minAvailable: 3` with `minReplicas: 5`; `minAvailable: "50%"` at F=2; `maxUnavailable: 1`; `maxUnavailable: "25%"` at any floor |
 | `spec.serving.priorityClassName` | optional; max 253 chars; DNS subdomain pattern | `Bad_Name`, `""` | `routing-critical` |
 | `spec.serving.affinity` | optional; `corev1.Affinity` pass-through, no added validation. Leaving `podAntiAffinity` unset gets the soft host anti-affinity default (rule 9) | | any valid affinity |
 
@@ -321,23 +321,26 @@ Note that `spec.serving.replicas` is **always present** once the API server appl
 a CEL rule cannot test whether the user set it. The floor is therefore chosen by whether
 `autoscaling` is set, not by whether `replicas` is.
 
-**The percentage spellings need the arithmetic, and CEL can do it.** An earlier draft of this
-section claimed CRD validation could not parse a percentage string, and pushed the problem to the
-runbook. That was wrong — verified against a v1.36.1 API server,
-`int(self.minAvailable.replace('%',''))` evaluates, so the comparison is expressible and the
-validation can be complete rather than approximate.
+**The `minAvailable` percentage needs arithmetic, and CEL can do it.** An earlier draft claimed CRD
+validation could not parse a percentage string and pushed the problem to the runbook. That was wrong
+— verified against a v1.36.1 API server, `int(self.minAvailable.replace('%',''))` evaluates, so the
+comparison is expressible and the rule is complete rather than approximate. It is needed because
+`"100%"` is not the only deadlocking percentage: `minAvailable` resolves with **round-up**, so at a
+floor of 2 everything from `"51%"` demands both pods.
 
-It has to be, because the two spellings round in opposite directions and both have a deadlocking
-range that `"100%"` alone does not cover:
-
-| Spelling | Resolves | Deadlocks when | At F=2 |
-| --- | --- | --- | --- |
-| `minAvailable: "P%"` | rounds **up** | `P * F > 100 * (F - 1)` | `"51%"` and above demand both pods |
-| `maxUnavailable: "P%"` | rounds **down** | `P * F < 100` | `"25%"` resolves to **zero** evictions |
-
-The second row is the one worth dwelling on: `maxUnavailable: "25%"` reads like a safe, conservative
-budget and permits no voluntary disruption at all on a two- or three-pod deployment. It was an
-*accepted* example in an earlier draft of this table.
+**`maxUnavailable` needs no such rule, and an earlier draft wrongly added one.** Both fields round
+the same way — the disruption controller passes `roundUp=true` for `maxUnavailable` as well as for
+`minAvailable` (`pkg/controller/disruption/disruption.go:826` and `:845` in Kubernetes 1.36). So
+`maxUnavailable: "25%"` at two replicas resolves to `ceil(0.5) = 1`, leaving `desiredHealthy = 1`
+and permitting an eviction. Since `ceil(P·F/100) >= 1` for every `P >= 1`, **the only
+`maxUnavailable` that can deadlock is one that resolves to zero** — and that is tested by value, not
+by spelling. The shape pattern admits `"00%"` as readily as `"0%"`, and a rule written against
+either literal misses the other; `int(self.maxUnavailable.replace('%','')) == 0` catches both, and
+anything a future pattern change lets through. Verified on a v1.36.1 API server: `"0%"` and `"00%"`
+rejected, `"25%"` accepted. A draft of this section asserted the opposite
+from the Deployment `rollingUpdate` semantics, where `maxUnavailable` really does round down, and
+briefly shipped a rule that rejected a correct budget. Both rounding directions are now in the
+Verification record with their upstream lines, which is what would have caught it.
 
 **What validation deliberately does not cover.** The `system-node-critical` and
 `system-cluster-critical` priority classes are only usable in `kube-system`, but CRD validation
@@ -378,10 +381,11 @@ Numbered, one line each.
     per-section: declaring `nodeAffinity` alone does not cost the anti-affinity default.
 11. The operator adds no **required** anti-affinity, and derives no `resources`. Both stay the
     user's to set.
-12. The operator never creates a PriorityClass. An unknown name fails pod admission; the first
-    signal is a `FailedCreate` event on the ReplicaSet, and the operator itself only notices when
-    the Deployment reports `ProgressDeadlineExceeded` — about 35 minutes, since the deadline is
-    derived from the startup-probe ceiling.
+12. The operator never creates a PriorityClass. An unknown name fails pod **admission**, so no pod
+    object is created, the ReplicaSet reports `FailedCreate`, and the operator does **not** notice
+    at all — its stall detector requires at least one updated replica to exist. The deployment
+    keeps reporting `Ready` on its old pods, or stays `Deploying` on a first deploy. See
+    [Open questions](#open-questions-and-future-work).
 13. Every field in `spec.serving` stays **serving-config** class: a user edit rolls the Deployment
     in place and never triggers a rebuild, an upstream check, or a dataset swap. An autoscaler's
     write to `replicas` is the documented exception — it changes no dataset intent, but it does
@@ -717,17 +721,22 @@ saying precisely because an autoscaler reads them.
 
 | Field | Value | Why not the obvious alternative |
 | --- | --- | --- |
-| `status.replicas` | the **serving Deployment's** `status.replicas` — pods that actually exist | mirroring `spec.serving.replicas` would make the scale subresource report desired-as-actual. The HPA divides its metric by this number, and during a swap `maxSurge: 1` means the two differ |
-| `status.selector` | the serialized form of the operator's own pod labels, `osrm.juliorenner/deployment=<name>` | it must match the labels the pod template actually carries. An empty or wrong selector makes the HPA report `FailedGetScale` and sit at `<unknown>` — the third anti-goal, by another route |
+| `status.replicas` | the **serving Deployment's** `status.replicas` — pods that actually exist | mirroring `spec.serving.replicas` would report desired-as-actual. The operator's own CPU HPA does not read it (a `Resource` metric counts pods through the selector), but `Object` and `External` `AverageValue` metrics divide by it — which is exactly the third-party autoscaler case this design promises to support. It is also what a Deployment's own `/scale` reports |
+| `status.selector` | the serialized form of the operator's own pod labels, `osrm.juliorenner/deployment=<name>` | it must match the labels the pod template actually carries. An empty selector gives `ScalingActive=False` with `InvalidSelector`; one that matches no pods gives `FailedGetResourceMetric`. Either way the HPA sits at `<unknown>` — the third anti-goal, by another route |
 
 **Who writes them.** The same step that writes the served triple, beside `recordServed`, since the
 serving outcome already carries the live Deployment and ADR-0013 allows one writer per concept.
 
-**When the pass does not reach it.** The handler returns early on every conflict path, so a pass
-reporting `DeploymentConflict`, `ServiceConflict`, `AutoscalerConflict` or `DisruptionBudgetConflict`
-would write neither field. Both are therefore written **before** the conflict switch, from the live
-Deployment the guard already read — otherwise invariant 24's "whenever the serving Deployment
-exists" is not satisfiable by the control flow that implements it.
+**When the pass does not reach it.** A `DeploymentConflict` or `ServiceConflict` aborts the pass
+before step 4 and returns an empty outcome, so the controller never holds a live Deployment to read
+from; the two new conditions do not abort, because they are outcome fields rather than sentinels.
+Both status fields are therefore written in step 4 whenever the pass applied the Deployment — on
+every such pass, not only on a completed rollout — and a conflict pass leaves the previous values
+standing.
+
+Publishing a foreign object's counts would be wrong anyway: on a `DeploymentConflict` the live
+Deployment is not this CR's, so its `status.replicas` counts someone else's pods and the operator's
+selector may match none of them.
 
 ### Generated names
 
@@ -796,8 +805,11 @@ Invariants, in addition to PR #47's eight and 0005's 9–14:
     deterministically from the CR and both carrying its controller owner reference.
 18. An HPA or PDB the operator owns is deleted on the pass that stops wanting it. Owner-reference GC
     (ADR-0009) still covers CR deletion; no finalizer is added.
-19. Deleting the `autoscaling` block never changes the pod count on its own: `spec.serving.replicas`
-    keeps the value the autoscaler last wrote.
+19. Deleting the `autoscaling` block never changes the pod count **on its own**:
+    `spec.serving.replicas` keeps the value the autoscaler last wrote. This holds for an edit that
+    touches only `autoscaling` — `kubectl edit`, a JSON patch. A GitOps re-apply that removes the
+    block *and* carries a stored `replicas` writes that stored value, which is a scale-down like any
+    other; see [Compatibility and rollout](#compatibility-and-rollout).
 20. No **user** edit to `spec.serving` reaches the dataset side: no rebuild, no upstream check, no
     swap. The one exception is a write to `spec.serving.replicas` through the `scale` subresource,
     which bumps `generation` and can therefore re-arm a persisted `SwapFailed` — bounded and
@@ -810,9 +822,10 @@ Invariants, in addition to PR #47's eight and 0005's 9–14:
     region, which must stay free to share a node.
 23. The operator writes no `resources` leaf the user did not set — no request, no limit, neither
     dimension. Sizing is guidance, not behaviour.
-24. `status.replicas` and `status.selector` are maintained whenever the serving Deployment exists,
-    whether or not `autoscaling` is set: the `scale` subresource is part of the API, not a feature
-    of autoscaling.
+24. `status.replicas` and `status.selector` are written on every pass that applied the serving
+    Deployment, whether or not `autoscaling` is set — the `scale` subresource is part of the API,
+    not a feature of autoscaling. A pass that aborts on a Deployment or Service conflict leaves the
+    previous values.
 
 Scenario table, in the style of PR #47. Every row becomes a `TestDeploy*` test, written before the
 code moves (5m = `terminalRequeueAfter`).
@@ -823,7 +836,7 @@ code moves (5m = `terminalRequeueAfter`).
 | P2 | `replicas: 4` | `4` | none | none | T `Ready` | – | – |
 | P3 | `replicas: 4` + `autoscaling` | `4`, then whatever the HPA writes | created | – | T `Ready` | – | – |
 | P4 | `autoscaling`, nothing served yet | no Deployment yet | not created yet | – | F `DatasetNotReady` | – | per build |
-| P5 | `autoscaling` added while serving 6 pods, `minReplicas: 2` | starts at `6`, then the HPA walks it to `2` over ~70 min | created | – | T `Ready` | – | – |
+| P5 | `autoscaling` added while serving 6 pods, `minReplicas: 2` | starts at `6`, then the HPA walks it to `2` over ~60 min (1800s window, then one pod per 600s) | created | – | T `Ready` | – | – |
 | P6 | HPA writes `spec.serving.replicas: 9` | `9` on the next pass | – | – | T `Ready` | – | – |
 | P7 | `kubectl scale osrmdeployment --replicas=5` | `5` | – | – | T `Ready` | – | – |
 | P8 | `autoscaling` removed while the HPA held 10 | **stays `10`** — no jump in either direction | deleted | – | T `Ready` | – | – |
@@ -834,19 +847,21 @@ code moves (5m = `terminalRequeueAfter`).
 | P11 | `autoscaling` with no `resources.requests.cpu` | rejected at admission | – | – | – | – | – |
 | P11b | `autoscaling` with `requests.cpu: "0"` | rejected at admission | – | – | – | – | – |
 | P12 | `disruptionBudget: {minAvailable: 1}` | per prior | – | created | T `Ready` | – | – |
-| P13 | `disruptionBudget` → `maxUnavailable: "25%"` | per prior | – | patched | T `Ready` | – | – |
+| P13 | `disruptionBudget` → `maxUnavailable: "25%"` | per prior | – | patched | T `Ready` — valid at any floor, since `maxUnavailable` rounds up | – | – |
 | P14 | `disruptionBudget` removed | per prior | – | deleted | T `Ready` | – | – |
 | P15 | `disruptionBudget` with both fields | rejected at admission | – | – | – | – | – |
 | P16 | foreign PDB with the generated name, `disruptionBudget` **set** | per prior | – | conflict | F `DisruptionBudgetConflict` | yes | 5m |
 | P16b | foreign PDB with the generated name, `disruptionBudget` **unset** | per prior | – | untouched | T `Ready` | – | – |
 | P17 | `affinity` added | per prior | – | – | rolled, T `Ready` | – | – |
 | P18 | `priorityClassName` added | per prior | – | – | rolled, T `Ready` | – | – |
-| P19 | `priorityClassName` names a missing class, something already served | per prior | – | – | T `Ready` — the old pods hold availability up under `maxUnavailable: 0`; the rollout stalls on `ProgressDeadlineExceeded` after ~35 min | – | – |
-| P19b | same, on a first deploy with nothing served | per prior | – | – | F `Deploying`, then F `Unavailable` | – | – |
+| P19 | `priorityClassName` names a missing class, something already served | per prior | – | – | T `Ready` on the old pods, **indefinitely** — no pod is created, so the stall is never detected and no event fires | – | – |
+| P19b | same, on a first deploy with nothing served | per prior | – | – | F `Deploying` indefinitely — `Unavailable` needs something previously served, so it is never reached | – | – |
+| P19c | a *required* `podAntiAffinity` through the pass-through that no node satisfies | per prior | – | – | the pod is created and stays Pending, so after ~35 min the stall **is** detected — and with target == served it is reported as a swap given up on, emitting a `SwapReverted` warning naming the same dataset on both sides, every pass | yes, repeatedly | 5m |
 | P20 | any `spec.serving` edit during `RollingOut` | per prior | – | – | T `Ready` (`DatasetUpToDate` stays F `RollingOut`) | – | – |
 | P21 | pre-0006 CR, no spec change | `1` | none | none | T `Ready` | – | – (the two new status fields are written; nothing else diffs) |
 | P22 | autoscale while a persisted `SwapFailed` is held | per the HPA | – | – | T `Ready`; the swap is retried, stalls, and reverts once per ~35 min | – | – |
-| P23 | `status.replicas` / `status.selector` with no `autoscaling` | per prior | none | – | T `Ready`, both status fields still maintained | – | – |
+| P23 | `status.replicas` / `status.selector` with no `autoscaling` | per prior | none | – | T `Ready`, both status fields still written | – | – |
+| P23b | a pass that aborts on `DeploymentConflict` | per prior | – | – | F `DeploymentConflict`; both status fields keep their previous values | yes | 5m |
 
 Placement and sizing rows, which turn on the pod template rather than on the conditions:
 
@@ -896,10 +911,19 @@ six-pod deployment becomes one. The HPA's out-of-range correction pulls it back 
 once — not to six — and with CPU below target it never climbs back. That is the same `5 → 1` cliff
 measured for Alternative 1, relocated to the CR, reached by following the obvious advice.
 
-So the guidance is the opposite of the usual: **keep `replicas` in the manifest and let the two
-contend**, which costs one correction per sync and never drops pods, or exclude the field from
-pruning (`argocd.argoproj.io/compare-options: IgnoreExtraneous`, Flux's `ignore`) if the churn
-matters. Do not simply delete it. The runbook carries this verbatim.
+Letting the two contend is **not** an acceptable second option, which an earlier draft of this
+paragraph wrongly offered. A sync that writes `replicas: 3` while the HPA holds 10 makes the
+operator assert 3 on the Deployment, and the Deployment controller removes seven pods **at once** —
+a scale-down is not a rolling update, so `maxUnavailable: 0` does not apply to it. Recovery then
+goes through the rate policy at one pod per 600s, so roughly an hour and seven snapshot restores,
+repeated on every sync.
+
+So there is one correct answer, not two: **exclude the field from reconciliation**. In Argo CD that
+is `ignoreDifferences` on `/spec/serving/replicas` together with the `RespectIgnoreDifferences=true`
+sync option, so the field is neither diffed nor re-applied —
+`argocd.argoproj.io/compare-options: IgnoreExtraneous` is a *resource*-level annotation and does not
+do this. Flux's equivalent is its `ignore` paths. The runbook carries this verbatim, including which
+annotation **not** to reach for.
 
 **One exception to "nothing is created": the anti-affinity default changes the pod template.** Every existing deployment
 gains the soft anti-affinity term on the first reconcile after the upgrade, which is a template
@@ -987,13 +1011,13 @@ ignored and drains fall back to the blocking behaviour rule 7 exists to avoid.
 9. **One anti-affinity across all OSRM pods, not just this deployment's.** Rejected: production
     nodes deliberately carry two or three pods of *different* regions, and forbidding that would
     waste a large amount of capacity for no benefit. The generated selector is scoped to the
-    deployment's own labels (invariant 21).
+    deployment's own labels (invariant 22).
 
 ## Impact on earlier proposals and the ADRs
 
 **Proposal 0003** — fills its reserved note that "new serving knobs (HPA, PDB, placement) land under
-`spec.serving`" (line 113). Probes stay reserved. Its `spec.serving.replicas` default of `1` is
-superseded by an optional field with the same effective behaviour.
+`spec.serving`" (line 113). Probes stay reserved. `spec.serving.replicas` is unchanged, CRD default
+included — an earlier draft removed that default and this proposal no longer does.
 
 **Proposal 0002** — its per-region size table (raw PBF vs compiled `.osrm.*`) is the repo's sizing
 reference, and the measurements here both confirm and correct it. `europe` measured 92.97 GiB on
@@ -1084,16 +1108,22 @@ itself depends on that reading, but **four sites do**, and they are not equally 
 | `internal/upgrade/handler.go:326` | contributes to engine-bump detection | **accepted** — it also compares the served engine version, so a scale write alone cannot make it fire |
 | `internal/upgrade/handler.go:153` | treats the bump as a spec edit and **drops the pending upstream-check anchor** | **not accepted** — see below |
 
-The last one is a different class. Its effect is to change *which dataset gets built*: an engine bump
-on an unpinned deployment sets an anchor so the next pass resolves the newest upstream date, and a
-scale write arriving before that pass clears the anchor. The deployment then rebuilds on the date it
-already knew, which 0005 added that path specifically to avoid, because the known date may be gone
-upstream. A wasted rollout is tolerable; silently building the wrong dataset is not.
+The last one is a different class, because its effect is to change *which dataset gets built* rather
+than to waste a rollout. It is also a narrower race than it first looks, and the narrowing matters
+for how the fix is scoped.
 
-The fix belongs to 0005, not here: scope that check to something in `spec` rather than to
-`generation`, the way the engine-bump check already does. **This proposal should not merge as
-`Adopted` until that is settled**, because it is the one place where the scale subresource changes
-an outcome rather than a cost. If the HPA/PDB watch is adopted later it needs a generation predicate, which ADR-0001
+`engineBumped` is true for **any** generation bump while the deployment still serves a different
+engine, and `specEdited` requires `!engineBumped`. So a scale write during the build or the rollout
+cannot drop the anchor — it only resets the next-check time, which is harmless. The anchor can be
+dropped only on a pass after the new engine is recorded served, when the deferred check has come
+due, and only if a scale write coalesces into that same reconcile. The outcome when it does fire is
+still wrong: the deployment rebuilds the date it already knew instead of resolving the newest one,
+which is the path 0005 added precisely because the known date may be gone upstream.
+
+The fix belongs to 0005: scope that check to something in `spec` rather than to `generation`, the
+way `engineBumped` already does. Whether it must land before this proposal flips to `Adopted` is
+the author's call now that the window is known to be this narrow — it is a real wrong-dataset
+outcome, but it needs a scale write inside one specific reconcile. If the HPA/PDB watch is adopted later it needs a generation predicate, which ADR-0001
 currently forbids — that would be its own amendment, and this proposal does not take it.
 
 **ADR-0005 (pod security baseline)** — unaffected; none of the new fields touch the security context.
@@ -1127,7 +1157,23 @@ currently forbids — that would be its own amendment, and this proposal does no
    re-reconcile on every HPA status write, which is the hot loop ADR-0011 exists to avoid; avoiding
    *that* needs a generation predicate, which ADR-0001 forbids. So this is a real choice between an
    ADR-0001 amendment and accepting slow drift correction, and the proposal takes neither yet.
-8. **Sizing guidance under `mmap`.** The figures above are `heap` pods, where the graph is
+8. **How a stalled *serving-config* rollout is reported.** 0006 adds the two fields most likely to
+   stall one — `affinity` and `priorityClassName` — and the existing machinery reports neither shape
+   well. A pod that is never admitted is invisible, because the stall detector requires an updated
+   replica to exist. A pod that is created but unschedulable is detected, but with target == served
+   it is classified as an abandoned *swap*, so the operator emits a `SwapReverted` warning naming
+   the same dataset on both sides, every pass, while re-applying the same broken template. Both
+   shapes predate this proposal, but it makes them reachable through ordinary configuration. The
+   fix is to report a served == target stall on `Ready`'s message rather than through the swap path,
+   and to notice admission failures from the Deployment's `Progressing` condition without the
+   updated-replica guard. Rows P19, P19b and P19c pin today's behaviour, not the desired one.
+9. **A third-party autoscaler can be blocked by the PDB rule.** With `autoscaling` unset the floor is
+   `spec.serving.replicas` — the field an external autoscaler writes — and CRD validation runs on
+   `scale` subresource writes. So `minAvailable: 1` plus an external autoscaler scaling to 1 is
+   rejected with a 422 that surfaces only as a `FailedRescale` on that autoscaler. The operator's own
+   HPA cannot hit this, since its floor is `minReplicas` and it never writes below it. Needs a Kind
+   probe and, probably, a documented floor for external scalers.
+10. **Sizing guidance under `mmap`.** The figures above are `heap` pods, where the graph is
    anonymous memory. Under `mmap` the same bytes are active page cache: still charged to the cgroup
    and still counted in the working set, but reclaimable under pressure, so the measured number both
    over-reserves and moves with load. A request sized like a `heap` pod is therefore the wrong
@@ -1149,13 +1195,15 @@ namespace, on 2026-10-19.
 | Rollout strategy, for Alternative 7's deadlock | read `BuildServingDeployment` | `maxSurge: 1`, `maxUnavailable: 0` — a swap needs one more schedulable pod than the current count |
 | A write to `/scale` by the **same** manager survives that manager's own no-`replicas` apply | applied at `replicas: 3` as `osrm-operator-serving`, wrote `/scale` to `5` as the same manager, applied again without `replicas` | **5 → 5.** Two entries under one manager name, `(Apply, main)` owning `f:replicas` false and `(Update, scale)` true — the mechanism the rejected Alternative 1 would have relied on |
 | `restoreSize` is not the compiled dataset's size | read the external-snapshotter API: it is "the minimum size of volume required to rehydrate from this snapshot", and `internal/serving/kubernetes.go:277` sizes the serving volume from `spec.storage.size` with the note that it must be ≥ `restoreSize` | **Confirmed.** On block CSI drivers it tracks the source PVC's provisioned capacity, which is why the derivation is deferred (Alternative 8) |
-| The HPA writes `/scale` only when desired ≠ current | read the HPA controller's rescale condition | **Source-confirmed, cluster-unverified.** This is what makes every Deployment-targeting design unsound (Alternative 1) |
+| The HPA writes `/scale` only when desired ≠ current | `horizontal.go:937`, `rescale = desiredReplicas != currentReplicas` | **Source-confirmed.** This is what makes every Deployment-targeting design unsound (Alternative 1) |
+| A PDB's `maxUnavailable` percentage rounds **up**, like `minAvailable` | `pkg/controller/disruption/disruption.go:826` passes `roundUp=true`, as `:845` does for `minAvailable`; `intstr.GetScaledValueFromIntOrPercent` ceils when that is set | **Source-confirmed.** No percentage `maxUnavailable` except `"0%"` can deadlock. A draft of this document asserted the opposite from the Deployment `rollingUpdate` semantics and shipped a rule rejecting a valid budget |
+| An out-of-range replica count is corrected without the `behavior` policies | `horizontal.go:874` and `:878` assign `desiredReplicas` directly, before `normalizeDesiredReplicasWithBehaviors` | **Source-confirmed.** Both directions — which is why raising `minReplicas` adds pods at once (rule 6) |
 | A CRD can expose a nested `specReplicasPath` | declared `scale` with `.spec.serving.replicas` on a probe CRD, v1.36.1 | **Accepted and functional** — a scale write set the nested field to 7 |
 | A scale write to a CR bumps `metadata.generation` | same probe, generation read before and after | **1 → 2.** The one cost of the adopted design, and the reason 0005's verdict scoping gains an exception |
 | Server-side apply works on the `scale` subresource | `PATCH …/deployments/<name>/scale` with `Content-Type: application/apply-patch+yaml` | **Works.** Unforced it returns `409 Conflict` naming the owning manager; forced, `200`. So the seed is an apply and ADR-0011's apply-only rule holds |
 | The corrected seed order holds end to end | live 6 → forced `/scale` apply at 6 → main apply without `replicas` → autoscaler writes 9 → main apply again | **6 → 6 → 6 → 9 → 9.** No pass dipped; the final `managedFields` showed the main apply not owning `f:replicas` and the autoscaler's `scale` entry owning it |
 | The apply response cannot carry `managedFields` | read `ObjectMetaApplyConfiguration` | **Confirmed.** No `ManagedFields` field — evidence against Alternative 1, whose seed would have had to read ownership from somewhere |
-| HPA CPU utilisation is a percentage of the CPU **request** | Kubernetes HPA documentation only | **Unverified on a cluster.** It drives the admission rule for `autoscaling`; confirm in the Kind run |
+| HPA CPU utilisation is a percentage of the CPU **request** | `replica_calculator.go:105`, `GetResourceUtilizationRatio(metrics, requests, …)` | **Source-confirmed.** It drives the admission rule for `autoscaling` |
 | A live HPA claims `.spec.replicas` the way the probes' writes did | inferred from the scale-subresource probes | **Partly unverified.** The probes used `kubectl` and a raw PATCH, not a live HPA; confirm in the Kind run |
 | VPA in-place resize maturity | not checked | **Unverified.** Not relied on — VPA appears only as a rejected alternative |
 
