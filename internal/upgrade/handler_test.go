@@ -697,6 +697,24 @@ func TestReconcileRemovingTheScheduleDropsADeferredSlot(t *testing.T) {
 	}
 }
 
+// The scale write the fix exists for: a replica edit coalesces into a pass whose
+// check is owed but deferred by a build, and the anchor has to survive it.
+func TestReconcileDeferredAnchorSurvivesAScaleWrite(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonBuildingDataset)
+	dep.Spec.Upgrade = nil
+	dep.Generation = 2 // the autoscaler wrote spec.serving.replicas
+	due := now.Add(-time.Minute)
+	dep.Status.Upgrade.NextCheckTime = metaTime(due)
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if resolver.calls != 0 || out.Phase != UpgradeFrozen {
+		t.Errorf("%d calls, phase %s; want no call, Frozen", resolver.calls, out.Phase)
+	}
+	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, due)
+}
+
 // A scale write bumps the generation without touching the schedule, so the
 // generation alone cannot tell a removed schedule from a replica change.
 func TestReconcileFrozenAnchorSurvivesAGenerationBumpThatIsNotAScheduleRemoval(t *testing.T) {
