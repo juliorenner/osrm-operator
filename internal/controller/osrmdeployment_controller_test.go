@@ -23,14 +23,18 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -532,5 +536,250 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(fetched.Spec.Serving.Tolerations).To(Equal(deployment.Spec.Serving.Tolerations))
 		})
 
+		cpuRequest := func(cpu string) *osrmv1alpha1.ComputeResources {
+			return &osrmv1alpha1.ComputeResources{
+				Requests: &osrmv1alpha1.ComputeQuantities{CPU: quantityPtr(cpu)},
+			}
+		}
+
+		minAvailable := func(value intstr.IntOrString) *osrmv1alpha1.DisruptionBudgetSpec {
+			return &osrmv1alpha1.DisruptionBudgetSpec{MinAvailable: &value}
+		}
+
+		maxUnavailable := func(value intstr.IntOrString) *osrmv1alpha1.DisruptionBudgetSpec {
+			return &osrmv1alpha1.DisruptionBudgetSpec{MaxUnavailable: &value}
+		}
+
+		It("should default targetCPUUtilizationPercentage to 60", func() {
+			deployment := newDeployment("autoscaling-default-target")
+			deployment.Spec.Serving.Resources = cpuRequest("2")
+			deployment.Spec.Serving.Autoscaling = &osrmv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 10}
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			fetched := &osrmv1alpha1.OSRMDeployment{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deployment), fetched)).To(Succeed())
+			Expect(fetched.Spec.Serving.Autoscaling.TargetCPUUtilizationPercentage).To(Equal(ptr.To(int32(60))))
+		})
+
+		It("should reject maxReplicas below minReplicas, and minReplicas 0", func() {
+			deployment := newDeployment("autoscaling-max-below-min")
+			deployment.Spec.Serving.Resources = cpuRequest("2")
+			deployment.Spec.Serving.Autoscaling = &osrmv1alpha1.AutoscalingSpec{MinReplicas: 5, MaxReplicas: 2}
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("maxReplicas must not be below minReplicas"))
+
+			deployment = newDeployment("autoscaling-zero-min")
+			deployment.Spec.Serving.Resources = cpuRequest("2")
+			deployment.Spec.Serving.Autoscaling = &osrmv1alpha1.AutoscalingSpec{MinReplicas: 0, MaxReplicas: 10}
+			err = k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("minReplicas"))
+		})
+
+		It("should reject autoscaling without a non-zero cpu request", func() {
+			// The autoscaler's target is a percentage of the cpu request, so a
+			// missing or zero request leaves it with nothing to scale on.
+			deployment := newDeployment("autoscaling-no-cpu-request")
+			deployment.Spec.Serving.Autoscaling = &osrmv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 10}
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.serving.resources.requests.cpu"))
+
+			// "0m" is a second spelling of zero that only a quantity comparison
+			// catches; a string check against "0" would let it through.
+			for _, cpu := range []string{"0", "0m"} {
+				deployment.Spec.Serving.Resources = cpuRequest(cpu)
+				err = k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), cpu)
+				Expect(err.Error()).To(ContainSubstring("spec.serving.resources.requests.cpu"), cpu)
+			}
+
+			deployment.Spec.Serving.Resources = cpuRequest("100m")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+		})
+
+		It("should reject a disruption budget with both fields or neither", func() {
+			deployment := newDeployment("budget-both-fields")
+			deployment.Spec.Serving.DisruptionBudget = &osrmv1alpha1.DisruptionBudgetSpec{
+				MinAvailable:   ptr.To(intstr.FromInt32(1)),
+				MaxUnavailable: ptr.To(intstr.FromInt32(1)),
+			}
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("exactly one of minAvailable or maxUnavailable"))
+
+			deployment = newDeployment("budget-neither-field")
+			deployment.Spec.Serving.DisruptionBudget = &osrmv1alpha1.DisruptionBudgetSpec{}
+			err = k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("exactly one of minAvailable or maxUnavailable"))
+		})
+
+		It("should reject a disruption budget that leaves no room to evict", func() {
+			const (
+				belowFloor     = "minAvailable must be below the pod count floor"
+				percentageOver = "minAvailable percentage must round up to fewer pods than the pod count floor"
+				resolvesToZero = "maxUnavailable must not resolve to zero pods"
+			)
+
+			for i, tc := range []struct {
+				replicas    int32
+				autoscaling *osrmv1alpha1.AutoscalingSpec
+				budget      *osrmv1alpha1.DisruptionBudgetSpec
+				message     string
+			}{
+				{replicas: 2, budget: minAvailable(intstr.FromInt32(2)),
+					message: belowFloor},
+				// The floor is minReplicas, not replicas: the autoscaler may walk
+				// the count down to 2, where a budget of 4 blocks every eviction.
+				{replicas: 5, autoscaling: &osrmv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 10},
+					budget: minAvailable(intstr.FromInt32(4)), message: belowFloor},
+				{replicas: 2, budget: minAvailable(intstr.FromString("51%")),
+					message: percentageOver},
+				{replicas: 3, budget: minAvailable(intstr.FromString("67%")),
+					message: percentageOver},
+				{replicas: 2, budget: maxUnavailable(intstr.FromInt32(0)),
+					message: resolvesToZero},
+				{replicas: 2, budget: maxUnavailable(intstr.FromString("0%")),
+					message: resolvesToZero},
+				// "00%" matches the percentage pattern as readily as "0%", so the
+				// rule has to test the value rather than the spelling.
+				{replicas: 2, budget: maxUnavailable(intstr.FromString("00%")),
+					message: resolvesToZero},
+			} {
+				deployment := newDeployment(fmt.Sprintf("budget-deadlock-%d", i))
+				deployment.Spec.Serving.Replicas = ptr.To(tc.replicas)
+				deployment.Spec.Serving.Autoscaling = tc.autoscaling
+				deployment.Spec.Serving.DisruptionBudget = tc.budget
+				deployment.Spec.Serving.Resources = cpuRequest("2")
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "case %d", i)
+				Expect(err.Error()).To(ContainSubstring(tc.message), "case %d", i)
+			}
+		})
+
+		It("should accept a disruption budget that stays inside the floor", func() {
+			for i, tc := range []struct {
+				replicas    int32
+				autoscaling *osrmv1alpha1.AutoscalingSpec
+				budget      *osrmv1alpha1.DisruptionBudgetSpec
+			}{
+				{replicas: 2, budget: minAvailable(intstr.FromInt32(1))},
+				// A replicas-based check would wrongly reject this: replicas
+				// carries its default of 1 while the floor is minReplicas.
+				{replicas: 1, autoscaling: &osrmv1alpha1.AutoscalingSpec{MinReplicas: 5, MaxReplicas: 10},
+					budget: minAvailable(intstr.FromInt32(3))},
+				{replicas: 2, budget: minAvailable(intstr.FromString("50%"))},
+				{replicas: 2, budget: maxUnavailable(intstr.FromInt32(1))},
+				{replicas: 2, budget: maxUnavailable(intstr.FromString("25%"))},
+				{replicas: 7, budget: maxUnavailable(intstr.FromString("25%"))},
+			} {
+				deployment := newDeployment(fmt.Sprintf("budget-valid-%d", i))
+				deployment.Spec.Serving.Replicas = ptr.To(tc.replicas)
+				deployment.Spec.Serving.Autoscaling = tc.autoscaling
+				deployment.Spec.Serving.DisruptionBudget = tc.budget
+				deployment.Spec.Serving.Resources = cpuRequest("2")
+				Expect(k8sClient.Create(ctx, deployment)).To(Succeed(), "case %d", i)
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			}
+		})
+
+		It("should reject a malformed disruption budget value", func() {
+			for i, budget := range []*osrmv1alpha1.DisruptionBudgetSpec{
+				minAvailable(intstr.FromString("25 %")),
+				minAvailable(intstr.FromString("120%")),
+				minAvailable(intstr.FromInt32(-1)),
+				maxUnavailable(intstr.FromString("25 %")),
+				maxUnavailable(intstr.FromInt32(-1)),
+			} {
+				deployment := newDeployment(fmt.Sprintf("budget-malformed-%d", i))
+				deployment.Spec.Serving.Replicas = ptr.To(int32(4))
+				deployment.Spec.Serving.DisruptionBudget = budget
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "case %d", i)
+				Expect(err.Error()).To(ContainSubstring("spec.serving.disruptionBudget"), "case %d", i)
+			}
+		})
+
+		It("should reject a malformed priorityClassName", func() {
+			deployment := newDeployment("bad-priority-class")
+			deployment.Spec.Serving.PriorityClassName = "Bad_Name"
+			err := k8sClient.Create(ctx, deployment)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("priorityClassName"))
+
+			// An empty name only reaches the API server when it is written out:
+			// the Go field omits itself from the request, which is how "unset"
+			// is expressed. A manifest that spells it out is still rejected.
+			raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(newDeployment("empty-priority-class"))
+			Expect(err).NotTo(HaveOccurred())
+			empty := &unstructured.Unstructured{Object: raw}
+			empty.SetGroupVersionKind(osrmv1alpha1.SchemeGroupVersion.WithKind("OSRMDeployment"))
+			Expect(unstructured.SetNestedField(empty.Object, "", "spec", "serving", "priorityClassName")).To(Succeed())
+			err = k8sClient.Create(ctx, empty)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("priorityClassName"))
+		})
+
+		It("should round-trip a full affinity block", func() {
+			deployment := newDeployment("affinity-roundtrip")
+			deployment.Spec.Serving.PriorityClassName = "routing-critical"
+			deployment.Spec.Serving.Affinity = &corev1.Affinity{
+				NodeAffinity: &corev1.NodeAffinity{
+					RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+						NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+							MatchExpressions: []corev1.NodeSelectorRequirement{{
+								Key:      testPoolLabelKey,
+								Operator: corev1.NodeSelectorOpIn,
+								Values:   []string{testServePool},
+							}},
+						}},
+					},
+				},
+				PodAntiAffinity: &corev1.PodAntiAffinity{
+					PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{
+						Weight: 100,
+						PodAffinityTerm: corev1.PodAffinityTerm{
+							TopologyKey: corev1.LabelTopologyZone,
+							LabelSelector: &metav1.LabelSelector{
+								MatchLabels: osrmv1alpha1.DeploymentLabels("affinity-roundtrip"),
+							},
+						},
+					}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			fetched := &osrmv1alpha1.OSRMDeployment{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deployment), fetched)).To(Succeed())
+			Expect(fetched.Spec.Serving.Affinity).To(Equal(deployment.Spec.Serving.Affinity))
+			Expect(fetched.Spec.Serving.PriorityClassName).To(Equal("routing-critical"))
+		})
+
+		It("should report status.replicas and status.selector through the scale subresource", func() {
+			deployment := newDeployment("scale-subresource")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			deployment.Status.Replicas = 3
+			deployment.Status.Selector = osrmv1alpha1.DeploymentSelector(deployment.Name)
+			Expect(k8sClient.Status().Update(ctx, deployment)).To(Succeed())
+
+			scale := &autoscalingv1.Scale{}
+			Expect(k8sClient.SubResource("scale").Get(ctx, deployment, scale)).To(Succeed())
+			Expect(scale.Spec.Replicas).To(Equal(int32(1)))
+			Expect(scale.Status.Replicas).To(Equal(int32(3)))
+			Expect(scale.Status.Selector).To(Equal("osrm.juliorenner/deployment=scale-subresource"))
+		})
 	})
 })

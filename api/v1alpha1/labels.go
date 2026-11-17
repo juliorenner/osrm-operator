@@ -1,5 +1,7 @@
 package v1alpha1
 
+import "k8s.io/apimachinery/pkg/labels"
+
 // DatasetLabel is stamped on every resource an OSRMDataset owns (the compile Job, build
 // PVC, and VolumeSnapshot), valued with the dataset name, so all of a dataset's resources
 // can be selected together.
@@ -20,4 +22,11 @@ const DeploymentLabel = "osrm.juliorenner/deployment"
 // OSRMDeployment.
 func DeploymentLabels(deploymentName string) map[string]string {
 	return map[string]string{DeploymentLabel: deploymentName}
+}
+
+// DeploymentSelector returns DeploymentLabels serialized as a selector string. It is
+// what status.selector carries for the scale subresource, where an autoscaler reads
+// the selector as a string rather than as a structured LabelSelector.
+func DeploymentSelector(deploymentName string) string {
+	return labels.Set(DeploymentLabels(deploymentName)).String()
 }
