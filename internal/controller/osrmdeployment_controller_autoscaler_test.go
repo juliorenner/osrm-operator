@@ -24,6 +24,7 @@ import (
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/serving"
 
+	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -244,5 +245,57 @@ func TestDeployAutoscalerConflictLeadsTheTargetWarning(t *testing.T) {
 	}
 	if strings.Contains(e, string(EventDatasetFailed)) {
 		t.Errorf("event %q names the target failure while Ready names the conflict", e)
+	}
+}
+
+// The precedence that matters, and the one the other rows do not reach: a foreign
+// autoscaler while the rollout is genuinely down. Every other fixture here has a
+// healthy rollout, so they would still pass with the conflict checked after the
+// serving verdict — this one would not.
+//
+// The conflict wins deliberately. Unavailable is a state the cluster recovers from on
+// its own and a watch delivers the recovery; a contended autoscaler recovers only
+// when a human removes or renames the object, and nothing else reports it. The cost is
+// real and is the reason this row exists rather than being left implicit: while the
+// conflict stands, Ready stops saying that no replicas are available, so the
+// traffic-down signal is hidden behind it and has to be read off the serving
+// Deployment instead.
+func TestDeployAutoscalerConflictLeadsAnUnavailableRollout(t *testing.T) {
+	dep := unitOSRMDeployment()
+	enableAutoscaling(dep, 2, 10)
+	ds := builtDataset(dep)
+	markServed(dep, ds)
+	// Serving, but no replica is available: on its own this is Ready=False
+	// Unavailable.
+	live := liveServingDeployment(dep, ds, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           1,
+		UpdatedReplicas:    1,
+		AvailableReplicas:  0,
+	})
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), ds, live,
+			foreignAutoscaler(dep)).
+		Build()
+
+	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonAutoscalerConflict)
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+	if e := drainEvent(rec); !strings.Contains(e, string(EventAutoscalerConflict)) {
+		t.Errorf("event %q should mention %q", e, EventAutoscalerConflict)
+	}
+	// The serving state is still readable where it actually lives, so the hidden
+	// Ready reason is a reporting choice rather than lost information.
+	if got := getAutoscaler(t, c, dep); got.Spec.MaxReplicas != 99 {
+		t.Errorf("foreign autoscaler was written to: %+v", got.Spec)
 	}
 }

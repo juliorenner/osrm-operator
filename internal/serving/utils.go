@@ -116,8 +116,10 @@ const (
 	//
 	//   - Up: a new pod restores its own disk snapshot and loads a multi-GB graph, so
 	//     it costs minutes rather than seconds. One pod per 600s is six per hour,
-	//     which is at or under the per-snapshot, per-zone, per-hour restore rate
-	//     cloud providers allow; past that the extra pods sit Pending.
+	//     which is at or under the roughly six disk-restores per snapshot, per target
+	//     zone, per hour that GCP Compute Engine allows — the one provider limit this
+	//     repo has measured, not a figure that holds everywhere. Past the limit the
+	//     extra pods sit Pending until the window resets.
 	//   - Down: removing a pod is instant and free, but RE-ADDING one costs the price
 	//     above, so flapping is expensive in one direction only. The half-hour
 	//     stabilization window is what keeps the count from flipping: a pod is

@@ -182,11 +182,12 @@ type ServingSpec struct {
 	// of that request.
 	//
 	// Do not point an autoscaler of your own at the serving Deployment while
-	// this is set. It carries the same name as this resource and runs the same
-	// pods, so the two autoscalers would both stop with ScalingActive=False and
-	// AmbiguousSelector, and neither recovers until one of them is removed.
-	// Scale through this field, or through your own autoscaler aimed at this
-	// resource, never both.
+	// this is set. That Deployment runs the very pods this autoscaler scales
+	// (and happens to share this resource's name, which is why it is easy to
+	// aim at by mistake), so two autoscalers would select one set of pods: both
+	// stop with ScalingActive=False and AmbiguousSelector, and neither recovers
+	// until one of them is removed. Scale through this field, or through your
+	// own autoscaler aimed at this resource, never both.
 	// +optional
 	Autoscaling *AutoscalingSpec `json:"autoscaling,omitempty"`
 
