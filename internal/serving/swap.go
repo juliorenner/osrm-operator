@@ -51,6 +51,10 @@ type ServingOutcome struct {
 	// resources are already reconciled, and only the contended object goes
 	// untouched.
 	AutoscalerConflict bool
+	// DisruptionBudgetConflict is the same fact for the PodDisruptionBudget: a
+	// budget of the generated name exists that this OSRMDeployment does not
+	// control, so this pass wrote none.
+	DisruptionBudgetConflict bool
 }
 
 // decideSwap picks the dataset the serving apply is fed and the swap phase that

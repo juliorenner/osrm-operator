@@ -30,6 +30,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -62,6 +63,7 @@ const (
 	EventDeploymentConflict        OSRMDeploymentEvent = "DeploymentConflict"
 	EventServiceConflict           OSRMDeploymentEvent = "ServiceConflict"
 	EventAutoscalerConflict        OSRMDeploymentEvent = "AutoscalerConflict"
+	EventDisruptionBudgetConflict  OSRMDeploymentEvent = "DisruptionBudgetConflict"
 	EventStorageClassNotFound      OSRMDeploymentEvent = "StorageClassNotFound"
 	EventStorageClassMisconfigured OSRMDeploymentEvent = "StorageClassMisconfigured"
 
@@ -104,6 +106,11 @@ const (
 // manager's cached client, so a Get starts an informer for the kind, and the Owns
 // watch on it needs the same two verbs. See ADR-0006.
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
+// poddisruptionbudgets: one per OSRMDeployment while spec.serving.disruptionBudget is
+// set, server-side applied (patch) and deleted when the field is removed. list;watch
+// are required for the same reason as the autoscaler's — the handler reads through the
+// manager's cached client, so a Get starts an informer for the kind. See ADR-0006.
+// +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -245,16 +252,23 @@ func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.Ta
 // own counts matter; dataset currency is DatasetUpToDate's job. Before anything is
 // served, Ready explains why not.
 //
-// A contended autoscaler comes first, ahead of the serving verdict: the operator
-// cannot own an object it is responsible for, which is the same class of failure as
-// the Deployment and Service conflicts and the same remedy — remove or rename the
-// foreign object. It is reported here rather than relied on to pass, because nothing
-// in the cluster resolves it.
+// A contended autoscaler or disruption budget comes first, ahead of the serving
+// verdict: the operator cannot own an object it is responsible for, which is the same
+// class of failure as the Deployment and Service conflicts and the same remedy —
+// remove or rename the foreign object. It is reported here rather than relied on to
+// pass, because nothing in the cluster resolves it. The autoscaler leads when both
+// stand at once, because a foreign autoscaler also drives the replica count the
+// operator is responsible for, while a foreign budget only misstates the eviction
+// floor.
 func classifyReady(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
 	outcome serving.ServingOutcome) deployCondition {
 	if outcome.AutoscalerConflict {
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonAutoscalerConflict,
 			autoscalerConflictMessage(dep)}
+	}
+	if outcome.DisruptionBudgetConflict {
+		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonDisruptionBudgetConflict,
+			disruptionBudgetConflictMessage(dep)}
 	}
 	recorded := dep.Status.Served.Dataset
 	if outcome.Served != nil {
@@ -429,15 +443,24 @@ func autoscalerConflictMessage(dep *osrmv1alpha1.OSRMDeployment) string {
 		serving.GetAutoscalerName(dep))
 }
 
+// disruptionBudgetConflictMessage is the same, for the budget.
+func disruptionBudgetConflictMessage(dep *osrmv1alpha1.OSRMDeployment) string {
+	return fmt.Sprintf("disruption budget exists but is not owned by OSRMDeployment: %s",
+		serving.GetDisruptionBudgetName(dep))
+}
+
 // warningFor is the warning event of this pass and its message, or "" when there is
-// none: an autoscaler the operator cannot own, a target the user must fix, or a swap
+// none: an object the operator cannot own, a target the user must fix, or a swap
 // abandoned in this very pass. A target that is not ready always blocks the swap, so
-// the last two never happen together. The conflict leads, so the event names the same
-// failure the Ready condition does.
+// the last two never happen together. The conflicts lead, in classifyReady's order, so
+// the event names the same failure the Ready condition does.
 func warningFor(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
 	outcome serving.ServingOutcome) (OSRMDeploymentEvent, string) {
 	if outcome.AutoscalerConflict {
 		return EventAutoscalerConflict, autoscalerConflictMessage(dep)
+	}
+	if outcome.DisruptionBudgetConflict {
+		return EventDisruptionBudgetConflict, disruptionBudgetConflictMessage(dep)
 	}
 	if event := targetEvent(target.Phase); event != "" {
 		return event, targetMessage(dep, target)
@@ -472,10 +495,12 @@ func requeueFor(target dataset.TargetOutcome, outcome serving.ServingOutcome, wa
 }
 
 // blockerPoll is the terminal poll for the states no watch recovers from, or zero.
-// The autoscaler is deliberately unwatched, so a conflict on it is only re-checked by
-// this poll.
+// A contended autoscaler or disruption budget is one of them: the Owns watches only
+// deliver events for objects this OSRMDeployment owns, and the object holding the
+// generated name is by definition not one, so nothing wakes a pass when the user
+// removes or renames it. Only this poll re-checks.
 func blockerPoll(target dataset.TargetOutcome, outcome serving.ServingOutcome) time.Duration {
-	if outcome.AutoscalerConflict {
+	if outcome.AutoscalerConflict || outcome.DisruptionBudgetConflict {
 		return terminalRequeueAfter
 	}
 	switch target.Phase {
@@ -611,11 +636,14 @@ func (r *OSRMDeploymentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&osrmv1alpha1.OSRMDataset{}).
-		// The autoscaler is owned, so its deletion has to wake a pass: a pinned
-		// deployment that is already serving requeues after nothing — the upgrade
-		// step returns no wake for a pinned date, and the blocker poll is zero while
-		// the target is ready — so there is no later pass to repair it with.
+		// The autoscaler and the disruption budget are owned, so their deletion has to
+		// wake a pass: a pinned deployment that is already serving requeues after
+		// nothing — the upgrade step returns no wake for a pinned date, and the
+		// blocker poll is zero while the target is ready — so there is no later pass
+		// to repair them with, and a deleted budget would leave the serving pods
+		// unprotected for good.
 		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
+		Owns(&policyv1.PodDisruptionBudget{}).
 		WithOptions(runtimecontroller.Options{MaxConcurrentReconciles: 4}).
 		Named("osrmdeployment").
 		Complete(r)

@@ -39,11 +39,12 @@ func New(c client.Client) *ServingHandler {
 // may swap to this pass, or nil when there is none; why is the controller's concern,
 // and it is the one input serving cannot derive from the CR (the storage
 // prerequisite is not a property of the dataset). The Deployment and Service are
-// server-side applied toward the built spec on every pass (ADR-0011), and the
-// autoscaler is applied or deleted to match spec.serving.autoscaling. Same-named
-// resources not owned by the OSRMDeployment are never adopted: the Deployment and the
-// Service abort the pass (ErrDeploymentConflict / ErrServiceConflict), the autoscaler
-// is reported on the outcome instead.
+// server-side applied toward the built spec on every pass (ADR-0011); the autoscaler
+// is applied or deleted to match spec.serving.autoscaling and the disruption budget
+// to match spec.serving.disruptionBudget. Same-named resources not owned by the
+// OSRMDeployment are never adopted: the Deployment and the Service abort the pass
+// (ErrDeploymentConflict / ErrServiceConflict), the autoscaler and the budget are
+// reported on the outcome instead.
 func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeployment,
 	target *v1alpha1.OSRMDataset) (ServingOutcome, error) {
 	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
@@ -64,9 +65,12 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeploy
 	if outcome.Deploy, err = h.apply(ctx, dep, payload, live); err != nil {
 		return ServingOutcome{}, err
 	}
-	// Last, and after the serving path is reconciled, so a contended autoscaler
-	// cannot hold up a dataset swap or a pod-template fix.
+	// Last, and after the serving path is reconciled, so a contended autoscaler or
+	// disruption budget cannot hold up a dataset swap or a pod-template fix.
 	if outcome.AutoscalerConflict, err = h.reconcileAutoscaler(ctx, dep); err != nil {
+		return ServingOutcome{}, err
+	}
+	if outcome.DisruptionBudgetConflict, err = h.reconcileDisruptionBudget(ctx, dep); err != nil {
 		return ServingOutcome{}, err
 	}
 	return outcome, nil
