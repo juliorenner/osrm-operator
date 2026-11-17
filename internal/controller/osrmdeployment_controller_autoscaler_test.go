@@ -293,8 +293,8 @@ func TestDeployAutoscalerConflictLeadsAnUnavailableRollout(t *testing.T) {
 	if e := drainEvent(rec); !strings.Contains(e, string(EventAutoscalerConflict)) {
 		t.Errorf("event %q should mention %q", e, EventAutoscalerConflict)
 	}
-	// The serving state is still readable where it actually lives, so the hidden
-	// Ready reason is a reporting choice rather than lost information.
+	// The conflict never writes: a foreign autoscaler holding the generated name is
+	// reported and left exactly as the user left it.
 	if got := getAutoscaler(t, c, dep); got.Spec.MaxReplicas != 99 {
 		t.Errorf("foreign autoscaler was written to: %+v", got.Spec)
 	}
