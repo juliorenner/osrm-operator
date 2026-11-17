@@ -1,16 +1,31 @@
 name: E2E Tests
 
-# Manual only. The Kind end-to-end run is by far the most expensive job here
-# (roughly eleven minutes a go), and running it on every push and pull request is
-# what exhausts the Actions allowance. Trigger it deliberately from the Actions tab
-# once the cheap checks are green and the change is otherwise ready.
+# The Kind end-to-end run is by far the most expensive job here, roughly eleven
+# minutes a go, and running it on every pull request is what exhausts the Actions
+# allowance. It is opt-in per pull request: add the `run-e2e` label and it starts.
+# Adding the label is itself a trigger, so there is nothing else to click.
+#
+# A protected environment with required reviewers would be the better gate, but
+# that rule needs a paid plan on a private repository. This is the free stand-in:
+# the deliberate human step is the label rather than an approval button.
+#
+# Pushes to main always run it, so the default branch is never left unverified.
 on:
+  push:
+    branches:
+      - main
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions: {}
 
 jobs:
   test-e2e:
+    # Opt-in on pull requests; always on a push to main.
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-e2e')
     permissions:
       contents: read
     name: Run on Ubuntu
