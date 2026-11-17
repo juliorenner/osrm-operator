@@ -157,7 +157,8 @@ spec:
 
     # ---- new in 0006 ----
     disruptionBudget:
-      minAvailable: 1                     # or maxUnavailable, never both
+      minAvailable: 1                     # or maxUnavailable, never both; must stay
+                                          # below the floor (minReplicas when autoscaling)
     priorityClassName: routing-critical
     # declaring podAntiAffinity replaces the soft host-level default (rule 10);
     # omit this block entirely to keep it. The selector must use the label the
@@ -236,8 +237,8 @@ spec:
 | `.targetCPUUtilizationPercentage` | optional; 1–100; default 60 | `0`, `150` | `60`, `75` |
 | autoscaling needs a **non-zero** CPU request | CEL: `autoscaling` requires `spec.serving.resources.requests.cpu`, and that value must be above `0` | `autoscaling` with no `resources.requests.cpu`; `autoscaling` with `requests.cpu: "0"` | `autoscaling` + `requests.cpu: "2"` |
 | `spec.serving.disruptionBudget` | optional; **exactly one** of `minAvailable` / `maxUnavailable` | both set; neither set | `minAvailable: 1`; `maxUnavailable: "25%"` |
-| `.minAvailable` / `.maxUnavailable` | int-or-string; the percentage form must match `^(100\|[0-9]{1,2})%$` — the range has to live in the regex, since CEL cannot parse a string to a number | `"25 %"`, `"120%"`, `-1` | `1`, `"25%"` |
-| the budget must leave room to evict | CEL: reject integer `minAvailable` **at or above the floor**, where the floor is `autoscaling.minReplicas` when `autoscaling` is set and `spec.serving.replicas` otherwise. Also reject `minAvailable: "100%"`, `maxUnavailable: 0` and `maxUnavailable: "0%"` | `minAvailable: 2` with `minReplicas: 2`; `minAvailable: 4` with `minReplicas: 2` (whatever `replicas` says); `minAvailable: 1` with `replicas: 1`; `minAvailable: "100%"`; `maxUnavailable: 0` | `minAvailable: 1` with `replicas: 2`; `minAvailable: 3` with `minReplicas: 5`; `maxUnavailable: 1` |
+| `.minAvailable` / `.maxUnavailable` | int-or-string; the percentage form matches `^([0-9]{1,2}\|100)%$` | `"25 %"`, `"120%"`, `-1` | `1`, `"25%"` |
+| the budget must leave room to evict | CEL, against the **floor** F — `autoscaling.minReplicas` when `autoscaling` is set, otherwise `spec.serving.replicas`. Four rules, one per spelling: reject integer `minAvailable >= F`; reject percentage `minAvailable` P when `P * F > 100 * (F - 1)` (it rounds **up**); reject integer `maxUnavailable < 1`; reject percentage `maxUnavailable` P when `P * F < 100` (it rounds **down**) | `minAvailable: 2` at F=2; `minAvailable: 4` with `minReplicas: 2`, whatever `replicas` says; `minAvailable: "51%"` at F=2; `minAvailable: "67%"` at F=3; `maxUnavailable: 0`; `maxUnavailable: "25%"` at F=2 | `minAvailable: 1` at F=2; `minAvailable: 3` with `minReplicas: 5`; `minAvailable: "50%"` at F=2; `maxUnavailable: 1`; `maxUnavailable: "25%"` at F=4 |
 | `spec.serving.priorityClassName` | optional; max 253 chars; DNS subdomain pattern | `Bad_Name`, `""` | `routing-critical` |
 | `spec.serving.affinity` | optional; `corev1.Affinity` pass-through, no added validation. Leaving `podAntiAffinity` unset gets the soft host anti-affinity default (rule 9) | | any valid affinity |
 
@@ -320,12 +321,23 @@ Note that `spec.serving.replicas` is **always present** once the API server appl
 a CEL rule cannot test whether the user set it. The floor is therefore chosen by whether
 `autoscaling` is set, not by whether `replicas` is.
 
-Rejecting the integer spelling is not the whole job, but it is as far as CEL reaches. `"100%"`,
-`maxUnavailable: 0` and `maxUnavailable: "0%"` express the same deadlock and are rejected too.
-**Any other percentage that rounds up to the floor is equally broken and is not caught**: a
-percentage `minAvailable` resolves with round-up, so at two replicas everything from `"51%"` to
-`"100%"` demands both pods. CEL cannot do that arithmetic against a string, so the runbook carries
-it and the validation does not claim to.
+**The percentage spellings need the arithmetic, and CEL can do it.** An earlier draft of this
+section claimed CRD validation could not parse a percentage string, and pushed the problem to the
+runbook. That was wrong — verified against a v1.36.1 API server,
+`int(self.minAvailable.replace('%',''))` evaluates, so the comparison is expressible and the
+validation can be complete rather than approximate.
+
+It has to be, because the two spellings round in opposite directions and both have a deadlocking
+range that `"100%"` alone does not cover:
+
+| Spelling | Resolves | Deadlocks when | At F=2 |
+| --- | --- | --- | --- |
+| `minAvailable: "P%"` | rounds **up** | `P * F > 100 * (F - 1)` | `"51%"` and above demand both pods |
+| `maxUnavailable: "P%"` | rounds **down** | `P * F < 100` | `"25%"` resolves to **zero** evictions |
+
+The second row is the one worth dwelling on: `maxUnavailable: "25%"` reads like a safe, conservative
+budget and permits no voluntary disruption at all on a two- or three-pod deployment. It was an
+*accepted* example in an earlier draft of this table.
 
 **What validation deliberately does not cover.** The `system-node-critical` and
 `system-cluster-critical` priority classes are only usable in `kube-system`, but CRD validation
@@ -370,8 +382,10 @@ Numbered, one line each.
     signal is a `FailedCreate` event on the ReplicaSet, and the operator itself only notices when
     the Deployment reports `ProgressDeadlineExceeded` — about 35 minutes, since the deadline is
     derived from the startup-probe ceiling.
-13. Every field in `spec.serving` stays **serving-config** class: an edit rolls the Deployment in
-    place and never triggers a rebuild, an upstream check, or a dataset swap.
+13. Every field in `spec.serving` stays **serving-config** class: a user edit rolls the Deployment
+    in place and never triggers a rebuild, an upstream check, or a dataset swap. An autoscaler's
+    write to `replicas` is the documented exception — it changes no dataset intent, but it does
+    bump `generation`, which is not inert; see invariant 20.
 
 ### Why the PDB allows evicting unhealthy pods
 
@@ -784,7 +798,11 @@ Invariants, in addition to PR #47's eight and 0005's 9–14:
     (ADR-0009) still covers CR deletion; no finalizer is added.
 19. Deleting the `autoscaling` block never changes the pod count on its own: `spec.serving.replicas`
     keeps the value the autoscaler last wrote.
-20. No `spec.serving` edit reaches the dataset side: no rebuild, no upstream check, no swap.
+20. No **user** edit to `spec.serving` reaches the dataset side: no rebuild, no upstream check, no
+    swap. The one exception is a write to `spec.serving.replicas` through the `scale` subresource,
+    which bumps `generation` and can therefore re-arm a persisted `SwapFailed` — bounded and
+    analysed in [How autoscaling drives the pod count](#how-autoscaling-drives-the-pod-count), and
+    the reason the upgrade-anchor reader is called out as blocking in the ADR-0001 note.
 21. The anti-affinity default is additive and per-section: it is added only when the user declared
     no `podAntiAffinity`, and no other affinity section is ever read or rewritten.
 22. Every anti-affinity term the operator generates is `preferred`, never `required`, and its
