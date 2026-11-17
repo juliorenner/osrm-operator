@@ -95,9 +95,11 @@ Three rules keep this inside the ADR:
   object it read and verified it controls, preconditioned on that object's UID, and counts both
   NotFound and Conflict as success. It never deletes by name alone: a foreign object that took the
   name between the read and the delete would otherwise be destroyed.
-- **A foreign object holding the name is reported, not fought over.** It becomes an outcome field,
-  so the pass still finishes and a dataset swap is never blocked. `Ready` turns False with the
-  matching reason.
+- **A foreign object holding the name is reported, not fought over.** A conflict the step *sees*
+  becomes an outcome field, so the pass still finishes and a dataset swap is never blocked; `Ready`
+  turns False with the matching reason. One that races in after the cached read is a different
+  case: the unforced apply is rejected and the pass fails like any failed write, which is the same
+  window the Decision above already accepts for the Deployment and the Service.
 
 Both are watched (`Owns`), because a pinned deployment that is already serving requeues after
 nothing — so without a watch a deleted object would never be repaired.
