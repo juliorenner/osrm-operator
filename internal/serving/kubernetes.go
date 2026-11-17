@@ -2,7 +2,7 @@ package serving
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
@@ -63,7 +63,10 @@ func getDeploymentFrom(ctx context.Context, r client.Reader,
 // silently adopted (ADR-0011).
 func (k *k8sHandler) applyDeployment(ctx context.Context,
 	dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset, force bool) (*appsv1.Deployment, error) {
-	desired := BuildServingDeployment(dep, ds)
+	desired, err := BuildServingDeployment(dep, ds)
+	if err != nil {
+		return nil, err
+	}
 	// Apply mutates desired in place: the API server's response — the merged
 	// spec with server-side defaults, current metadata (generation,
 	// resourceVersion, managedFields), and live status — is decoded back into
@@ -86,19 +89,11 @@ func applyOpts(force bool) []client.ApplyOption {
 	return opts
 }
 
-// fromApply converts an apply configuration to its typed counterpart at a single
-// chokepoint: apply-configuration types marshal to the same JSON shape as the API
-// types, so a JSON round-trip is a faithful conversion.
+// fromApply converts an apply configuration to its typed counterpart:
+// apply-configuration types marshal to the same JSON shape as the API types, so a
+// JSON round-trip is a faithful conversion.
 func fromApply[T any](ac any) (*T, error) {
-	raw, err := json.Marshal(ac)
-	if err != nil {
-		return nil, err
-	}
-	obj := new(T)
-	if err := json.Unmarshal(raw, obj); err != nil {
-		return nil, err
-	}
-	return obj, nil
+	return jsonRoundTrip[T](ac)
 }
 
 // getOwnedDataset fetches the OSRMDataset called name, returning nil when the name is
@@ -154,9 +149,18 @@ func (k *k8sHandler) applyService(ctx context.Context, dep *v1alpha1.OSRMDeploym
 // deployment's desired build version — because compiled OSRM data only loads with the
 // engine that produced it (R23). Exported so the manifest renderer (hack/render) can
 // emit the generated Deployment for static scanning.
+//
+// It returns an error because the pod spec's affinity is converted by JSON
+// round-trip: a conversion failure must reach the caller rather than leave the
+// affinity silently out of an otherwise valid payload.
 func BuildServingDeployment(dep *v1alpha1.OSRMDeployment,
-	ds *v1alpha1.OSRMDataset) *appsv1ac.DeploymentApplyConfiguration {
+	ds *v1alpha1.OSRMDataset) (*appsv1ac.DeploymentApplyConfiguration, error) {
 	labels := v1alpha1.DeploymentLabels(dep.Name)
+
+	podSpec, err := servingPodSpec(dep, ds, labels)
+	if err != nil {
+		return nil, err
+	}
 
 	replicas := ptr.Deref(dep.Spec.Serving.Replicas, defaultReplicas)
 
@@ -183,16 +187,24 @@ func BuildServingDeployment(dep *v1alpha1.OSRMDeployment,
 					WithMaxUnavailable(intstr.FromInt32(0)))).
 			WithTemplate(corev1ac.PodTemplateSpec().
 				WithLabels(labels).
-				WithSpec(servingPodSpec(dep, ds, labels))))
+				WithSpec(podSpec))), nil
 }
 
-// servingPodSpec builds the serving pod spec. The spec.serving scheduling pair and
-// resources block are emitted only when set: an asserted-but-empty field would still
-// be operator-owned in the SSA payload, whereas omitting it lets a cleared field
-// actually drop off the live object — unpinning the pods, unbounding the container.
+// servingPodSpec builds the serving pod spec. The spec.serving scheduling pair, the
+// resources block and priorityClassName are emitted only when set: an
+// asserted-but-empty field would still be operator-owned in the SSA payload, whereas
+// omitting it lets a cleared field actually drop off the live object — unpinning the
+// pods, unbounding the container, returning the pods to the cluster's default
+// priority. Affinity is the exception, always asserted: there is always at least the
+// operator's default anti-affinity (see servingAffinity).
 func servingPodSpec(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
-	labels map[string]string) *corev1ac.PodSpecApplyConfiguration {
+	labels map[string]string) (*corev1ac.PodSpecApplyConfiguration, error) {
 	serving := dep.Spec.Serving
+
+	affinity, err := servingAffinity(serving.Affinity, labels)
+	if err != nil {
+		return nil, fmt.Errorf("building serving affinity: %w", err)
+	}
 
 	container := servingContainer(ds, serving)
 	if requirements := resourceRequirementsApplyConfiguration(serving.Resources); requirements != nil {
@@ -202,6 +214,7 @@ func servingPodSpec(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
 	spec := corev1ac.PodSpec().
 		WithSecurityContext(podSecurityContext()).
 		WithTerminationGracePeriodSeconds(servingTerminationGracePeriodSeconds).
+		WithAffinity(affinity).
 		WithVolumes(datasetVolume(dep, ds, labels)).
 		WithContainers(container)
 
@@ -211,7 +224,10 @@ func servingPodSpec(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
 	if len(serving.Tolerations) > 0 {
 		spec.WithTolerations(tolerationApplyConfigurations(serving.Tolerations)...)
 	}
-	return spec
+	if serving.PriorityClassName != "" {
+		spec.WithPriorityClassName(serving.PriorityClassName)
+	}
+	return spec, nil
 }
 
 // resourceRequirementsApplyConfiguration converts the optional serving resources

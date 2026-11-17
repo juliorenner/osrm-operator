@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 )
@@ -71,13 +72,37 @@ func newBuiltDataset() *osrmv1alpha1.OSRMDataset {
 	}
 }
 
+// servingDeploymentOf builds the serving Deployment's apply configuration, failing
+// the test on a build error so the callers read as the pure builders they test.
+func servingDeploymentOf(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
+	ds *osrmv1alpha1.OSRMDataset) *appsv1ac.DeploymentApplyConfiguration {
+	t.Helper()
+	ac, err := BuildServingDeployment(dep, ds)
+	if err != nil {
+		t.Fatalf("building deployment apply configuration: %v", err)
+	}
+	return ac
+}
+
+// deploymentPayload marshals the Deployment apply configuration, so absence
+// assertions read the exact JSON the operator sends to the API server.
+func deploymentPayload(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
+	ds *osrmv1alpha1.OSRMDataset) []byte {
+	t.Helper()
+	raw, err := json.Marshal(servingDeploymentOf(t, dep, ds))
+	if err != nil {
+		t.Fatalf("marshaling deployment apply configuration: %v", err)
+	}
+	return raw
+}
+
 // buildDeployment renders the Deployment apply configuration as a typed Deployment so
 // assertions navigate plain fields; apply-configuration types marshal to the same
 // JSON shape as the API types, so the conversion preserves every asserted value.
 func buildDeployment(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) *appsv1.Deployment {
 	t.Helper()
-	obj, err := fromApply[appsv1.Deployment](BuildServingDeployment(dep, ds))
+	obj, err := fromApply[appsv1.Deployment](servingDeploymentOf(t, dep, ds))
 	if err != nil {
 		t.Fatalf("converting deployment apply configuration: %v", err)
 	}
@@ -486,10 +511,7 @@ func TestBuildOwnerReferences(t *testing.T) {
 // status/creationTimestamp can never leak into the payload the way they did from a
 // fully-populated typed struct.
 func TestBuildServingDeploymentPayloadShape(t *testing.T) {
-	raw, err := json.Marshal(BuildServingDeployment(newDeployment(), newBuiltDataset()))
-	if err != nil {
-		t.Fatalf("marshaling deployment apply configuration: %v", err)
-	}
+	raw := deploymentPayload(t, newDeployment(), newBuiltDataset())
 
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {

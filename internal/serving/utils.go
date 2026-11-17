@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 )
 
 const (
@@ -101,6 +102,13 @@ const (
 	// defaultReplicas is the fallback when spec.serving.replicas is nil (the CRD
 	// defaults it to 1, but a pure builder cannot rely on API-server defaulting).
 	defaultReplicas int32 = 1
+
+	// The operator's default pod anti-affinity: spread this deployment's serving
+	// pods across hosts, at weight 100 — the maximum the API allows, so the
+	// preference is as strong as a soft rule can be. Host and not zone on purpose —
+	// see defaultPodAntiAffinity.
+	defaultAntiAffinityTopologyKey       = corev1.LabelHostname
+	defaultAntiAffinityWeight      int32 = 100
 
 	// progressDeadlineExceededReason is the reason the Deployment controller stamps
 	// on Progressing once progressDeadlineSeconds elapses without progress. The

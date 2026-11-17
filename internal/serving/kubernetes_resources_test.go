@@ -72,12 +72,22 @@ func TestBuildServingDeploymentResources(t *testing.T) {
 	})
 
 	t.Run("unset block emits no resources key in the payload", func(t *testing.T) {
-		raw, err := json.Marshal(BuildServingDeployment(newDeployment(), newBuiltDataset()))
-		if err != nil {
-			t.Fatalf("marshaling deployment apply configuration: %v", err)
-		}
+		raw := deploymentPayload(t, newDeployment(), newBuiltDataset())
 		if _, ok := servingContainerJSON(t, raw)["resources"]; ok {
 			t.Error(`payload must not carry a container "resources" key when the block is unset`)
+		}
+	})
+
+	t.Run("unset block emits no resources key in mmap load mode either", func(t *testing.T) {
+		// mmap trades committed memory for page cache, which could tempt a
+		// load-mode-dependent default; the operator derives no resources in
+		// either mode.
+		dep := newDeployment()
+		dep.Spec.Serving.LoadMode = osrmv1alpha1.LoadModeMmap
+
+		raw := deploymentPayload(t, dep, newBuiltDataset())
+		if _, ok := servingContainerJSON(t, raw)["resources"]; ok {
+			t.Error(`payload must not carry a container "resources" key in mmap mode when the block is unset`)
 		}
 	})
 
@@ -85,10 +95,7 @@ func TestBuildServingDeploymentResources(t *testing.T) {
 		dep := newDeployment()
 		dep.Spec.Serving.Resources = &osrmv1alpha1.ComputeResources{}
 
-		raw, err := json.Marshal(BuildServingDeployment(dep, newBuiltDataset()))
-		if err != nil {
-			t.Fatalf("marshaling deployment apply configuration: %v", err)
-		}
+		raw := deploymentPayload(t, dep, newBuiltDataset())
 		if _, ok := servingContainerJSON(t, raw)["resources"]; ok {
 			t.Error(`payload must not carry a container "resources" key when the block asserts nothing`)
 		}

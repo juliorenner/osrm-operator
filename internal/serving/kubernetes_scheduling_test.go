@@ -2,7 +2,6 @@ package serving
 
 import (
 	"bytes"
-	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -40,10 +39,7 @@ func TestBuildServingDeploymentScheduling(t *testing.T) {
 	})
 
 	t.Run("unset pair emits no fields in the payload", func(t *testing.T) {
-		raw, err := json.Marshal(BuildServingDeployment(newDeployment(), newBuiltDataset()))
-		if err != nil {
-			t.Fatalf("marshaling deployment apply configuration: %v", err)
-		}
+		raw := deploymentPayload(t, newDeployment(), newBuiltDataset())
 		for _, key := range []string{"nodeSelector", "tolerations"} {
 			if bytes.Contains(raw, []byte(`"`+key+`"`)) {
 				t.Errorf("payload must not carry %q when the serving pair is unset", key)
@@ -62,10 +58,7 @@ func TestBuildServingDeploymentScheduling(t *testing.T) {
 			Key: "dedicated", Operator: corev1.TolerationOpExists,
 		}}
 
-		raw, err := json.Marshal(BuildServingDeployment(dep, newBuiltDataset()))
-		if err != nil {
-			t.Fatalf("marshaling deployment apply configuration: %v", err)
-		}
+		raw := deploymentPayload(t, dep, newBuiltDataset())
 		if bytes.Contains(raw, []byte(`"tolerationSeconds"`)) {
 			t.Error(`payload must not assert "tolerationSeconds" when it is unset`)
 		}
