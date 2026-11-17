@@ -439,11 +439,16 @@ Exclude the field from reconciliation. In Argo CD that is `ignoreDifferences` on
 field is neither diffed nor re-applied:
 
 ```yaml
-ignoreDifferences:
-  - group: osrm.juliorenner
-    kind: OSRMDeployment
-    jsonPointers: ["/spec/serving/replicas"]
-syncOptions: ["RespectIgnoreDifferences=true"]
+# Application spec. Note the two live at different levels: ignoreDifferences is
+# spec.ignoreDifferences, the sync option is spec.syncPolicy.syncOptions. Put the
+# option anywhere else and it is ignored, which looks like the exclusion working.
+spec:
+  ignoreDifferences:
+    - group: osrm.juliorenner
+      kind: OSRMDeployment
+      jsonPointers: ["/spec/serving/replicas"]
+  syncPolicy:
+    syncOptions: ["RespectIgnoreDifferences=true"]
 ```
 
 **Do not reach for `argocd.argoproj.io/compare-options: IgnoreExtraneous`.** It is a
