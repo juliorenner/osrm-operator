@@ -72,7 +72,7 @@ surviving compile pod first.
 
 Proposal 0006's optional serving resources — the HorizontalPodAutoscaler and the
 PodDisruptionBudget — are deleted by the operator once their `spec.serving` block is gone, which
-makes them the third and fourth deletions this controller performs itself.
+makes them the fourth and fifth deletions the operator performs itself.
 
 One qualification, because it is easy to read more into this than it says: the serving pass returns
 before it reaches either object when there is no servable target and nothing is served. So removing
@@ -80,9 +80,15 @@ a block while the deployment has nothing to serve leaves the owned object in pla
 pass gets that far. The object is harmless meanwhile — it has no pods to act on — and owner-reference
 GC still removes it with the deployment.
 
-They follow the build-PVC idiom: read the object, verify this deployment controls it, then delete
-it preconditioned on that object's UID, treating NotFound and Conflict as success. The precondition
-is what stops a stale cached read from deleting a stranger's object that happens to hold the name.
+They follow the superseded-dataset idiom (`internal/dataset/kubernetes.go`), not the build-PVC one:
+read the object, verify this deployment controls it, then delete it preconditioned on that object's
+UID, treating NotFound and Conflict as success. The precondition is what stops a stale cached read
+from deleting a stranger's object that happens to hold the name. The build-PVC delete above is a
+plain name delete with no read and no precondition.
+
+The count also corrects this ADR: it records two deletions, but the OSRMDeployment controller
+already deletes the OSRMDatasets it owns once a rollout supersedes them, which was never written
+down here. That is the third.
 
 Nothing else changes. Owner-reference GC still covers deletion of the OSRMDeployment itself, and
 there is still no finalizer.

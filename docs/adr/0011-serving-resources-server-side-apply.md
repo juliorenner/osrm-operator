@@ -102,10 +102,15 @@ Three rules keep this inside the ADR:
 Both are watched (`Owns`), because a pinned deployment that is already serving requeues after
 nothing — so without a watch a deleted object would never be repaired.
 
-**Known gap.** Ownership is verified on a cached read. If a foreign object takes the name between
-that read and the apply, the forced apply claims it. Server-side apply has no UID precondition, so
-this is open for all four serving resources, not just the new two. The delete path is safe because
-a delete does take one.
+**Known gap, and it is closable.** Ownership is verified on a cached read. If a foreign object takes
+the name between that read and the apply, the forced apply claims it. This is open for all four
+serving resources today, because the apply payloads do not assert the verified object's UID.
+
+They could. An apply that carries `metadata.uid` is a UID precondition with the same semantics the
+delete path already uses: a mismatched uid is rejected with `metadata.uid: field is immutable` and
+the object is left untouched, while the live uid applies normally (verified against a 1.36 API
+server). The uid has to be omitted on the create path, where there is no object to match. Closing
+the window therefore means asserting `live.UID` on the force path only.
 
 ## References
 

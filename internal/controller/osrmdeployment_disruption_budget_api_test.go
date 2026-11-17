@@ -84,7 +84,8 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			}, 30*time.Second, 200*time.Millisecond).Should(Succeed(),
 				"deleting the owned disruption budget must wake a pass that puts it back")
 			Expect(recreated.UID).NotTo(Equal(created.UID),
-				"a new object, not the one the spec deleted — the differing UID is what\n\t\t\t\trules out a Get that simply never failed")
+				"a new object, not the one the spec deleted: the differing UID is what rules "+
+					"out a Get that simply never failed")
 			Expect(metav1.IsControlledBy(recreated, deployment)).To(BeTrue())
 			Expect(recreated.Spec.MinAvailable).To(HaveValue(Equal(intstr.FromInt32(1))))
 		})

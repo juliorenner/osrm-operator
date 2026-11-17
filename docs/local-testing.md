@@ -419,9 +419,13 @@ kubectl -n <ns> patch osrmdeployment <name> --type=merge \
 kubectl -n <ns> get deploy <name> -o jsonpath='{.spec.template.spec.priorityClassName}{"\n"}'
 ```
 
-Clearing `priorityClassName` removes the key from the template rather than setting it empty. Note a
-hand-set `podAntiAffinity` on the Deployment is replaced by the operator's default on the next pass,
-while a hand-set `nodeAffinity` survives — move hand edits into `spec.serving.affinity`.
+Clearing `priorityClassName` removes the key from the template rather than setting it empty.
+
+On hand edits to the Deployment: the operator asserts only the *preferred* anti-affinity list, so a
+hand edit to that list is reverted on the next pass. Any other affinity block you add by hand — a
+`requiredDuringScheduling...` rule, or `nodeAffinity` — is owned by your own field manager and
+survives, because the operator never asserts it. Either way, move hand edits into
+`spec.serving.affinity` so they are not split across two managers.
 
 ### Scaling for real needs a metrics source
 
