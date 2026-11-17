@@ -96,6 +96,17 @@ func withUpToDateReason(dep *osrmv1alpha1.OSRMDeployment, reason osrmv1alpha1.OS
 	return dep
 }
 
+// withTrackingCondition is the UpstreamTracking condition a pass under a schedule
+// leaves behind. The controller removes it as soon as the schedule is gone.
+func withTrackingCondition(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDeployment {
+	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
+		Type:   string(osrmv1alpha1.DeployConditionUpstreamTracking),
+		Status: metav1.ConditionTrue,
+		Reason: string(osrmv1alpha1.DeployReasonTracking),
+	})
+	return dep
+}
+
 func reconcile(t *testing.T, h *UpgradeHandler, dep *osrmv1alpha1.OSRMDeployment) UpgradeOutcome {
 	t.Helper()
 	out, err := h.Reconcile(context.Background(), dep)
@@ -674,7 +685,7 @@ func TestReconcileFrozenEngineBumpSurvivesDeferral(t *testing.T) {
 
 func TestReconcileRemovingTheScheduleDropsADeferredSlot(t *testing.T) {
 	resolver := &fakeResolver{date: newerDate}
-	dep := withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonRollingOut)
+	dep := withTrackingCondition(withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonRollingOut))
 	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute)) // a tick deferred by the rollout
 	dep.Spec.Upgrade = nil
 	dep.Generation = 2 // the edit that removed the schedule
@@ -683,6 +694,44 @@ func TestReconcileRemovingTheScheduleDropsADeferredSlot(t *testing.T) {
 
 	if resolver.calls != 0 || out.Phase != UpgradeFrozen || out.Upgrade.NextCheckTime != nil {
 		t.Errorf("%d calls, phase %s, anchor %v; want no call, Frozen, anchor dropped", resolver.calls, out.Phase, out.Upgrade.NextCheckTime)
+	}
+}
+
+// A scale write bumps the generation without touching the schedule, so the
+// generation alone cannot tell a removed schedule from a replica change.
+func TestReconcileFrozenAnchorSurvivesAGenerationBumpThatIsNotAScheduleRemoval(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		generation int64
+		tracked    bool
+		specEngine string
+		wantCalls  int
+	}{
+		{"scale write while a check is owed", 2, false, servedEngine, 1},
+		{"removed schedule drops the check", 2, true, servedEngine, 0},
+		{"engine bump keeps the check", 2, true, bumpedEngine, 1},
+		{"no edit at all", 1, false, servedEngine, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{date: newerDate}
+			dep := servingDeployment()
+			dep.Spec.Upgrade = nil
+			dep.Spec.Dataset.BackendVersion = tc.specEngine
+			dep.Generation = tc.generation
+			dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute))
+			if tc.tracked {
+				withTrackingCondition(dep)
+			}
+
+			out := reconcile(t, newHandler(resolver), dep)
+
+			if resolver.calls != tc.wantCalls || out.Phase != UpgradeFrozen {
+				t.Errorf("%d calls, phase %s; want %d calls, Frozen", resolver.calls, out.Phase, tc.wantCalls)
+			}
+			if out.Upgrade.NextCheckTime != nil {
+				t.Errorf("anchor = %v, want it consumed", out.Upgrade.NextCheckTime)
+			}
+		})
 	}
 }
 
