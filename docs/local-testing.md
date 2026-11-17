@@ -427,6 +427,36 @@ hand edit to that list is reverted on the next pass. Any other affinity block yo
 survives, because the operator never asserts it. Either way, move hand edits into
 `spec.serving.affinity` so they are not split across two managers.
 
+### If a GitOps tool manages the deployment, exclude the replica field
+
+This is the one that bites. Once `autoscaling` is set, the autoscaler owns
+`spec.serving.replicas`, so a GitOps tool that keeps re-applying the value from Git fights it: the
+count is pushed back, the autoscaler corrects it through the one-pod-per-600s policy, and the
+round trip costs roughly an hour and several snapshot restores — repeated on every sync.
+
+Exclude the field from reconciliation. In Argo CD that is `ignoreDifferences` on
+`/spec/serving/replicas` **together with** the `RespectIgnoreDifferences=true` sync option, so the
+field is neither diffed nor re-applied:
+
+```yaml
+ignoreDifferences:
+  - group: osrm.juliorenner
+    kind: OSRMDeployment
+    jsonPointers: ["/spec/serving/replicas"]
+syncOptions: ["RespectIgnoreDifferences=true"]
+```
+
+**Do not reach for `argocd.argoproj.io/compare-options: IgnoreExtraneous`.** It is a
+resource-level annotation and does not exclude a field, so it looks like it works and does not.
+Flux's equivalent is its `ignore` paths.
+
+### Raise minReplicas in steps
+
+When the live count falls outside `[minReplicas, maxReplicas]` the autoscaler corrects it directly,
+before the behaviour policies apply. So raising `minReplicas` from 2 to 8 adds six pods **at once** —
+six simultaneous restores of one snapshot in one zone, against the very cap the one-pod-per-600s
+policy exists to respect. Step it up instead.
+
 ### Scaling for real needs a metrics source
 
 Kind ships none, so `kubectl get hpa` shows `<unknown>` targets until one is installed:

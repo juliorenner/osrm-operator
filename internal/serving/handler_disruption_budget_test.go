@@ -511,7 +511,8 @@ func TestReconcileDisruptionBudgetErrors(t *testing.T) {
 		{"wraps Get failure", failOnGet, true},
 		{"wraps Apply failure", failOnApply, true},
 		// A delete that fails for any reason other than NotFound is a real failure:
-		// only NotFound means the object the step wanted gone is already gone.
+		// only NotFound, or the Conflict a UID precondition raises when a different
+		// object now holds the name, mean the object the step wanted gone is already gone.
 		{"wraps Delete failure", failOnDelete, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
