@@ -20,6 +20,11 @@ on:
 
 permissions: {}
 
+# Cancel a superseded run: this is the eleven-minute job.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test-e2e:
     # Opt-in on pull requests; always on a push to main.

@@ -5,19 +5,28 @@ on:
     branches:
       - main
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions: {}
 
+# A label change re-triggers these, so cancel the run it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
-    # Documentation-only pull requests skip the build matrix: they cannot change
-    # behaviour, and the runs are not free. A push to main always runs, so nothing
-    # reaches the default branch unverified. Mislabelling a code change as docs
-    # would skip its tests, so the label is the thing to get right.
+    # Skip only a pull request that is documentation and nothing else: a docs or
+    # proposal label with no code label on it. A PR carrying both — an ADR amendment
+    # riding with the code it describes — still runs everything. A push to main is
+    # never skipped. The label is read on open, push, label and unlabel, so removing
+    # a docs label gets the tests it now needs.
     if: >-
       github.event_name != 'pull_request' ||
-      (!contains(github.event.pull_request.labels.*.name, 'docs') &&
-       !contains(github.event.pull_request.labels.*.name, 'proposal'))
+      (!contains(github.event.pull_request.labels.*.name, 'docs') && !contains(github.event.pull_request.labels.*.name, 'proposal')) ||
+      contains(github.event.pull_request.labels.*.name, 'feature') || contains(github.event.pull_request.labels.*.name, 'fix') ||
+      contains(github.event.pull_request.labels.*.name, 'bugfix') || contains(github.event.pull_request.labels.*.name, 'bug') ||
+      contains(github.event.pull_request.labels.*.name, 'refactor') || contains(github.event.pull_request.labels.*.name, 'chore')
     permissions:
       contents: read
     name: Run on Ubuntu
