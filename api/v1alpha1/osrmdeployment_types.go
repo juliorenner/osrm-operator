@@ -125,11 +125,14 @@ type AutoscalingSpec struct {
 // node drain, a cluster autoscaler retiring a node — may take at once. Set
 // exactly one of the two fields; both forms accept a whole number of pods or a
 // percentage string such as "25%", and a percentage is rounded up to whole pods.
-// Negative whole numbers are rejected by a rule rather than a minimum, because an
-// int-or-string field takes no numeric bound; maxUnavailable needs none of its own,
-// since the rule that keeps it above zero already covers it.
+// A whole number has to stay between 0 and 2147483647: the field holds either a
+// number or a string, which takes no numeric bounds of its own, and a number past
+// that limit decodes into nothing a client can read, so it is rejected here rather
+// than stored and broken. 2147483647 is the decoding limit and not a sensible pod
+// count; the rules that keep the budget inside the pod count reject the rest.
 // +kubebuilder:validation:XValidation:rule="has(self.minAvailable) != has(self.maxUnavailable)",message="disruptionBudget must set exactly one of minAvailable or maxUnavailable"
-// +kubebuilder:validation:XValidation:rule="!has(self.minAvailable) || type(self.minAvailable) != int || self.minAvailable >= 0",message="disruptionBudget.minAvailable must not be negative"
+// +kubebuilder:validation:XValidation:rule="!has(self.minAvailable) || type(self.minAvailable) != int || (self.minAvailable >= 0 && self.minAvailable <= 2147483647)",message="disruptionBudget.minAvailable must be a whole number between 0 and 2147483647, or a percentage"
+// +kubebuilder:validation:XValidation:rule="!has(self.maxUnavailable) || type(self.maxUnavailable) != int || (self.maxUnavailable >= 0 && self.maxUnavailable <= 2147483647)",message="disruptionBudget.maxUnavailable must be a whole number between 0 and 2147483647, or a percentage"
 type DisruptionBudgetSpec struct {
 	// MinAvailable is how many serving pods must stay available. It has to be
 	// below the pod count floor — autoscaling.minReplicas when autoscaling is
@@ -153,18 +156,18 @@ type DisruptionBudgetSpec struct {
 // ServingSpec defines how the dataset is served. Editing it reconciles the
 // serving resources in place and never triggers a rebuild or dataset swap.
 //
-// The rules below share one expression for the pod count floor,
-// "autoscaling.minReplicas when autoscaling is set, otherwise replicas",
-// written out at each use because CEL has no way to name it once. replicas
-// needs no presence guard: it always has a value once the default is applied.
-// The budget values are int-or-string, so each rule picks its form with
-// type(...) == int and reads a percentage by stripping the percent sign; the
-// cpu rule coerces through string() and compares with isLessThan() for the
-// same reasons the resources rules do.
+// The rules below write out the pod count floor — "autoscaling.minReplicas when
+// autoscaling is set, otherwise replicas" — at each use, because the rule
+// language cannot name it once. replicas needs no presence guard there: it
+// always has a value, since its default is applied before the rules run. The
+// percentage rules check the shape before converting, so a malformed percentage
+// reports only that rather than a conversion failure as well. An empty string
+// in a rule is written with double quotes because gofmt turns a pair of single
+// quotes in a comment into a typographic one, which the rule compiler rejects.
 // +kubebuilder:validation:XValidation:rule="!has(self.autoscaling) || (has(self.resources) && has(self.resources.requests) && has(self.resources.requests.cpu) && quantity('0').isLessThan(quantity(string(self.resources.requests.cpu))))",message="spec.serving.autoscaling needs spec.serving.resources.requests.cpu above zero: the CPU target is a percentage of that request"
 // +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || type(self.disruptionBudget.minAvailable) != int || self.disruptionBudget.minAvailable < (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas)",message="spec.serving.disruptionBudget.minAvailable must be below the pod count floor (autoscaling.minReplicas when autoscaling is set, otherwise replicas), so a pod can still be evicted"
-// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || type(self.disruptionBudget.minAvailable) != string || int(self.disruptionBudget.minAvailable.replace('%',\"\")) * (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) <= 100 * ((has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) - 1)",message="spec.serving.disruptionBudget.minAvailable percentage must round up to fewer pods than the pod count floor (autoscaling.minReplicas when autoscaling is set, otherwise replicas), so a pod can still be evicted"
-// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.maxUnavailable) || (type(self.disruptionBudget.maxUnavailable) == int ? self.disruptionBudget.maxUnavailable > 0 : int(self.disruptionBudget.maxUnavailable.replace('%',\"\")) > 0)",message="spec.serving.disruptionBudget.maxUnavailable must not resolve to zero pods, so a pod can still be evicted"
+// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || type(self.disruptionBudget.minAvailable) != string || !self.disruptionBudget.minAvailable.matches('^[0-9]{1,3}%$') || int(self.disruptionBudget.minAvailable.replace('%',\"\")) * (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) <= 100 * ((has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) - 1)",message="spec.serving.disruptionBudget.minAvailable percentage must round up to fewer pods than the pod count floor (autoscaling.minReplicas when autoscaling is set, otherwise replicas), so a pod can still be evicted"
+// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.maxUnavailable) || (type(self.disruptionBudget.maxUnavailable) == int ? self.disruptionBudget.maxUnavailable > 0 : (!self.disruptionBudget.maxUnavailable.matches('^[0-9]{1,3}%$') || int(self.disruptionBudget.maxUnavailable.replace('%',\"\")) > 0))",message="spec.serving.disruptionBudget.maxUnavailable must not resolve to zero pods, so a pod can still be evicted"
 type ServingSpec struct {
 	// Replicas is the number of OSRM server pods. Defaults to 1.
 	// +kubebuilder:default=1
@@ -304,7 +307,10 @@ type OSRMDeploymentSpec struct {
 	// +optional
 	Upgrade *UpgradeSpec `json:"upgrade,omitempty"`
 
-	// Serving defines how the dataset is served.
+	// Serving defines how the dataset is served. It defaults to an empty object
+	// so that the pod count inside it always has its default value, which is
+	// what reads the replica count out of a resource that never mentions it.
+	// +kubebuilder:default={}
 	// +optional
 	Serving ServingSpec `json:"serving,omitempty"`
 
@@ -438,8 +444,9 @@ type OSRMDeploymentStatus struct {
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="DatasetUpToDate",type=string,JSONPath=`.status.conditions[?(@.type=="DatasetUpToDate")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
-// Replicas is the live pod count, whether a person or the autoscaler last wrote it,
-// so plain `kubectl get` answers "how many pods" without -o wide.
+// Replicas is the desired pod count, whether a person or the autoscaler last wrote
+// it, so plain `kubectl get` answers "how many pods" without -o wide. The pods that
+// actually exist are status.replicas, which the scale subresource reports.
 // +kubebuilder:printcolumn:name="Replicas",type=integer,JSONPath=`.spec.serving.replicas`
 // SwapReason is named rather than a second "Reason" column: the column above is bound
 // to Ready, and two identically headed columns would defeat the point of surfacing the

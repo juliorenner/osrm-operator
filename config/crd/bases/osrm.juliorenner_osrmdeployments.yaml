@@ -298,7 +298,11 @@ spec:
                 - region
                 type: object
               serving:
-                description: Serving defines how the dataset is served.
+                default: {}
+                description: |-
+                  Serving defines how the dataset is served. It defaults to an empty object
+                  so that the pod count inside it always has its default value, which is
+                  what reads the replica count out of a resource that never mentions it.
                 properties:
                   affinity:
                     description: |-
@@ -1297,9 +1301,15 @@ spec:
                     - message: disruptionBudget must set exactly one of minAvailable
                         or maxUnavailable
                       rule: has(self.minAvailable) != has(self.maxUnavailable)
-                    - message: disruptionBudget.minAvailable must not be negative
+                    - message: disruptionBudget.minAvailable must be a whole number
+                        between 0 and 2147483647, or a percentage
                       rule: '!has(self.minAvailable) || type(self.minAvailable) !=
-                        int || self.minAvailable >= 0'
+                        int || (self.minAvailable >= 0 && self.minAvailable <= 2147483647)'
+                    - message: disruptionBudget.maxUnavailable must be a whole number
+                        between 0 and 2147483647, or a percentage
+                      rule: '!has(self.maxUnavailable) || type(self.maxUnavailable)
+                        != int || (self.maxUnavailable >= 0 && self.maxUnavailable
+                        <= 2147483647)'
                   extraArgs:
                     description: |-
                       ExtraArgs are additional osrm-routed command-line arguments, passed
@@ -1515,16 +1525,18 @@ spec:
                     when autoscaling is set, otherwise replicas), so a pod can still
                     be evicted
                   rule: '!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable)
-                    || type(self.disruptionBudget.minAvailable) != string || int(self.disruptionBudget.minAvailable.replace(''%'',""))
-                    * (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas)
+                    || type(self.disruptionBudget.minAvailable) != string || !self.disruptionBudget.minAvailable.matches(''^[0-9]{1,3}%$'')
+                    || int(self.disruptionBudget.minAvailable.replace(''%'',"")) *
+                    (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas)
                     <= 100 * ((has(self.autoscaling) ? self.autoscaling.minReplicas
                     : self.replicas) - 1)'
                 - message: spec.serving.disruptionBudget.maxUnavailable must not resolve
                     to zero pods, so a pod can still be evicted
                   rule: '!has(self.disruptionBudget) || !has(self.disruptionBudget.maxUnavailable)
                     || (type(self.disruptionBudget.maxUnavailable) == int ? self.disruptionBudget.maxUnavailable
-                    > 0 : int(self.disruptionBudget.maxUnavailable.replace(''%'',""))
-                    > 0)'
+                    > 0 : (!self.disruptionBudget.maxUnavailable.matches(''^[0-9]{1,3}%$'')
+                    || int(self.disruptionBudget.maxUnavailable.replace(''%'',""))
+                    > 0))'
               storage:
                 description: |-
                   Storage defines the storage configuration used for both the dataset build
