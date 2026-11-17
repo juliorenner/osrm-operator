@@ -407,15 +407,15 @@ func BuildServingService(dep *v1alpha1.OSRMDeployment) *corev1ac.ServiceApplyCon
 				WithTargetPort(intstr.FromInt32(servingPort))))
 }
 
-// controllerOwnerRef is the controller owner reference both serving builders stamp on
-// their resources: controller=true is what metav1.IsControlledBy and the manager's
+// controllerOwnerRef is the controller owner reference every serving builder stamps on
+// its resource: controller=true is what metav1.IsControlledBy and the manager's
 // Owns() watches key on, and blockOwnerDeletion=true keeps the owner around until its
 // children are gone, so deleting the OSRMDeployment garbage-collects the serving
 // resources (ADR-0009).
 func controllerOwnerRef(dep *v1alpha1.OSRMDeployment) *metav1ac.OwnerReferenceApplyConfiguration {
 	return metav1ac.OwnerReference().
 		WithAPIVersion(v1alpha1.GroupVersion.String()).
-		WithKind("OSRMDeployment").
+		WithKind(osrmDeploymentKind).
 		WithName(dep.Name).
 		WithUID(dep.UID).
 		WithController(true).

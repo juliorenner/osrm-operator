@@ -60,6 +60,7 @@ const (
 	EventDatasetFailed             OSRMDeploymentEvent = "DatasetFailed"
 	EventDeploymentConflict        OSRMDeploymentEvent = "DeploymentConflict"
 	EventServiceConflict           OSRMDeploymentEvent = "ServiceConflict"
+	EventAutoscalerConflict        OSRMDeploymentEvent = "AutoscalerConflict"
 	EventStorageClassNotFound      OSRMDeploymentEvent = "StorageClassNotFound"
 	EventStorageClassMisconfigured OSRMDeploymentEvent = "StorageClassMisconfigured"
 
@@ -96,6 +97,12 @@ const (
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/status,verbs=get
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;patch
+// horizontalpodautoscalers: one per OSRMDeployment while spec.serving.autoscaling is
+// set, server-side applied (patch) and deleted when the field is removed. list;watch
+// are required although the controller only reads the autoscaler by name: the handler
+// uses the manager's cached client, so a Get starts an informer, which lists and
+// watches the kind — without the two verbs every pass fails forbidden. See ADR-0006.
+// +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -236,8 +243,18 @@ func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.Ta
 // classifyReady sets Ready. Once something is served, only the serving Deployment's
 // own counts matter; dataset currency is DatasetUpToDate's job. Before anything is
 // served, Ready explains why not.
+//
+// A contended autoscaler comes first, ahead of the serving verdict: the operator
+// cannot own an object it is responsible for, which is the same class of failure as
+// the Deployment and Service conflicts and the same remedy — remove or rename the
+// foreign object. It is reported here rather than relied on to pass, because nothing
+// in the cluster resolves it.
 func classifyReady(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
 	outcome serving.ServingOutcome) deployCondition {
+	if outcome.AutoscalerConflict {
+		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonAutoscalerConflict,
+			autoscalerConflictMessage(dep)}
+	}
 	recorded := dep.Status.Served.Dataset
 	if outcome.Served != nil {
 		return classifyServingReady(outcome.Deploy, outcome.Served, recorded)
@@ -404,11 +421,23 @@ func (r *OSRMDeploymentReconciler) recordScale(dep *osrmv1alpha1.OSRMDeployment,
 	dep.Status.Selector = osrmv1alpha1.DeploymentSelector(dep.Name)
 }
 
+// autoscalerConflictMessage names the object the operator could not own, in the same
+// shape as the dataset conflict's message.
+func autoscalerConflictMessage(dep *osrmv1alpha1.OSRMDeployment) string {
+	return fmt.Sprintf("autoscaler exists but is not owned by OSRMDeployment: %s",
+		serving.GetAutoscalerName(dep))
+}
+
 // warningFor is the warning event of this pass and its message, or "" when there is
-// none: a target the user must fix, or a swap abandoned in this very pass. A target
-// that is not ready always blocks the swap, so the two never happen together.
+// none: an autoscaler the operator cannot own, a target the user must fix, or a swap
+// abandoned in this very pass. A target that is not ready always blocks the swap, so
+// the last two never happen together. The conflict leads, so the event names the same
+// failure the Ready condition does.
 func warningFor(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
 	outcome serving.ServingOutcome) (OSRMDeploymentEvent, string) {
+	if outcome.AutoscalerConflict {
+		return EventAutoscalerConflict, autoscalerConflictMessage(dep)
+	}
 	if event := targetEvent(target.Phase); event != "" {
 		return event, targetMessage(dep, target)
 	}
@@ -442,7 +471,12 @@ func requeueFor(target dataset.TargetOutcome, outcome serving.ServingOutcome, wa
 }
 
 // blockerPoll is the terminal poll for the states no watch recovers from, or zero.
+// The autoscaler is deliberately unwatched, so a conflict on it is only re-checked by
+// this poll.
 func blockerPoll(target dataset.TargetOutcome, outcome serving.ServingOutcome) time.Duration {
+	if outcome.AutoscalerConflict {
+		return terminalRequeueAfter
+	}
 	switch target.Phase {
 	case dataset.TargetBuilding:
 		return 0
