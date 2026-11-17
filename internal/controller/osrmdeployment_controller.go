@@ -108,8 +108,9 @@ const (
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // poddisruptionbudgets: one per OSRMDeployment while spec.serving.disruptionBudget is
 // set, server-side applied (patch) and deleted when the field is removed. list;watch
-// are required for the same reason as the autoscaler's — the handler reads through the
-// manager's cached client, so a Get starts an informer for the kind. See ADR-0006.
+// are required twice over: the handler reads through the manager's cached client, so a
+// Get starts an informer for the kind, and the Owns watch on it needs the same two
+// verbs. See ADR-0006.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
@@ -642,6 +643,14 @@ func (r *OSRMDeploymentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// blocker poll is zero while the target is ready — so there is no later pass
 		// to repair them with, and a deleted budget would leave the serving pods
 		// unprotected for good.
+		//
+		// The cost is that both kinds have controllers writing their status — the
+		// autoscaler's metrics, the budget's healthy-pod counts — and every such
+		// write wakes a pass this watch has no way to filter out. That is accepted
+		// rather than overlooked: a woken pass reads the CR, applies the same
+		// payloads, and writes nothing, because an apply that changes no field bumps
+		// no generation (ADR-0011) and the status patch is a no-op, so the extra
+		// passes cost API calls and never feed themselves.
 		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
 		WithOptions(runtimecontroller.Options{MaxConcurrentReconciles: 4}).

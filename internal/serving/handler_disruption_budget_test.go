@@ -111,7 +111,7 @@ func foreignDisruptionBudget(dep *osrmv1alpha1.OSRMDeployment) *policyv1.PodDisr
 		Spec: policyv1.PodDisruptionBudgetSpec{
 			MinAvailable: ptr.To(intstr.FromString(foreignBudgetBound)),
 			Selector: &metav1.LabelSelector{
-				MatchLabels: map[string]string{"app": "something-else"},
+				MatchLabels: map[string]string{foreignSelectorKey: "something-else"},
 			},
 		},
 	}
@@ -196,7 +196,11 @@ func TestReconcileDisruptionBudgetEditPatchesTheExistingObject(t *testing.T) {
 	}
 }
 
-// P14: removing the block deletes the owned budget.
+// P14: removing the block deletes the owned budget. Run against the interceptor that
+// enforces the UID precondition, because the fake client ignores preconditions on its
+// own: a delete preconditioned on the wrong UID — the deployment's, or an empty one —
+// would be refused by a real API server with Conflict, which this step swallows as
+// success, so the budget would survive every pass while the operator reported it gone.
 func TestReconcileRemovingDisruptionBudgetDeletesIt(t *testing.T) {
 	ctx := context.Background()
 	dep, ds, live := servingDep(t)
@@ -204,12 +208,79 @@ func TestReconcileRemovingDisruptionBudgetDeletesIt(t *testing.T) {
 	existing := ownedDisruptionBudget(t, dep)
 	dep.Spec.Serving.DisruptionBudget = nil
 
-	h := setup(t, dep, ds, live, existing)
+	h := setupWithInterceptor(t, enforceDisruptionBudgetUIDPrecondition(t), dep, ds, live, existing)
 
 	reconcileOutcome(t, h, dep, ds)
 
 	if pdb := liveDisruptionBudget(ctx, t, h, dep); pdb != nil {
 		t.Error("the owned disruption budget must be deleted once the block is removed")
+	}
+}
+
+// The budget the operator owns is reconciled toward the spec on every pass, so a hand
+// edit to a field the operator asserts does not survive (ADR-0011). That only works
+// because the apply over a verified-owned object forces ownership: the tampered fields
+// belong to whoever wrote them, and an unforced apply would fail with a field conflict
+// instead — which fails the whole serving pass, dataset swap included, until someone
+// undoes the edit by hand.
+func TestReconcileReassertsHandEditedDisruptionBudget(t *testing.T) {
+	ctx := context.Background()
+	dep, ds, live := servingDep(t)
+	enableDisruptionBudget(dep)
+	tampered := ownedDisruptionBudget(t, dep)
+	tampered.Spec.UnhealthyPodEvictionPolicy = ptr.To(policyv1.IfHealthyBudget)
+	tampered.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{foreignSelectorKey: "anything"}}
+
+	h := setup(t, dep, ds, live, tampered)
+
+	reconcileOutcome(t, h, dep, ds)
+
+	pdb := requireDisruptionBudget(ctx, t, h, dep)
+	if got := pdb.Spec.UnhealthyPodEvictionPolicy; got == nil || *got != policyv1.AlwaysAllow {
+		t.Errorf("unhealthyPodEvictionPolicy = %v, want the operator's %q", got, policyv1.AlwaysAllow)
+	}
+	if pdb.Spec.Selector == nil ||
+		pdb.Spec.Selector.MatchLabels[osrmv1alpha1.DeploymentLabel] != dep.Name {
+		t.Errorf("selector = %v, want the serving pods of %q", pdb.Spec.Selector, dep.Name)
+	}
+}
+
+// A foreign budget created between the guard's cached not-found read and the apply must
+// fail the apply rather than be force-adopted: the guard's verdict controls
+// ForceOwnership, and the not-found branch applies unforced, so the raced-in object's
+// field ownership rejects the operator's assertions (ADR-0011). Without this the
+// operator would overwrite a user's object and stamp its own owner reference on it,
+// which garbage collection would later act on.
+func TestReconcileRacedForeignDisruptionBudgetNotAdopted(t *testing.T) {
+	ctx := context.Background()
+	dep, ds, live := servingDep(t)
+	enableDisruptionBudget(dep)
+
+	// The budget read reports not-found — the stale cached view — while the tracker
+	// already holds a foreign object of that name.
+	stale := true
+	staleGet := interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+			obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*policyv1.PodDisruptionBudget); ok && stale {
+				stale = false
+				return apierrors.NewNotFound(disruptionBudgetResource(), key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}
+	h := setupWithInterceptor(t, staleGet, dep, ds, live)
+
+	foreign := foreignDisruptionBudget(dep)
+	if err := h.k8s.client.Create(ctx, foreign, client.FieldOwner("intruder")); err != nil {
+		t.Fatalf("seeding foreign disruption budget: %v", err)
+	}
+
+	if _, err := h.Reconcile(ctx, dep, ds); err == nil {
+		t.Fatal("reconcile must fail when a foreign budget raced in; an unforced apply should conflict, not adopt")
+	}
+	if got := requireDisruptionBudget(ctx, t, h, dep); metav1.GetControllerOf(got) != nil {
+		t.Error("the raced-in disruption budget must not be adopted")
 	}
 }
 
@@ -331,7 +402,7 @@ func TestReconcileDisruptionBudgetDeleteSparesAForeignObjectThatTookTheName(t *t
 	// The step must read the object it believes is its own, so its view is diverged
 	// from the stored object the way a stale cache would be. Only the step reads
 	// through it; the assertion below reads what is actually stored.
-	h.k8s = &k8sHandler{client: staleDisruptionBudgetReader{Client: stored, cached: verified}}
+	h.k8s.client = staleDisruptionBudgetReader{Client: stored, cached: verified}
 
 	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
 		t.Errorf("a UID-mismatched delete must count as success, got: %v", err)
@@ -357,6 +428,9 @@ func enforceDisruptionBudgetUIDPrecondition(t *testing.T) interceptor.Funcs {
 	return interceptor.Funcs{
 		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,
 			opts ...client.DeleteOption) error {
+			if _, ok := obj.(*policyv1.PodDisruptionBudget); !ok {
+				return cl.Delete(ctx, obj, opts...)
+			}
 			delOpts := &client.DeleteOptions{}
 			delOpts.ApplyOptions(opts)
 			if delOpts.Preconditions == nil || delOpts.Preconditions.UID == nil {

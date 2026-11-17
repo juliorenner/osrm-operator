@@ -535,7 +535,7 @@ func TestReconcileAutoscalerDeleteSparesAForeignObjectThatTookTheName(t *testing
 	recreated.UID = "foreign-hpa-uid"
 	dep.Spec.Serving.Autoscaling = nil
 
-	h := setupWithInterceptor(t, enforceUIDPrecondition(t), dep, ds, live, recreated)
+	h := setupWithInterceptor(t, enforceAutoscalerUIDPrecondition(t), dep, ds, live, recreated)
 	stored := h.k8s.client
 	// The step must read the object it believes is its own, so its view is diverged
 	// from the stored object the way a stale cache would be. Only the step reads
@@ -557,11 +557,11 @@ func TestReconcileAutoscalerDeleteSparesAForeignObjectThatTookTheName(t *testing
 	}
 }
 
-// enforceUIDPrecondition emulates the API server's UID precondition, which the fake
-// client does not implement: a delete whose precondition names a UID other than the
-// stored object's is refused with Conflict. Without this the race test would pass
-// under a delete that carries no precondition at all.
-func enforceUIDPrecondition(t *testing.T) interceptor.Funcs {
+// enforceAutoscalerUIDPrecondition emulates the API server's UID precondition, which
+// the fake client does not implement: a delete whose precondition names a UID other
+// than the stored object's is refused with Conflict. Without this the race test would
+// pass under a delete that carries no precondition at all.
+func enforceAutoscalerUIDPrecondition(t *testing.T) interceptor.Funcs {
 	t.Helper()
 	return interceptor.Funcs{
 		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,

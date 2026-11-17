@@ -240,6 +240,10 @@ func TestDeployAutoscalerConflictLeadsTheDisruptionBudgetConflict(t *testing.T) 
 	if strings.Contains(e, string(EventDisruptionBudgetConflict)) {
 		t.Errorf("event %q names the budget conflict while Ready names the autoscaler", e)
 	}
+	// One event, so a pass cannot announce two causes for one Ready reason.
+	if extra := drainEvent(rec); extra != "" {
+		t.Errorf("a second warning event %q was emitted beside the autoscaler conflict", extra)
+	}
 	// Neither contended object was written.
 	if got := getAutoscaler(t, c, dep); got.Spec.MaxReplicas != 99 {
 		t.Errorf("foreign autoscaler was written to: %+v", got.Spec)

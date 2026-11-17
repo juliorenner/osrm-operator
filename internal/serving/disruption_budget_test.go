@@ -29,6 +29,10 @@ const (
 	// pod, which is both something the operator never writes and plain to read in a
 	// failure message.
 	foreignBudgetBound = "100%"
+
+	// foreignSelectorKey labels a selector that is not the operator's, so an
+	// assertion on the operator's own label cannot pass against it.
+	foreignSelectorKey = "app"
 )
 
 // buildDisruptionBudget renders the PodDisruptionBudget apply configuration as a typed

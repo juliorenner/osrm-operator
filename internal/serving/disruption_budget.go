@@ -18,13 +18,10 @@ import (
 // gone. It reports a conflict instead of writing when a budget of the generated name
 // exists that this OSRMDeployment does not control.
 //
-// A conflict this step SEES is reported rather than returned as an error for the same
-// reason the autoscaler's is: the pass has already reconciled the Deployment and the
-// Service, so a foreign object holding this name does not hold up a dataset swap, a
-// pod template fix, or the status the controller writes afterwards. A foreign object
-// created between the cached read and the apply is not seen, the unforced apply is
-// rejected as an apply conflict, and the pass fails like any other failed write —
-// the same window ADR-0011 already accepts for the Deployment and the Service.
+// A conflict this step SEES is reported rather than returned as an error, and a
+// foreign object that races in between the cached read and the apply fails the pass as
+// an apply conflict instead: see reconcileAutoscaler for both, which this step
+// mirrors.
 //
 // With the block unset there is nothing to contend over, so a foreign budget is left
 // alone and reported as nothing: the operator wants no budget, and whose object holds
@@ -83,13 +80,10 @@ func (k *k8sHandler) applyDisruptionBudget(ctx context.Context,
 }
 
 // deleteDisruptionBudget removes the budget the operator no longer wants,
-// preconditioned on the UID of the object whose ownership the caller verified. That
-// closes the verify-then-delete race: the ownership check ran against the object read
-// at the top of the step, and a budget created under that name afterwards carries a
-// different UID, so the API server refuses the delete with Conflict instead of letting
-// the operator remove an object it never owned. Conflict and NotFound both mean the
-// verified object is already gone, which is the state the caller wanted, so both count
-// as success and the step stays idempotent across retries (the dataset delete idiom).
+// preconditioned on the UID of the object whose ownership the caller verified, so an
+// object that took the name after that check is refused rather than removed. See
+// deleteAutoscaler for the race this closes and why Conflict and NotFound both count
+// as success.
 func (k *k8sHandler) deleteDisruptionBudget(ctx context.Context,
 	live *policyv1.PodDisruptionBudget) error {
 	err := k.client.Delete(ctx, live, client.Preconditions{UID: &live.UID})
