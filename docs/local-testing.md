@@ -325,10 +325,14 @@ If it is not, point `KUBECONFIG` at the Kind cluster for the whole session rathe
 your global context, which would affect your other terminals:
 
 ```sh
-kind get kubeconfig --name desktop > /tmp/kind.kubeconfig
+( umask 077 && kind get kubeconfig --name desktop > /tmp/kind.kubeconfig )
+chmod 600 /tmp/kind.kubeconfig
 export KUBECONFIG=/tmp/kind.kubeconfig
 make kind-deploy DEV_KIND_CLUSTER=desktop
 ```
+
+That file holds cluster credentials, so create it under a restrictive umask rather than whatever
+yours happens to be.
 
 ### RBAC for the two new owned kinds (ADR-0006)
 
@@ -393,6 +397,31 @@ recreated, because both are watched.
 scales and shares the deployment's name, so two autoscalers would select one set of pods: both stop
 with `ScalingActive=False` / `AmbiguousSelector`, and neither recovers until one is removed. Remove
 any pre-existing HPA on `Deployment/<name>` before enabling `autoscaling`.
+
+### Affinity and priorityClassName
+
+Both are serving config: an edit rolls the same Deployment's pod template in place. With no
+`affinity` declared, the operator still adds a soft anti-affinity that spreads this deployment's
+pods across hosts:
+
+```sh
+kubectl -n <ns> get deploy <name> \
+  -o jsonpath='{.spec.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm.topologyKey}{"\n"}'
+# kubernetes.io/hostname
+```
+
+Declaring your own `podAntiAffinity` replaces that default rather than adding to it — including an
+empty block, which is how you ask for no spreading. Declaring only `nodeAffinity` keeps the default.
+
+```sh
+kubectl -n <ns> patch osrmdeployment <name> --type=merge \
+  -p '{"spec":{"serving":{"priorityClassName":"osrm-serving"}}}'
+kubectl -n <ns> get deploy <name> -o jsonpath='{.spec.template.spec.priorityClassName}{"\n"}'
+```
+
+Clearing `priorityClassName` removes the key from the template rather than setting it empty. Note a
+hand-set `podAntiAffinity` on the Deployment is replaced by the operator's default on the next pass,
+while a hand-set `nodeAffinity` survives — move hand edits into `spec.serving.affinity`.
 
 ### Scaling for real needs a metrics source
 

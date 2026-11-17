@@ -71,8 +71,14 @@ surviving compile pod first.
 ## Amendment (2026-11-17): two more in-lifecycle deletions
 
 Proposal 0006's optional serving resources — the HorizontalPodAutoscaler and the
-PodDisruptionBudget — are deleted by the operator on the pass that stops wanting them, which makes
-them the third and fourth deletions this controller performs itself.
+PodDisruptionBudget — are deleted by the operator once their `spec.serving` block is gone, which
+makes them the third and fourth deletions this controller performs itself.
+
+One qualification, because it is easy to read more into this than it says: the serving pass returns
+before it reaches either object when there is no servable target and nothing is served. So removing
+a block while the deployment has nothing to serve leaves the owned object in place until a later
+pass gets that far. The object is harmless meanwhile — it has no pods to act on — and owner-reference
+GC still removes it with the deployment.
 
 They follow the build-PVC idiom: read the object, verify this deployment controls it, then delete
 it preconditioned on that object's UID, treating NotFound and Conflict as success. The precondition
