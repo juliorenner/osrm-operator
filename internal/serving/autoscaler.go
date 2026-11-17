@@ -29,14 +29,12 @@ import (
 // object holds the name is then not its business. Only the delete is guarded, so an
 // autoscaler the operator never created is never removed either.
 //
-// Worth knowing, because nothing here can detect it: the serving Deployment carries
-// the same name as the OSRMDeployment, so a user-made autoscaler on
-// Deployment/<name> ends up driving the same pods as the one applied here. Two
-// autoscalers over one set of pods make both stop with ScalingActive=False
-// AmbiguousSelector, and neither recovers on its own. A name-based read cannot see
-// that one — it holds a different name — so the remedy is documented rather than
-// detected: drive the pod count through this field or through your own autoscaler on
-// the OSRMDeployment, never both.
+// One hazard this step cannot detect, which is why spec.serving.autoscaling's own
+// field documentation warns about it instead: the serving Deployment carries the same
+// name as the OSRMDeployment, so a user-made autoscaler on Deployment/<name> drives
+// the very pods the one applied here drives. Two autoscalers over one set of pods stop
+// each other with ScalingActive=False AmbiguousSelector and neither recovers. Reading
+// by name finds only an autoscaler that took this object's name, never that one.
 func (h *ServingHandler) reconcileAutoscaler(ctx context.Context,
 	dep *v1alpha1.OSRMDeployment) (conflict bool, err error) {
 	key := client.ObjectKey{Name: GetAutoscalerName(dep), Namespace: dep.Namespace}
@@ -50,7 +48,7 @@ func (h *ServingHandler) reconcileAutoscaler(ctx context.Context,
 		if !owned {
 			return false, nil
 		}
-		if err := h.k8s.deleteAutoscaler(ctx, key); err != nil {
+		if err := h.k8s.deleteAutoscaler(ctx, live); err != nil {
 			return false, fmt.Errorf("deleting autoscaler: %w", err)
 		}
 		return false, nil
@@ -88,14 +86,21 @@ func (k *k8sHandler) applyAutoscaler(ctx context.Context, dep *v1alpha1.OSRMDepl
 	return k.client.Apply(ctx, BuildServingAutoscaler(dep), applyOpts(force)...)
 }
 
-// deleteAutoscaler removes the autoscaler the operator no longer wants. A NotFound is
-// the state it was after, so it is not an error: the garbage collector, a user, or an
-// earlier pass may have removed the object already.
-func (k *k8sHandler) deleteAutoscaler(ctx context.Context, key client.ObjectKey) error {
-	hpa := &autoscalingv2.HorizontalPodAutoscaler{
-		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+// deleteAutoscaler removes the autoscaler the operator no longer wants, preconditioned
+// on the UID of the object whose ownership the caller verified. That closes the
+// verify-then-delete race: the ownership check ran against the object read at the top
+// of the step, and an autoscaler created under that name afterwards carries a different
+// UID, so the API server refuses the delete with Conflict instead of letting the
+// operator remove an object it never owned. Conflict and NotFound both mean the
+// verified object is already gone, which is the state the caller wanted, so both count
+// as success and the step stays idempotent across retries (the dataset delete idiom).
+func (k *k8sHandler) deleteAutoscaler(ctx context.Context,
+	live *autoscalingv2.HorizontalPodAutoscaler) error {
+	err := k.client.Delete(ctx, live, client.Preconditions{UID: &live.UID})
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil
 	}
-	return client.IgnoreNotFound(k.client.Delete(ctx, hpa))
+	return err
 }
 
 // BuildServingAutoscaler constructs the apply configuration for the OSRMDeployment's
@@ -113,8 +118,8 @@ func (k *k8sHandler) deleteAutoscaler(ctx context.Context, key client.ObjectKey)
 // request rate, so scaling horizontally on memory would add pods that each need the
 // same large footprint without reducing any one pod's.
 //
-// Exported so the manifest renderer (hack/render) can emit the generated autoscaler
-// for static scanning.
+// Exported for the manifest renderer (hack/render), which the static scans read the
+// generated serving resources from; it does not emit this one yet.
 func BuildServingAutoscaler(
 	dep *v1alpha1.OSRMDeployment) *autoscalingv2ac.HorizontalPodAutoscalerApplyConfiguration {
 	autoscaling := dep.Spec.Serving.Autoscaling
@@ -154,14 +159,15 @@ func cpuUtilizationMetric(
 // every apply asserts it again and a hand edit does not survive the next pass.
 func slowBothWaysBehavior() *autoscalingv2ac.HorizontalPodAutoscalerBehaviorApplyConfiguration {
 	return autoscalingv2ac.HorizontalPodAutoscalerBehavior().
-		WithScaleUp(onePodPer(autoscalerScaleUpStabilizationSeconds)).
-		WithScaleDown(onePodPer(autoscalerScaleDownStabilizationSeconds))
+		WithScaleUp(oneWholePodBehind(autoscalerScaleUpStabilizationSeconds)).
+		WithScaleDown(oneWholePodBehind(autoscalerScaleDownStabilizationSeconds))
 }
 
-// onePodPer is one scaling direction: a single whole-pod policy behind the given
-// stabilization window. Pods and not Percent, because a percentage policy moves the
-// count by a multiple of itself, which is the doubling this workload cannot absorb.
-func onePodPer(stabilizationSeconds int32) *autoscalingv2ac.HPAScalingRulesApplyConfiguration {
+// oneWholePodBehind is one scaling direction: a single whole-pod policy, on the shared
+// period, behind the stabilization window this direction is given. Pods and not
+// Percent, because a percentage policy moves the count by a multiple of itself, which
+// is the doubling this workload cannot absorb.
+func oneWholePodBehind(stabilizationSeconds int32) *autoscalingv2ac.HPAScalingRulesApplyConfiguration {
 	return autoscalingv2ac.HPAScalingRules().
 		WithStabilizationWindowSeconds(stabilizationSeconds).
 		WithPolicies(autoscalingv2ac.HPAScalingPolicy().

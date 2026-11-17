@@ -2,6 +2,7 @@ package serving
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -10,8 +11,10 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	autoscalingv2ac "k8s.io/client-go/applyconfigurations/autoscaling/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -26,6 +29,12 @@ import (
 // fake client assigns none of its own, so an object the pass deleted and recreated
 // comes back with an empty one — which is what makes the identity check real.
 const seededAutoscalerUID types.UID = "serving-hpa-uid"
+
+// autoscalerResource is the group-resource the fake client's NotFound and Conflict
+// errors are built from, so the three places that need one cannot drift apart.
+func autoscalerResource() schema.GroupResource {
+	return schema.GroupResource{Group: "autoscaling", Resource: "horizontalpodautoscalers"}
+}
 
 // liveAutoscaler fetches the autoscaler in the cluster, or nil when there is none.
 func liveAutoscaler(ctx context.Context, t *testing.T, h *ServingHandler,
@@ -312,9 +321,7 @@ func TestReconcileAutoscalerDeleteIgnoresNotFound(t *testing.T) {
 
 	vanished := interceptor.Funcs{
 		Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
-			return apierrors.NewNotFound(
-				schema.GroupResource{Group: "autoscaling", Resource: "horizontalpodautoscalers"},
-				GetAutoscalerName(dep))
+			return apierrors.NewNotFound(autoscalerResource(), GetAutoscalerName(dep))
 		},
 	}
 	h := setupWithInterceptor(t, vanished, dep, ds, live, existing)
@@ -322,6 +329,89 @@ func TestReconcileAutoscalerDeleteIgnoresNotFound(t *testing.T) {
 	if _, err := h.Reconcile(context.Background(), dep, ds); err != nil {
 		t.Errorf("deleting an autoscaler that is already gone must not fail the pass: %v", err)
 	}
+}
+
+// The verify-then-delete race: the owned autoscaler the step read was deleted and a
+// foreign one took its name before the delete landed. The UID precondition must make
+// the API server refuse that delete, the step must treat the refusal as success — the
+// object it verified is gone, which is what it wanted — and the foreign object must
+// survive untouched.
+func TestReconcileAutoscalerDeleteSparesAForeignObjectThatTookTheName(t *testing.T) {
+	ctx := context.Background()
+	dep, ds, live := servingDep(t)
+	enableAutoscaling(dep, 2, 10)
+	// What the step reads and verifies as its own.
+	verified := ownedAutoscaler(t, dep)
+	// What actually holds the name by the time the delete lands.
+	recreated := foreignAutoscaler(dep)
+	recreated.UID = "foreign-hpa-uid"
+	dep.Spec.Serving.Autoscaling = nil
+
+	h := setupWithInterceptor(t, enforceUIDPrecondition(t), dep, ds, live, recreated)
+	stored := h.k8s.client
+	// The step must read the object it believes is its own, so its view is diverged
+	// from the stored object the way a stale cache would be. Only the step reads
+	// through it; the assertion below reads what is actually stored.
+	h.k8s = &k8sHandler{client: staleAutoscalerReader{Client: stored, cached: verified}}
+
+	if _, err := h.Reconcile(ctx, dep, ds); err != nil {
+		t.Errorf("a UID-mismatched delete must count as success, got: %v", err)
+	}
+
+	got := &autoscalingv2.HorizontalPodAutoscaler{}
+	key := client.ObjectKey{Name: GetAutoscalerName(dep), Namespace: dep.Namespace}
+	if err := stored.Get(ctx, key, got); err != nil {
+		t.Fatalf("the foreign autoscaler must survive the stale delete, get err = %v", err)
+	}
+	if got.UID != recreated.UID {
+		t.Errorf("live autoscaler UID = %q, want the foreign object %q left standing",
+			got.UID, recreated.UID)
+	}
+}
+
+// enforceUIDPrecondition emulates the API server's UID precondition, which the fake
+// client does not implement: a delete whose precondition names a UID other than the
+// stored object's is refused with Conflict. Without this the race test would pass
+// under a delete that carries no precondition at all.
+func enforceUIDPrecondition(t *testing.T) interceptor.Funcs {
+	t.Helper()
+	return interceptor.Funcs{
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+			opts ...client.DeleteOption) error {
+			delOpts := &client.DeleteOptions{}
+			delOpts.ApplyOptions(opts)
+			if delOpts.Preconditions == nil || delOpts.Preconditions.UID == nil {
+				t.Error("Delete must carry a UID precondition")
+				return cl.Delete(ctx, obj, opts...)
+			}
+			stored := &autoscalingv2.HorizontalPodAutoscaler{}
+			if err := cl.Get(ctx, client.ObjectKeyFromObject(obj), stored); err != nil {
+				return err
+			}
+			if *delOpts.Preconditions.UID != stored.UID {
+				return apierrors.NewConflict(autoscalerResource(), obj.GetName(),
+					errors.New("the UID in the precondition does not match"))
+			}
+			return cl.Delete(ctx, obj, opts...)
+		},
+	}
+}
+
+// staleAutoscalerReader answers a HorizontalPodAutoscaler Get from a fixed object,
+// the way the manager's cache would while it still holds a replaced object. Every
+// other call goes to the real client, so the delete lands against what is stored.
+type staleAutoscalerReader struct {
+	client.Client
+	cached *autoscalingv2.HorizontalPodAutoscaler
+}
+
+func (r staleAutoscalerReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object,
+	opts ...client.GetOption) error {
+	if hpa, ok := obj.(*autoscalingv2.HorizontalPodAutoscaler); ok {
+		r.cached.DeepCopyInto(hpa)
+		return nil
+	}
+	return r.Client.Get(ctx, key, obj, opts...)
 }
 
 // Nothing served and no servable target: the pass returns before any write, so a
@@ -345,5 +435,108 @@ func TestReconcileNothingServedWritesNoAutoscaler(t *testing.T) {
 	}
 	if hpa := liveAutoscaler(ctx, t, h, dep); hpa != nil {
 		t.Errorf("autoscaler %q was created before anything is served", hpa.Name)
+	}
+}
+
+// Each failed call on the autoscaler must reach the controller as an error, so the
+// pass backs off and retries instead of reporting a state it never achieved. The Get
+// is the one that matters most: swallowing it reads as "no autoscaler exists", which
+// would silently leave an owned autoscaler standing after the block was removed.
+func TestReconcileAutoscalerErrors(t *testing.T) {
+	ctx := context.Background()
+	boom := apierrors.NewInternalError(errors.New("boom"))
+
+	failOnAutoscalerGet := interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
+			obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*autoscalingv2.HorizontalPodAutoscaler); ok {
+				return boom
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	}
+	failOnAutoscalerApply := interceptor.Funcs{
+		Apply: func(ctx context.Context, cl client.WithWatch, obj runtime.ApplyConfiguration,
+			opts ...client.ApplyOption) error {
+			if _, ok := obj.(*autoscalingv2ac.HorizontalPodAutoscalerApplyConfiguration); ok {
+				return boom
+			}
+			return cl.Apply(ctx, obj, opts...)
+		},
+	}
+	failOnAutoscalerDelete := interceptor.Funcs{
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+			opts ...client.DeleteOption) error {
+			if _, ok := obj.(*autoscalingv2.HorizontalPodAutoscaler); ok {
+				return boom
+			}
+			return cl.Delete(ctx, obj, opts...)
+		},
+	}
+
+	for _, tt := range []struct {
+		name        string
+		fns         interceptor.Funcs
+		autoscaling bool
+	}{
+		{"wraps Get failure", failOnAutoscalerGet, true},
+		{"wraps Apply failure", failOnAutoscalerApply, true},
+		// A delete that fails for any reason other than NotFound is a real failure:
+		// only NotFound means the object the step wanted gone is already gone.
+		{"wraps Delete failure", failOnAutoscalerDelete, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dep, ds, live := servingDep(t)
+			enableAutoscaling(dep, 2, 10)
+			existing := ownedAutoscaler(t, dep)
+			if !tt.autoscaling {
+				dep.Spec.Serving.Autoscaling = nil
+			}
+
+			h := setupWithInterceptor(t, tt.fns, dep, ds, live, existing)
+
+			_, err := h.Reconcile(ctx, dep, ds)
+			if err == nil || !apierrors.IsInternalError(err) {
+				t.Errorf("expected a wrapped InternalError, got %T: %v", err, err)
+			}
+		})
+	}
+}
+
+// A foreign autoscaler created between the guard's cached not-found read and the apply
+// must fail the apply rather than be force-adopted: the guard's verdict controls
+// ForceOwnership, and the not-found branch applies unforced, so the raced-in object's
+// field ownership rejects the operator's assertions (ADR-0011). Same shape as the
+// Deployment's raced-adoption check.
+func TestReconcileRacedForeignAutoscalerNotAdopted(t *testing.T) {
+	ctx := context.Background()
+	dep, ds, live := servingDep(t)
+	enableAutoscaling(dep, 2, 10)
+
+	// The autoscaler read reports not-found — the stale cached view — while the
+	// tracker already holds a foreign object of that name.
+	stale := true
+	staleGet := interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+			obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*autoscalingv2.HorizontalPodAutoscaler); ok && stale {
+				stale = false
+				return apierrors.NewNotFound(autoscalerResource(), key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}
+	h := setupWithInterceptor(t, staleGet, dep, ds, live)
+
+	foreign := foreignAutoscaler(dep)
+	if err := h.k8s.client.Create(ctx, foreign, client.FieldOwner("intruder")); err != nil {
+		t.Fatalf("seeding foreign autoscaler: %v", err)
+	}
+
+	if _, err := h.Reconcile(ctx, dep, ds); err == nil {
+		t.Fatal("reconcile must fail when a foreign autoscaler raced in; an unforced apply should conflict, not adopt")
+	}
+	if got := requireAutoscaler(ctx, t, h, dep); metav1.GetControllerOf(got) != nil {
+		t.Error("the raced-in autoscaler must not be adopted")
 	}
 }

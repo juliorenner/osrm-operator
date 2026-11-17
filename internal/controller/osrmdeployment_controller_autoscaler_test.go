@@ -40,7 +40,7 @@ import (
 
 // withAutoscaling sets the autoscaling block and the CPU request admission requires
 // beside it.
-func withAutoscaling(dep *osrmv1alpha1.OSRMDeployment, minReplicas, maxReplicas int32) {
+func enableAutoscaling(dep *osrmv1alpha1.OSRMDeployment, minReplicas, maxReplicas int32) {
 	dep.Spec.Serving.Autoscaling = &osrmv1alpha1.AutoscalingSpec{
 		MinReplicas: minReplicas,
 		MaxReplicas: maxReplicas,
@@ -52,7 +52,7 @@ func withAutoscaling(dep *osrmv1alpha1.OSRMDeployment, minReplicas, maxReplicas 
 
 // foreignHPA holds the generated autoscaler name without the OSRMDeployment's owner
 // reference.
-func foreignHPA(dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2.HorizontalPodAutoscaler {
+func foreignAutoscaler(dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2.HorizontalPodAutoscaler {
 	return &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: serving.GetAutoscalerName(dep), Namespace: dep.Namespace},
@@ -65,7 +65,7 @@ func foreignHPA(dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2.HorizontalPodAu
 }
 
 // getHPA fetches the autoscaler of the generated name.
-func getHPA(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2.HorizontalPodAutoscaler {
+func getAutoscaler(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2.HorizontalPodAutoscaler {
 	t.Helper()
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
 	key := types.NamespacedName{Name: serving.GetAutoscalerName(dep), Namespace: dep.Namespace}
@@ -81,12 +81,12 @@ func getHPA(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment) *au
 // is written and the dataset state is still reported.
 func TestDeployAutoscalerConflict(t *testing.T) {
 	dep, ds, live := servedFixture()
-	withAutoscaling(dep, 2, 10)
+	enableAutoscaling(dep, 2, 10)
 
 	s := deployUnitScheme(t)
 	rec := events.NewFakeRecorder(10)
 	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), ds, live, foreignHPA(dep)).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), ds, live, foreignAutoscaler(dep)).
 		Build()
 
 	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
@@ -97,6 +97,10 @@ func TestDeployAutoscalerConflict(t *testing.T) {
 		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
 	}
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonAutoscalerConflict)
+	// The message has to name the object the user must remove or rename.
+	if msg := deployReadyCondition(t, c, dep).Message; !strings.Contains(msg, serving.GetAutoscalerName(dep)) {
+		t.Errorf("Ready message = %q, should name the autoscaler %q", msg, serving.GetAutoscalerName(dep))
+	}
 	if e := drainEvent(rec); !strings.Contains(e, string(EventAutoscalerConflict)) {
 		t.Errorf("event %q should mention %q", e, EventAutoscalerConflict)
 	}
@@ -104,7 +108,7 @@ func TestDeployAutoscalerConflict(t *testing.T) {
 	// contended autoscaler.
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 	assertScaleStatus(t, c, dep, 1)
-	if got := getHPA(t, c, dep); got.Spec.MaxReplicas != 99 {
+	if got := getAutoscaler(t, c, dep); got.Spec.MaxReplicas != 99 {
 		t.Errorf("foreign autoscaler was written to: %+v", got.Spec)
 	}
 }
@@ -117,7 +121,7 @@ func TestDeployForeignAutoscalerWithoutAutoscalingIsIgnored(t *testing.T) {
 	s := deployUnitScheme(t)
 	rec := events.NewFakeRecorder(10)
 	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), ds, live, foreignHPA(dep)).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), ds, live, foreignAutoscaler(dep)).
 		Build()
 
 	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
@@ -131,7 +135,7 @@ func TestDeployForeignAutoscalerWithoutAutoscalingIsIgnored(t *testing.T) {
 	if e := drainEvent(rec); e != "" {
 		t.Errorf("unexpected event %q", e)
 	}
-	if got := getHPA(t, c, dep); got.Spec.MaxReplicas != 99 {
+	if got := getAutoscaler(t, c, dep); got.Spec.MaxReplicas != 99 {
 		t.Errorf("foreign autoscaler was written to: %+v", got.Spec)
 	}
 }
@@ -160,12 +164,14 @@ func TestDeployWithoutAutoscalingCreatesNoAutoscaler(t *testing.T) {
 	}
 }
 
-// P4: the operator never writes its own spec. Autoscaling on, replicas left unset —
-// the pass must not seed a count into spec.serving.replicas, because the autoscaler
-// owns that field through the scale subresource and a second writer would fight it.
+// The operator never writes its own spec. Autoscaling on, replicas left unset — the
+// pass must not seed a count into spec.serving.replicas, because the autoscaler owns
+// that field through the scale subresource and a second writer would fight it. (The
+// serving pass's own row for "nothing served yet, so no autoscaler" is one layer down,
+// in the serving package.)
 func TestDeployAutoscalingSeedsNothingIntoSpecReplicas(t *testing.T) {
 	dep, ds, live := servedFixture()
-	withAutoscaling(dep, 2, 10)
+	enableAutoscaling(dep, 3, 9)
 
 	s := deployUnitScheme(t)
 	rec := events.NewFakeRecorder(10)
@@ -187,7 +193,7 @@ func TestDeployAutoscalingSeedsNothingIntoSpecReplicas(t *testing.T) {
 func TestDeployEnablingAutoscalingKeepsTheReplicaCount(t *testing.T) {
 	dep, ds, live := servedFixture()
 	dep.Spec.Serving.Replicas = ptr.To(int32(6))
-	withAutoscaling(dep, 2, 10)
+	enableAutoscaling(dep, 2, 10)
 
 	s := deployUnitScheme(t)
 	rec := events.NewFakeRecorder(10)
@@ -202,7 +208,41 @@ func TestDeployEnablingAutoscalingKeepsTheReplicaCount(t *testing.T) {
 	if got := servingDesiredReplicas(t, c, dep); got != 6 {
 		t.Errorf("serving Deployment replicas = %d, want 6", got)
 	}
-	if got := ptr.Deref(getHPA(t, c, dep).Spec.MinReplicas, 0); got != 2 {
+	if got := ptr.Deref(getAutoscaler(t, c, dep).Spec.MinReplicas, 0); got != 2 {
 		t.Errorf("autoscaler minReplicas = %d, want 2", got)
+	}
+}
+
+// Both signals can be live on one pass: something is served, the next target failed to
+// build, and a foreign autoscaler holds the generated name. Only one warning event is
+// emitted per pass, and it must be the conflict — the same failure the Ready condition
+// reports, so the two never name different causes. The target failure is still carried
+// by DatasetUpToDate.
+func TestDeployAutoscalerConflictLeadsTheTargetWarning(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	enableAutoscaling(dep, 2, 10)
+	// The spec now targets a new dataset identity, whose build failed terminally.
+	retargetDatasetSpec(dep)
+	failed := failedDataset(dep)
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, failed, live,
+			foreignAutoscaler(dep)).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonAutoscalerConflict)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonTargetDatasetFailed)
+	e := drainEvent(rec)
+	if !strings.Contains(e, string(EventAutoscalerConflict)) {
+		t.Errorf("event %q should be the %q warning", e, EventAutoscalerConflict)
+	}
+	if strings.Contains(e, string(EventDatasetFailed)) {
+		t.Errorf("event %q names the target failure while Ready names the conflict", e)
 	}
 }

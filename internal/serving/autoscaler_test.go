@@ -170,9 +170,14 @@ func TestBuildServingAutoscalerIdentity(t *testing.T) {
 
 	hpa := buildAutoscaler(t, dep)
 
-	if hpa.Name != GetAutoscalerName(dep) || hpa.Namespace != dep.Namespace {
-		t.Errorf("autoscaler = %s/%s, want %s/%s",
-			hpa.Namespace, hpa.Name, dep.Namespace, GetAutoscalerName(dep))
+	// The autoscaler takes the OSRMDeployment's own name, as the Deployment and the
+	// Service do, and the accessor the conflict guard and the delete use must agree
+	// with what the builder actually named.
+	if hpa.Name != dep.Name || hpa.Namespace != dep.Namespace {
+		t.Errorf("autoscaler = %s/%s, want %s/%s", hpa.Namespace, hpa.Name, dep.Namespace, dep.Name)
+	}
+	if GetAutoscalerName(dep) != hpa.Name {
+		t.Errorf("GetAutoscalerName = %q, but the builder named it %q", GetAutoscalerName(dep), hpa.Name)
 	}
 	if !metav1.IsControlledBy(hpa, dep) {
 		t.Error("autoscaler should be controller-owned by the OSRMDeployment")
@@ -181,15 +186,5 @@ func TestBuildServingAutoscalerIdentity(t *testing.T) {
 		if got := hpa.Labels[key]; got != want {
 			t.Errorf("label %q = %q, want %q", key, got, want)
 		}
-	}
-}
-
-// GetAutoscalerName is the one source of the generated name, the way GetServingName
-// and GetServiceName are: the conflict guard, the delete, and the tests must all
-// name the same object.
-func TestGetAutoscalerName(t *testing.T) {
-	dep := newDeployment()
-	if got := GetAutoscalerName(dep); got != dep.Name {
-		t.Errorf("GetAutoscalerName = %q, want %q", got, dep.Name)
 	}
 }

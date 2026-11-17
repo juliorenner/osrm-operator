@@ -180,6 +180,13 @@ type ServingSpec struct {
 	// the count only changes when someone edits replicas. Setting it requires a
 	// CPU request on the serving containers, because the target is a percentage
 	// of that request.
+	//
+	// Do not point an autoscaler of your own at the serving Deployment while
+	// this is set. It carries the same name as this resource and runs the same
+	// pods, so the two autoscalers would both stop with ScalingActive=False and
+	// AmbiguousSelector, and neither recovers until one of them is removed.
+	// Scale through this field, or through your own autoscaler aimed at this
+	// resource, never both.
 	// +optional
 	Autoscaling *AutoscalingSpec `json:"autoscaling,omitempty"`
 
