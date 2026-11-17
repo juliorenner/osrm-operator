@@ -238,7 +238,7 @@ spec:
 | autoscaling needs a **non-zero** CPU request | CEL: `autoscaling` requires `spec.serving.resources.requests.cpu`, and that value must be above `0` | `autoscaling` with no `resources.requests.cpu`; `autoscaling` with `requests.cpu: "0"` | `autoscaling` + `requests.cpu: "2"` |
 | `spec.serving.disruptionBudget` | optional; **exactly one** of `minAvailable` / `maxUnavailable` | both set; neither set | `minAvailable: 1`; `maxUnavailable: "25%"` |
 | `.minAvailable` / `.maxUnavailable` | int-or-string; the percentage form matches `^([0-9]{1,2}\|100)%$` | `"25 %"`, `"120%"`, `-1` | `1`, `"25%"` |
-| the budget must leave room to evict | CEL, against the **floor** F — `autoscaling.minReplicas` when `autoscaling` is set, otherwise `spec.serving.replicas`. Three rules: reject integer `minAvailable >= F`; reject percentage `minAvailable` P when `P * F > 100 * (F - 1)`; reject `maxUnavailable` that resolves to zero, which is only the integer `0` and `"0%"` | `minAvailable: 2` at F=2; `minAvailable: 4` with `minReplicas: 2`, whatever `replicas` says; `minAvailable: "51%"` at F=2; `minAvailable: "67%"` at F=3; `maxUnavailable: 0`; `maxUnavailable: "0%"` | `minAvailable: 1` at F=2; `minAvailable: 3` with `minReplicas: 5`; `minAvailable: "50%"` at F=2; `maxUnavailable: 1`; `maxUnavailable: "25%"` at any floor |
+| the budget must leave room to evict | CEL, against the **floor** F — `autoscaling.minReplicas` when `autoscaling` is set, otherwise `spec.serving.replicas`. Three rules: reject integer `minAvailable >= F`; reject percentage `minAvailable` P when `P * F > 100 * (F - 1)`; reject any `maxUnavailable` that **resolves** to zero — tested by value, `int(…) == 0`, not by spelling | `minAvailable: 2` at F=2; `minAvailable: 4` with `minReplicas: 2`, whatever `replicas` says; `minAvailable: "51%"` at F=2; `minAvailable: "67%"` at F=3; `maxUnavailable: 0`; `maxUnavailable: "0%"`; `maxUnavailable: "00%"` | `minAvailable: 1` at F=2; `minAvailable: 3` with `minReplicas: 5`; `minAvailable: "50%"` at F=2; `maxUnavailable: 1`; `maxUnavailable: "25%"` at any floor |
 | `spec.serving.priorityClassName` | optional; max 253 chars; DNS subdomain pattern | `Bad_Name`, `""` | `routing-critical` |
 | `spec.serving.affinity` | optional; `corev1.Affinity` pass-through, no added validation. Leaving `podAntiAffinity` unset gets the soft host anti-affinity default (rule 9) | | any valid affinity |
 
@@ -332,8 +332,12 @@ floor of 2 everything from `"51%"` demands both pods.
 the same way — the disruption controller passes `roundUp=true` for `maxUnavailable` as well as for
 `minAvailable` (`pkg/controller/disruption/disruption.go:826` and `:845` in Kubernetes 1.36). So
 `maxUnavailable: "25%"` at two replicas resolves to `ceil(0.5) = 1`, leaving `desiredHealthy = 1`
-and permitting an eviction. Since `ceil(P·F/100) >= 1` for every `P >= 1`, **no percentage
-`maxUnavailable` except `"0%"` can ever deadlock**. A draft of this section asserted the opposite
+and permitting an eviction. Since `ceil(P·F/100) >= 1` for every `P >= 1`, **the only
+`maxUnavailable` that can deadlock is one that resolves to zero** — and that is tested by value, not
+by spelling. The shape pattern admits `"00%"` as readily as `"0%"`, and a rule written against
+either literal misses the other; `int(self.maxUnavailable.replace('%','')) == 0` catches both, and
+anything a future pattern change lets through. Verified on a v1.36.1 API server: `"0%"` and `"00%"`
+rejected, `"25%"` accepted. A draft of this section asserted the opposite
 from the Deployment `rollingUpdate` semantics, where `maxUnavailable` really does round down, and
 briefly shipped a rule that rejected a correct budget. Both rounding directions are now in the
 Verification record with their upstream lines, which is what would have caught it.
