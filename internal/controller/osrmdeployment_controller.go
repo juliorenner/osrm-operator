@@ -472,10 +472,8 @@ func requeueFor(target dataset.TargetOutcome, outcome serving.ServingOutcome, wa
 }
 
 // blockerPoll is the terminal poll for the states no watch recovers from, or zero.
-// A contended autoscaler is one of them: the Owns watch only delivers events for
-// objects this OSRMDeployment owns, and the object holding the generated name is by
-// definition not one, so nothing wakes a pass when the user removes or renames it.
-// Only this poll re-checks.
+// The autoscaler is deliberately unwatched, so a conflict on it is only re-checked by
+// this poll.
 func blockerPoll(target dataset.TargetOutcome, outcome serving.ServingOutcome) time.Duration {
 	if outcome.AutoscalerConflict {
 		return terminalRequeueAfter
