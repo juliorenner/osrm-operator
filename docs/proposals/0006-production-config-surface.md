@@ -1122,8 +1122,9 @@ which is the path 0005 added precisely because the known date may be gone upstre
 
 The fix has landed: the removed-schedule check is keyed on the `UpstreamTracking` condition rather
 than on `generation`, the way `engineBumped` already scoped itself to `spec`, so no generation bump
-decides whether the anchor is dropped. If the HPA/PDB watch is adopted later it needs a generation predicate, which ADR-0001
-currently forbids — that would be its own amendment, and this proposal does not take it.
+decides whether the anchor is dropped. The HPA/PDB watch was adopted in the end, without a
+generation predicate: the extra no-op passes it causes were accepted as the cheaper half of the
+trade (see open question 7).
 
 **ADR-0005 (pod security baseline)** — unaffected; none of the new fields touch the security context.
 
