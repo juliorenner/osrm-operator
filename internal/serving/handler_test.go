@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,6 +43,60 @@ func reconcileServing(ctx context.Context, t *testing.T, h *ServingHandler,
 		t.Fatalf("retrieving serving deployment: %v", err)
 	}
 	return h.apply(ctx, dep, ds, live)
+}
+
+// appliedDeployment fetches the serving Deployment the apply pass wrote.
+func appliedDeployment(ctx context.Context, t *testing.T, h *ServingHandler,
+	dep *osrmv1alpha1.OSRMDeployment) *appsv1.Deployment {
+	t.Helper()
+	live := &appsv1.Deployment{}
+	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
+	if err := h.k8s.client.Get(ctx, key, live); err != nil {
+		t.Fatalf("deployment not found: %v", err)
+	}
+	return live
+}
+
+// seededDeploymentUID is the UID the roll-in-place fixtures stamp on the serving
+// Deployment they seed. It has to come from the fixture: the fake client assigns no
+// UID of its own, so an object the pass deleted and recreated comes back with an
+// empty one — which is what makes the identity check real instead of a comparison of
+// two empty strings.
+const seededDeploymentUID types.UID = "serving-deploy-uid"
+
+// seededServingDeployment is the live, owned serving Deployment a roll-in-place test
+// starts from: what the builder renders for the pre-edit spec, plus an identity the
+// assertion can follow across the pass.
+func seededServingDeployment(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
+	ds *osrmv1alpha1.OSRMDataset) *appsv1.Deployment {
+	t.Helper()
+	live := ownedDeployment(t, dep, ds, appsv1.DeploymentStatus{})
+	live.UID = seededDeploymentUID
+	return live
+}
+
+// assertRolledInPlace proves the pass rolled the pod template of the Deployment the
+// fixture seeded rather than replacing the object: exactly one Deployment, still
+// carrying the seeded UID. An empty UID fails loudly, because it means either the
+// fixture seeded none — making the check vacuous — or the pass recreated the object.
+func assertRolledInPlace(ctx context.Context, t *testing.T, h *ServingHandler,
+	dep *osrmv1alpha1.OSRMDeployment) {
+	t.Helper()
+	list := &appsv1.DeploymentList{}
+	if err := h.k8s.client.List(ctx, list, client.InNamespace(dep.Namespace)); err != nil {
+		t.Fatalf("listing deployments: %v", err)
+	}
+	if len(list.Items) != 1 {
+		t.Fatalf("deployments = %d, want 1 rolled in place", len(list.Items))
+	}
+	switch got := list.Items[0].UID; got {
+	case "":
+		t.Fatal("deployment UID is empty: either the fixture seeded none, or the pass recreated the object")
+	case seededDeploymentUID:
+	default:
+		t.Errorf("deployment UID = %q, want %q — the object was replaced, not rolled",
+			got, seededDeploymentUID)
+	}
 }
 
 // ownedDeployment is a typed fixture for seeding the fake client: the desired

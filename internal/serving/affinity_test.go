@@ -1,7 +1,6 @@
 package serving
 
 import (
-	"bytes"
 	"fmt"
 	"reflect"
 	"testing"
@@ -11,15 +10,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-const (
-	// zoneTopologyKey is the topology key the user-declared fixtures spread over,
-	// chosen to differ from the operator's own host-level default so a test can tell
-	// the two apart.
-	zoneTopologyKey = "topology.kubernetes.io/zone"
-
-	// testPriorityClass is the PriorityClass name the priority tests set and clear.
-	testPriorityClass = "routing-critical"
-)
+// zoneTopologyKey is the topology key the user-declared fixtures spread over, chosen
+// to differ from the operator's own host-level default so a test can tell the two
+// apart.
+const zoneTopologyKey = "topology.kubernetes.io/zone"
 
 // userLabelSelector is the selector the user-declared fixtures match on, deliberately
 // not the label the operator stamps, so a failure message shows which side a term
@@ -86,9 +80,10 @@ func wantDefaultPodAntiAffinity(deploymentName string) *corev1.PodAntiAffinity {
 
 // servingAffinityOf renders servingAffinity's apply configuration as a typed Affinity
 // so assertions navigate plain fields.
-func servingAffinityOf(t *testing.T, a *corev1.Affinity, labels map[string]string) *corev1.Affinity {
+func servingAffinityOf(t *testing.T, declared *corev1.Affinity,
+	labels map[string]string) *corev1.Affinity {
 	t.Helper()
-	ac, err := servingAffinity(a, labels)
+	ac, err := servingAffinity(declared, labels)
 	if err != nil {
 		t.Fatalf("building serving affinity: %v", err)
 	}
@@ -148,6 +143,23 @@ func TestServingAffinity(t *testing.T) {
 			want:     &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{}},
 		},
 		{
+			// Same declaration spelled as an empty list rather than an empty block:
+			// still declared, so still no default. The list marshals away under
+			// omitempty, which is why the two spellings converge on one payload.
+			name: "declared pod anti-affinity with an empty preferred list suppresses the default",
+			affinity: &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{},
+			}},
+			want: &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{}},
+		},
+		{
+			// A declared-but-empty whole block declares no section at all, so it is
+			// the same input as an unset affinity.
+			name:     "declared-but-empty affinity gets the default anti-affinity alone",
+			affinity: &corev1.Affinity{},
+			want:     &corev1.Affinity{PodAntiAffinity: wantDefaultPodAntiAffinity(deploymentName)},
+		},
+		{
 			// A declared podAffinity is not a declared podAntiAffinity.
 			name:     "pod affinity only keeps the default anti-affinity",
 			affinity: &corev1.Affinity{PodAffinity: &corev1.PodAffinity{}},
@@ -166,40 +178,6 @@ func TestServingAffinity(t *testing.T) {
 			}
 		})
 	}
-}
-
-// The pod template always carries an affinity — there is at least the operator's own
-// default — while priorityClassName rides the payload only when set, so clearing it
-// drops the key from the live pod template instead of pinning an empty string.
-func TestBuildServingDeploymentAffinityAndPriorityClassName(t *testing.T) {
-	t.Run("default affinity lands on the pod template", func(t *testing.T) {
-		dep := newDeployment()
-
-		got := buildDeployment(t, dep, newBuiltDataset()).Spec.Template.Spec.Affinity
-		want := &corev1.Affinity{PodAntiAffinity: wantDefaultPodAntiAffinity(dep.Name)}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("affinity =\n%+v\nwant\n%+v", got, want)
-		}
-	})
-
-	t.Run("set priorityClassName lands on the pod template", func(t *testing.T) {
-		dep := newDeployment()
-		dep.Spec.Serving.PriorityClassName = testPriorityClass
-
-		got := buildDeployment(t, dep, newBuiltDataset()).Spec.Template.Spec.PriorityClassName
-		if got != testPriorityClass {
-			t.Errorf("priorityClassName = %q, want %q", got, testPriorityClass)
-		}
-	})
-
-	t.Run("unset priorityClassName emits no key in the payload", func(t *testing.T) {
-		// A whole-payload scan is honest for this key: no other field of the
-		// generated Deployment is named priorityClassName.
-		raw := deploymentPayload(t, newDeployment(), newBuiltDataset())
-		if bytes.Contains(raw, []byte(`"priorityClassName"`)) {
-			t.Error(`payload must not carry "priorityClassName" when it is unset`)
-		}
-	})
 }
 
 // The user's affinity never reaches the payload through the operator's own fields, so

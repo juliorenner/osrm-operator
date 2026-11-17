@@ -9,27 +9,26 @@ import (
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
-// servingAffinity decides the affinity the serving pods run with: the user's blocks
-// when they set any, plus the operator's default anti-affinity when they declared no
+// servingAffinity decides the affinity the serving pods run with: the blocks the user
+// declared, plus the operator's default anti-affinity when they declared no
 // podAntiAffinity section of their own. The decision is per section — declaring
 // nodeAffinity alone does not cost the default — and a declared section is used
 // exactly as given, including a hard requiredDuringScheduling rule, which the
 // operator never weakens or merges into a preferred one.
 //
-// A declared-but-empty section (`podAntiAffinity: {}`) counts as declared: an
-// explicitly empty block is how a user says "spread my pods over nothing", so the
-// default stays out.
-func servingAffinity(a *corev1.Affinity,
+// A declared-but-empty section (`podAntiAffinity: {}`) counts as declared: declaring
+// it empty is how a user says they want no spreading, so the default stays out.
+func servingAffinity(declared *corev1.Affinity,
 	labels map[string]string) (*corev1ac.AffinityApplyConfiguration, error) {
-	if a == nil {
+	if declared == nil {
 		return corev1ac.Affinity().WithPodAntiAffinity(defaultPodAntiAffinity(labels)), nil
 	}
 
-	affinity, err := affinityApplyConfiguration(a)
+	affinity, err := affinityApplyConfiguration(declared)
 	if err != nil {
 		return nil, err
 	}
-	if a.PodAntiAffinity == nil {
+	if declared.PodAntiAffinity == nil {
 		affinity.WithPodAntiAffinity(defaultPodAntiAffinity(labels))
 	}
 	return affinity, nil
@@ -59,15 +58,14 @@ func defaultPodAntiAffinity(labels map[string]string) *corev1ac.PodAntiAffinityA
 
 // affinityApplyConfiguration converts the user's typed affinity into the apply
 // configuration the SSA payload needs. client-go ships no typed-to-apply-configuration
-// converter — the apply types exist precisely because the typed structs cannot express
-// "unset", and you are meant to build them with the With* methods. Affinity is the one
-// field here too deep to hand-write safely: ~150 lines across six nesting levels, where
-// a forgotten field (matchLabelKeys, namespaceSelector, matchFields) is silently absent
-// from the payload instead of failing to compile. Both types carry identical JSON tags,
-// so the round-trip converts every field at once; affinity_test.go's fully populated
-// fixture is what guards that premise.
-func affinityApplyConfiguration(a *corev1.Affinity) (*corev1ac.AffinityApplyConfiguration, error) {
-	return jsonRoundTrip[corev1ac.AffinityApplyConfiguration](a)
+// converter, and unlike this package's hand-written converters, Affinity is deep
+// enough (six nesting levels) that a forgotten field would be silently absent from the
+// payload rather than fail to compile. So it converts by round-trip, on the premise
+// that both types carry identical JSON tags — which the fully populated fixture in
+// affinity_test.go is there to guard.
+func affinityApplyConfiguration(
+	declared *corev1.Affinity) (*corev1ac.AffinityApplyConfiguration, error) {
+	return jsonRoundTrip[corev1ac.AffinityApplyConfiguration](declared)
 }
 
 // jsonRoundTrip converts between two types that marshal to the same JSON shape, by

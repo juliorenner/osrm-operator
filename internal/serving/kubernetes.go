@@ -190,13 +190,12 @@ func BuildServingDeployment(dep *v1alpha1.OSRMDeployment,
 				WithSpec(podSpec))), nil
 }
 
-// servingPodSpec builds the serving pod spec. The spec.serving scheduling pair, the
-// resources block and priorityClassName are emitted only when set: an
-// asserted-but-empty field would still be operator-owned in the SSA payload, whereas
-// omitting it lets a cleared field actually drop off the live object — unpinning the
-// pods, unbounding the container, returning the pods to the cluster's default
-// priority. Affinity is the exception, always asserted: there is always at least the
-// operator's default anti-affinity (see servingAffinity).
+// servingPodSpec builds the serving pod spec. The optional spec.serving fields below
+// are emitted only when set: an asserted-but-empty field would still be
+// operator-owned in the SSA payload, whereas omitting it lets a cleared field
+// actually drop off the live object. Affinity is the exception, always asserted,
+// because there is always at least the operator's default anti-affinity (see
+// servingAffinity).
 func servingPodSpec(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
 	labels map[string]string) (*corev1ac.PodSpecApplyConfiguration, error) {
 	serving := dep.Spec.Serving
