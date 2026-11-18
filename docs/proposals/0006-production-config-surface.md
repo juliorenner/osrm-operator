@@ -1106,7 +1106,7 @@ itself depends on that reading, but **four sites do**, and they are not equally 
 | `internal/serving/swap.go:96` | re-arms a persisted `SwapFailed` | **accepted** — bounded and wasteful, analysed in [How autoscaling drives the pod count](#how-autoscaling-drives-the-pod-count) |
 | `internal/upgrade/handler.go:192` | re-arms a bootstrap upstream resolve | **accepted** — a redundant Geofabrik probe, no state change |
 | `internal/upgrade/handler.go:326` | contributes to engine-bump detection | **accepted** — it also compares the served engine version, so a scale write alone cannot make it fire |
-| `internal/upgrade/handler.go:153` | treats the bump as a spec edit and **drops the pending upstream-check anchor** | **not accepted** — see below |
+| `internal/upgrade/handler.go:153` | treated the bump as a spec edit and **dropped the pending upstream-check anchor** | **fixed** — now keyed on the `UpstreamTracking` condition, see below |
 
 The last one is a different class, because its effect is to change *which dataset gets built* rather
 than to waste a rollout. It is also a narrower race than it first looks, and the narrowing matters
@@ -1116,15 +1116,15 @@ for how the fix is scoped.
 engine, and `specEdited` requires `!engineBumped`. So a scale write during the build or the rollout
 cannot drop the anchor — it only resets the next-check time, which is harmless. The anchor can be
 dropped only on a pass after the new engine is recorded served, when the deferred check has come
-due, and only if a scale write coalesces into that same reconcile. The outcome when it does fire is
-still wrong: the deployment rebuilds the date it already knew instead of resolving the newest one,
+due, and only if a scale write coalesces into that same reconcile. The outcome when it fired was
+still wrong: the deployment rebuilt the date it already knew instead of resolving the newest one,
 which is the path 0005 added precisely because the known date may be gone upstream.
 
-The fix belongs to 0005: scope that check to something in `spec` rather than to `generation`, the
-way `engineBumped` already does. Whether it must land before this proposal flips to `Adopted` is
-the author's call now that the window is known to be this narrow — it is a real wrong-dataset
-outcome, but it needs a scale write inside one specific reconcile. If the HPA/PDB watch is adopted later it needs a generation predicate, which ADR-0001
-currently forbids — that would be its own amendment, and this proposal does not take it.
+The fix has landed: the removed-schedule check is keyed on the `UpstreamTracking` condition rather
+than on `generation`, the way `engineBumped` already scoped itself to `spec`, so no generation bump
+decides whether the anchor is dropped. The HPA/PDB watch was adopted in the end, without a
+generation predicate: the extra no-op passes it causes were accepted as the cheaper half of the
+trade (see open question 7).
 
 **ADR-0005 (pod security baseline)** — unaffected; none of the new fields touch the security context.
 
