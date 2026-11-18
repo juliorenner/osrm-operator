@@ -4,9 +4,24 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.claude/**'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.claude/**'
 
 permissions: {}
+
+# Cancel a run this one supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Supersede a pull request's own earlier run, but never cancel a run for main:
+  # on main this is the only automatic verification the commit gets.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -24,6 +39,25 @@ jobs:
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
+
+      # The Makefile go-installs every tool into bin/, which is most of this job's
+      # runtime. The key covers the tool versions (Makefile), the custom linter
+      # definition, and go.mod, from which the envtest version is derived.
+      - name: Cache tool binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: ${{ runner.os }}-tools-lint-${{ hashFiles('Makefile', '.custom-gcl.yml', 'go.mod') }}
+
+      # golangci-lint keeps its own analysis cache, separate from the Go build cache
+      # that setup-go restores. Without it every run re-analyses the whole module.
+      - name: Cache golangci-lint analysis
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: ${{ runner.os }}-golangci-${{ hashFiles('go.sum', '.golangci.yml', '.custom-gcl.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-golangci-
 
       - name: Check linter configuration
         run: make lint-config
