@@ -40,6 +40,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # The Makefile go-installs every tool into bin/, which is most of this job's
+      # runtime. The key covers the tool versions (Makefile), the custom linter
+      # definition, and go.mod, from which the envtest version is derived.
+      - name: Cache tool binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: ${{ runner.os }}-tools-test-${{ hashFiles('Makefile', '.custom-gcl.yml', 'go.mod') }}
+
       - name: Running Tests
         run: |
           go mod tidy

@@ -40,6 +40,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # The Makefile go-installs every tool into bin/, which is most of this job's
+      # runtime. The key covers the tool versions (Makefile), the custom linter
+      # definition, and go.mod, from which the envtest version is derived.
+      - name: Cache tool binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: ${{ runner.os }}-tools-kube-linter-${{ hashFiles('Makefile', '.custom-gcl.yml', 'go.mod') }}
+
       # Lints the rendered install bundle plus the resources the controller generates at
       # runtime (Job/PVC/Snapshot), which are built in Go and have no manifest on disk.
       - name: Run kube-linter
@@ -60,6 +69,15 @@ jobs:
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
+
+      # The Makefile go-installs every tool into bin/, which is most of this job's
+      # runtime. The key covers the tool versions (Makefile), the custom linter
+      # definition, and go.mod, from which the envtest version is derived.
+      - name: Cache tool binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: ${{ runner.os }}-tools-govulncheck-${{ hashFiles('Makefile', '.custom-gcl.yml', 'go.mod') }}
 
       # Complements trivy rather than duplicating it: trivy scans the module graph,
       # govulncheck scans the toolchain's standard library too, and reports only
