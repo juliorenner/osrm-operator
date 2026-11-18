@@ -300,6 +300,7 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
+CUSTOM_GCL_CONFIG := .custom-gcl.yml
 KUBE_LINTER ?= $(LOCALBIN)/kube-linter
 GOVULNCHECK ?= $(LOCALBIN)/govulncheck
 # Trivy is expected on PATH (like kubectl/kind); CI installs a pinned version (see security.yml).
@@ -320,6 +321,14 @@ ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
   printf '%s\n' "$$v" | sed -E 's/^v?[0-9]+\.([0-9]+).*/1.\1/')
 
 GOLANGCI_LINT_VERSION ?= v2.12.2
+# The plain binary is named for its version, the custom build for the plugin
+# definition that produced it too, so an existing binary is recognised rather than
+# rebuilt. bin/golangci-lint is a symlink to whichever one applies. The custom step
+# used to overwrite that symlink with a plain binary, which left nothing to
+# recognise and cost a full rebuild on every run once bin/ came from a cache.
+GOLANGCI_LINT_PLAIN = $(LOCALBIN)/golangci-lint-$(GOLANGCI_LINT_VERSION)
+CUSTOM_GCL_HASH = $(shell shasum -a 256 $(CUSTOM_GCL_CONFIG) 2>/dev/null | cut -c1-12)
+GOLANGCI_LINT_CUSTOM = $(LOCALBIN)/golangci-lint-custom-$(GOLANGCI_LINT_VERSION)-$(CUSTOM_GCL_HASH)
 KUBE_LINTER_VERSION ?= v0.8.3
 GOVULNCHECK_VERSION ?= v1.7.0
 .PHONY: kustomize
@@ -347,13 +356,29 @@ $(ENVTEST): $(LOCALBIN)
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
-$(GOLANGCI_LINT): $(LOCALBIN)
-	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
-	@test -f .custom-gcl.yml && { \
-		echo "Building custom golangci-lint with plugins..." && \
-		$(GOLANGCI_LINT) custom --destination $(LOCALBIN) --name golangci-lint-custom && \
-		mv -f $(LOCALBIN)/golangci-lint-custom $(GOLANGCI_LINT); \
-	} || true
+# The plugin definition is a prerequisite so editing it rebuilds the binary; wildcard
+# keeps the target valid when the file is absent and the plain linter is used.
+$(GOLANGCI_LINT): $(LOCALBIN) $(wildcard $(CUSTOM_GCL_CONFIG))
+	@set -e; \
+	if [ -f "$(CUSTOM_GCL_CONFIG)" ]; \
+		then wanted="$(GOLANGCI_LINT_CUSTOM)"; \
+		else wanted="$(GOLANGCI_LINT_PLAIN)"; \
+	fi; \
+	if [ ! -x "$$wanted" ]; then \
+		if [ ! -x "$(GOLANGCI_LINT_PLAIN)" ]; then \
+			echo "Downloading github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)"; \
+			mkdir -p "$(LOCALBIN)/.gcl"; \
+			GOBIN="$(LOCALBIN)/.gcl" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION); \
+			mv -f "$(LOCALBIN)/.gcl/golangci-lint" "$(GOLANGCI_LINT_PLAIN)"; \
+			rmdir "$(LOCALBIN)/.gcl"; \
+		fi; \
+		if [ "$$wanted" != "$(GOLANGCI_LINT_PLAIN)" ]; then \
+			echo "Building custom golangci-lint with plugins..."; \
+			"$(GOLANGCI_LINT_PLAIN)" custom --destination "$(LOCALBIN)" --name golangci-lint-custom; \
+			mv -f "$(LOCALBIN)/golangci-lint-custom" "$$wanted"; \
+		fi; \
+	fi; \
+	ln -sf "$$(realpath "$$wanted")" "$(GOLANGCI_LINT)"
 
 .PHONY: govulncheck-bin
 govulncheck-bin: $(GOVULNCHECK) ## Download govulncheck locally if necessary.
