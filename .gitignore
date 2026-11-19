@@ -34,3 +34,6 @@ go.work
 
 # ce-plan artifacts stay local (decision records live in docs/adr and docs/proposals)
 docs/plans/
+
+# golangci-lint custom leaves its default-named build beside the one make moves into bin/
+/custom-gcl
