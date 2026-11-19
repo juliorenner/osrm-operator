@@ -20,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
@@ -90,14 +91,103 @@ type DatasetSpec struct {
 	Job *BuildJobSpec `json:"job,omitempty"`
 }
 
+// AutoscalingSpec bounds the pod count and lets it move with CPU load. Setting
+// it does not replace replicas: the autoscaler writes that same field, so
+// replicas stays the live count and this block is the policy that moves it.
+// Removing the block leaves the count where it last stood.
+// +kubebuilder:validation:XValidation:rule="self.maxReplicas >= self.minReplicas",message="maxReplicas must not be below minReplicas"
+type AutoscalingSpec struct {
+	// MinReplicas is the lowest pod count the autoscaler may settle on. It is
+	// also the floor a disruption budget must leave room below.
+	// +kubebuilder:validation:Minimum=1
+	// +required
+	MinReplicas int32 `json:"minReplicas"`
+
+	// MaxReplicas is the highest pod count the autoscaler may settle on, and
+	// must not be below minReplicas.
+	// +kubebuilder:validation:Minimum=1
+	// +required
+	MaxReplicas int32 `json:"maxReplicas"`
+
+	// TargetCPUUtilizationPercentage is the CPU usage the autoscaler aims to
+	// hold, as a percentage of the serving container's CPU request. Defaults to
+	// 60, which is below the usual 70-80 because a new pod needs minutes to
+	// restore its data before it carries traffic, so the headroom buys time
+	// rather than efficiency.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	// +kubebuilder:default=60
+	// +optional
+	TargetCPUUtilizationPercentage *int32 `json:"targetCPUUtilizationPercentage,omitempty"`
+}
+
+// DisruptionBudgetSpec limits how many serving pods voluntary disruptions — a
+// node drain, a cluster autoscaler retiring a node — may take at once. Set
+// exactly one of the two fields; both forms accept a whole number of pods or a
+// percentage string such as "25%", and a percentage is rounded up to whole pods.
+// A whole number has to stay between 0 and 2147483647, because a number past that
+// limit decodes into nothing a client can read, so it is rejected here rather than
+// stored and broken. The bound is a rule because the code generator refuses a
+// numeric-bound marker on a field that holds either a number or a string.
+// 2147483647 is the decoding limit and not a sensible pod count; the rules that
+// keep the budget inside the pod count reject the rest.
+// +kubebuilder:validation:XValidation:rule="has(self.minAvailable) != has(self.maxUnavailable)",message="disruptionBudget must set exactly one of minAvailable or maxUnavailable"
+// +kubebuilder:validation:XValidation:rule="!has(self.minAvailable) || type(self.minAvailable) != int || (self.minAvailable >= 0 && self.minAvailable <= 2147483647)",message="disruptionBudget.minAvailable must be a whole number between 0 and 2147483647, or a percentage"
+// +kubebuilder:validation:XValidation:rule="!has(self.maxUnavailable) || type(self.maxUnavailable) != int || (self.maxUnavailable >= 0 && self.maxUnavailable <= 2147483647)",message="disruptionBudget.maxUnavailable must be a whole number between 0 and 2147483647, or a percentage"
+type DisruptionBudgetSpec struct {
+	// MinAvailable is how many serving pods must stay available. It has to be
+	// below the pod count floor — autoscaling.minReplicas when autoscaling is
+	// set, otherwise replicas — because a budget that demands every pod blocks
+	// node drains for good.
+	// +kubebuilder:validation:XIntOrString
+	// +kubebuilder:validation:Pattern=`^([0-9]{1,2}|100)%$`
+	// +kubebuilder:validation:MaxLength=4
+	// +optional
+	MinAvailable *intstr.IntOrString `json:"minAvailable,omitempty"`
+
+	// MaxUnavailable is how many serving pods may be unavailable at once. It
+	// must not work out to zero pods, which would block node drains for good.
+	// +kubebuilder:validation:XIntOrString
+	// +kubebuilder:validation:Pattern=`^([0-9]{1,2}|100)%$`
+	// +kubebuilder:validation:MaxLength=4
+	// +optional
+	MaxUnavailable *intstr.IntOrString `json:"maxUnavailable,omitempty"`
+}
+
 // ServingSpec defines how the dataset is served. Editing it reconciles the
 // serving resources in place and never triggers a rebuild or dataset swap.
+//
+// The rules below write out the pod count floor — "autoscaling.minReplicas when
+// autoscaling is set, otherwise replicas" — at each use, because the rule
+// language cannot name it once. replicas needs no presence guard there: it
+// always has a value, since its default is applied before the rules run. The
+// percentage rules check the shape before converting, so a malformed percentage
+// reports only that rather than a conversion failure as well. An empty string
+// in a rule is written with double quotes because gofmt turns a pair of single
+// quotes in a comment into a typographic one, which the rule compiler rejects.
+// +kubebuilder:validation:XValidation:rule="!has(self.autoscaling) || (has(self.resources) && has(self.resources.requests) && has(self.resources.requests.cpu) && quantity('0').isLessThan(quantity(string(self.resources.requests.cpu))))",message="spec.serving.autoscaling needs spec.serving.resources.requests.cpu above zero: the CPU target is a percentage of that request"
+// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || type(self.disruptionBudget.minAvailable) != int || self.disruptionBudget.minAvailable < (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas)",message="spec.serving.disruptionBudget.minAvailable must be below the pod count floor (autoscaling.minReplicas when autoscaling is set, otherwise replicas), so a pod can still be evicted"
+// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || type(self.disruptionBudget.minAvailable) != string || !self.disruptionBudget.minAvailable.matches('^([0-9]{1,2}|100)%$') || int(self.disruptionBudget.minAvailable.replace('%',\"\")) * (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) <= 100 * ((has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) - 1)",message="spec.serving.disruptionBudget.minAvailable percentage must round up to fewer pods than the pod count floor (autoscaling.minReplicas when autoscaling is set, otherwise replicas), so a pod can still be evicted"
+// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.maxUnavailable) || (type(self.disruptionBudget.maxUnavailable) == int ? self.disruptionBudget.maxUnavailable > 0 : (!self.disruptionBudget.maxUnavailable.matches('^([0-9]{1,2}|100)%$') || int(self.disruptionBudget.maxUnavailable.replace('%',\"\")) > 0))",message="spec.serving.disruptionBudget.maxUnavailable must not resolve to zero pods, so a pod can still be evicted"
 type ServingSpec struct {
 	// Replicas is the number of OSRM server pods. Defaults to 1.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
+
+	// Autoscaling bounds the pod count and moves it with CPU load. Unset means
+	// the count only changes when someone edits replicas. Setting it requires a
+	// CPU request on the serving containers, because the target is a percentage
+	// of that request.
+	// +optional
+	Autoscaling *AutoscalingSpec `json:"autoscaling,omitempty"`
+
+	// DisruptionBudget limits how many serving pods voluntary disruptions may
+	// take at once. Unset means Kubernetes applies no such limit, and a node
+	// drain may take every pod of this deployment together.
+	// +optional
+	DisruptionBudget *DisruptionBudgetSpec `json:"disruptionBudget,omitempty"`
 
 	// NodeSelector constrains which nodes the serving pods can schedule onto,
 	// with standard pod nodeSelector semantics. Serving config: an edit rolls
@@ -118,6 +208,24 @@ type ServingSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// Affinity constrains which nodes the serving pods prefer or require, with
+	// standard pod affinity semantics. Serving config, like nodeSelector: an
+	// edit rolls the serving Deployment in place. Leaving podAntiAffinity unset
+	// keeps the soft rule that spreads this deployment's pods across hosts;
+	// declaring one replaces that rule with exactly what it says.
+	// +optional
+	Affinity *corev1.Affinity `json:"affinity,omitempty"`
+
+	// PriorityClassName is the PriorityClass the serving pods run under, with
+	// standard pod priority semantics. The class itself is the cluster's to
+	// define: a name no PriorityClass matches is rejected when the pod is
+	// created, which leaves the deployment stuck without a pod.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +optional
+	PriorityClassName string `json:"priorityClassName,omitempty"`
 
 	// Resources sets CPU and memory requests and limits for the serving
 	// pods. Serving config, like nodeSelector: an edit rolls the serving
@@ -200,7 +308,10 @@ type OSRMDeploymentSpec struct {
 	// +optional
 	Upgrade *UpgradeSpec `json:"upgrade,omitempty"`
 
-	// Serving defines how the dataset is served.
+	// Serving defines how the dataset is served. It defaults to an empty object
+	// so that the pod count inside it always has its default value, which is
+	// what reads the replica count out of a resource that never mentions it.
+	// +kubebuilder:default={}
 	// +optional
 	Serving ServingSpec `json:"serving,omitempty"`
 
@@ -308,6 +419,18 @@ type OSRMDeploymentStatus struct {
 	// +optional
 	ServiceName string `json:"serviceName,omitempty"`
 
+	// Replicas is how many serving pods exist, read from the serving
+	// Deployment. With selector it forms the status half of the scale
+	// subresource, which is how an autoscaler reads the current count.
+	// +optional
+	Replicas int32 `json:"replicas,omitempty"`
+
+	// Selector is the label selector matching the serving pods, serialized as
+	// a string. An autoscaler needs it to find the pods whose metrics it
+	// scales on.
+	// +optional
+	Selector string `json:"selector,omitempty"`
+
 	// Upgrade is the upstream tracking bookkeeping: the tracked date and the
 	// check timestamps. Absent while pinned.
 	// +optional
@@ -316,9 +439,16 @@ type OSRMDeploymentStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// The scale subresource is what lets an autoscaler — or `kubectl scale` — drive the
+// pod count through this resource instead of reaching past it to the Deployment.
+// +kubebuilder:subresource:scale:specpath=.spec.serving.replicas,statuspath=.status.replicas,selectorpath=.status.selector
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="DatasetUpToDate",type=string,JSONPath=`.status.conditions[?(@.type=="DatasetUpToDate")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// Replicas is the desired pod count, whether a person or the autoscaler last wrote
+// it, so plain `kubectl get` answers "how many pods" without -o wide. The pods that
+// actually exist are status.replicas, which the scale subresource reports.
+// +kubebuilder:printcolumn:name="Replicas",type=integer,JSONPath=`.spec.serving.replicas`
 // SwapReason is named rather than a second "Reason" column: the column above is bound
 // to Ready, and two identically headed columns would defeat the point of surfacing the
 // swap state in plain `kubectl get`.

@@ -97,6 +97,8 @@ const (
 	DeployReasonStorageClassMisconfigured OSRMDeploymentConditionReason = "StorageClassMisconfigured"
 	DeployReasonDeploymentConflict        OSRMDeploymentConditionReason = "DeploymentConflict"
 	DeployReasonServiceConflict           OSRMDeploymentConditionReason = "ServiceConflict"
+	DeployReasonAutoscalerConflict        OSRMDeploymentConditionReason = "AutoscalerConflict"
+	DeployReasonDisruptionBudgetConflict  OSRMDeploymentConditionReason = "DisruptionBudgetConflict"
 	DeployReasonDeploying                 OSRMDeploymentConditionReason = "Deploying"
 	DeployReasonReady                     OSRMDeploymentConditionReason = "Ready"
 
