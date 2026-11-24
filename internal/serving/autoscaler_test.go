@@ -114,7 +114,7 @@ func TestBuildServingAutoscalerDefaultsTheCPUTarget(t *testing.T) {
 	}
 }
 
-// Q7: the behavior block is the operator's own and not user-settable, so its numbers
+// The behavior block is the operator's own and not user-settable, so its numbers
 // are pinned here rather than derived from anything in the spec. One pod per 600s in
 // both directions; the 1800s scale-down window is what keeps the count from flipping.
 func TestBuildServingAutoscalerBehavior(t *testing.T) {

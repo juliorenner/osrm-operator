@@ -86,6 +86,33 @@ func foreignAutoscaler(dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2.Horizont
 	}
 }
 
+// foreignAutoscalerControlledBy holds the generated name under a controller
+// reference carrying uid: the same kind and name as this deployment, a different
+// identity. It is what an OSRMDeployment deleted with an orphan cascade and then
+// recreated leaves behind, and the shape a guard that asked only "does this have a
+// controller" would wrongly read as the operator's own.
+func foreignAutoscalerControlledBy(dep *osrmv1alpha1.OSRMDeployment,
+	uid types.UID) *autoscalingv2.HorizontalPodAutoscaler {
+	hpa := foreignAutoscaler(dep)
+	hpa.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: osrmv1alpha1.GroupVersion.String(),
+		Kind:       ownerKind,
+		Name:       dep.Name,
+		UID:        uid,
+		Controller: ptr.To(true),
+	}}
+	return hpa
+}
+
+// foreignAutoscalerMerelyOwned carries this deployment's own UID, but on a plain
+// owner reference rather than a controller one. Ownership means the controller
+// reference, so this object is still not the operator's to write or remove.
+func foreignAutoscalerMerelyOwned(dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2.HorizontalPodAutoscaler {
+	hpa := foreignAutoscalerControlledBy(dep, dep.UID)
+	hpa.OwnerReferences[0].Controller = ptr.To(false)
+	return hpa
+}
+
 // servingDep is the fixture a pass-level autoscaler test serves from: a deployment
 // already serving its target dataset, so the pass reaches the autoscaler step.
 func servingDep(t *testing.T) (*osrmv1alpha1.OSRMDeployment, *osrmv1alpha1.OSRMDataset, *appsv1.Deployment) {
@@ -96,7 +123,7 @@ func servingDep(t *testing.T) (*osrmv1alpha1.OSRMDeployment, *osrmv1alpha1.OSRMD
 	return dep, ds, liveDeployment(t, dep, ds, completeRollout)
 }
 
-// P1: the default shape declares no autoscaling, so the pass creates no autoscaler.
+// The default shape declares no autoscaling, so the pass creates no autoscaler.
 func TestReconcileWithoutAutoscalingCreatesNoAutoscaler(t *testing.T) {
 	ctx := context.Background()
 	dep, ds, live := servingDep(t)
@@ -112,7 +139,7 @@ func TestReconcileWithoutAutoscalingCreatesNoAutoscaler(t *testing.T) {
 	}
 }
 
-// P3: with autoscaling set the pass creates the autoscaler, and it drives the
+// With autoscaling set the pass creates the autoscaler, and it drives the
 // OSRMDeployment rather than the serving Deployment of the same name.
 func TestReconcileAutoscalingCreatesAutoscalerTargetingTheCR(t *testing.T) {
 	ctx := context.Background()
@@ -136,7 +163,7 @@ func TestReconcileAutoscalingCreatesAutoscalerTargetingTheCR(t *testing.T) {
 	}
 }
 
-// P5: enabling autoscaling does not move the pod count. The Deployment keeps the
+// Enabling autoscaling does not move the pod count. The Deployment keeps the
 // count spec.serving.replicas holds, not the autoscaler's floor — a drop to
 // minReplicas on the pass that enables autoscaling is the anti-goal of this design.
 func TestReconcileEnablingAutoscalingKeepsTheReplicaCount(t *testing.T) {
@@ -173,7 +200,7 @@ func TestReconcileReplicasBelowMinReplicasIsAppliedAsGiven(t *testing.T) {
 	}
 }
 
-// P8: removing the block deletes the autoscaler, and the pod count stays where the
+// Removing the block deletes the autoscaler, and the pod count stays where the
 // autoscaler last left it.
 func TestReconcileRemovingAutoscalingDeletesTheAutoscaler(t *testing.T) {
 	ctx := context.Background()
@@ -196,7 +223,7 @@ func TestReconcileRemovingAutoscalingDeletesTheAutoscaler(t *testing.T) {
 	}
 }
 
-// P9: an edit to the block patches the autoscaler that is already there rather than
+// An edit to the block patches the autoscaler that is already there rather than
 // replacing the object, the way the serving Deployment rolls in place.
 func TestReconcileAutoscalingEditPatchesTheAutoscaler(t *testing.T) {
 	ctx := context.Background()
@@ -232,7 +259,7 @@ func TestReconcileAutoscalingEditPatchesTheAutoscaler(t *testing.T) {
 	}
 }
 
-// Q9: the behavior is the operator's, not the user's. A hand edit on the owned
+// The behavior is the operator's, not the user's. A hand edit on the owned
 // autoscaler is reverted by the next pass, because every apply asserts it again.
 func TestReconcileReassertsHandEditedBehavior(t *testing.T) {
 	ctx := context.Background()
@@ -259,7 +286,7 @@ func TestReconcileReassertsHandEditedBehavior(t *testing.T) {
 	}
 }
 
-// P10: an autoscaler of the generated name the OSRMDeployment does not own is
+// An autoscaler of the generated name the OSRMDeployment does not own is
 // reported as a conflict and never written. The conflict is an outcome field, not an
 // error, so the pass still reconciles the Deployment and the Service.
 func TestReconcileForeignAutoscalerConflicts(t *testing.T) {
@@ -291,7 +318,168 @@ func TestReconcileForeignAutoscalerConflicts(t *testing.T) {
 	}
 }
 
-// P10b: with autoscaling unset the operator wants no autoscaler at all, so whose
+// The autoscaler step runs last for a reason: it is the one step whose failure is
+// not allowed to cost the pass its serving write. With the autoscaler read broken
+// the pass still fails, but the Deployment and Service it had already applied stay
+// applied — which only holds while the step order does.
+func TestReconcileAppliesTheServingPathBeforeTheAutoscalerStep(t *testing.T) {
+	ctx := context.Background()
+	dep := newDeployment()
+	enableAutoscaling(dep, 2, 10)
+	target := builtDatasetNamed(dep, dataset.GetTargetDatasetName(dep))
+
+	// Nothing is live yet, so the serving apply is observable: if it never ran,
+	// there is no Deployment to find.
+	h := setupWithInterceptor(t, interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
+			obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*autoscalingv2.HorizontalPodAutoscaler); ok {
+				return errors.New("autoscaler read is broken")
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	}, dep, target)
+
+	if _, err := h.Reconcile(ctx, dep, target); err == nil {
+		t.Fatal("a broken autoscaler read must fail the pass")
+	}
+
+	live := appliedDeployment(ctx, t, h, dep)
+	if got := DesiredReplicas(live); got != 1 {
+		t.Errorf("deployment replicas = %d, want 1 — the serving apply must have run first", got)
+	}
+}
+
+// A swap rollout is the long window — minutes of disk restore — and it is exactly
+// when an autoscaling edit or removal is most likely to land. The autoscaler step
+// runs on every pass that writes anything, whatever the swap is doing, so each state
+// below must still create the autoscaler when the block is set and remove the
+// operator's own when it is not.
+func TestReconcileAutoscalerRunsThroughEverySwapState(t *testing.T) {
+	// Each case returns the pass's inputs: the deployment, the objects to seed
+	// beside it, and the target dataset for this pass.
+	for _, swapState := range []struct {
+		name  string
+		build func(*testing.T, *osrmv1alpha1.OSRMDeployment) (
+			objs []client.Object, target *osrmv1alpha1.OSRMDataset)
+	}{
+		{"rolling out a new target over a served one", func(t *testing.T,
+			dep *osrmv1alpha1.OSRMDeployment) ([]client.Object, *osrmv1alpha1.OSRMDataset) {
+			served := builtDatasetNamed(dep, "served-before-the-swap")
+			target := builtDatasetNamed(dep, dataset.GetTargetDatasetName(dep))
+			dep.Status.Served.Dataset = served.Name
+			return []client.Object{served, target,
+				liveDeployment(t, dep, served, incompleteRollout)}, target
+		}},
+		{"reverting after a given-up swap", func(t *testing.T,
+			dep *osrmv1alpha1.OSRMDeployment) ([]client.Object, *osrmv1alpha1.OSRMDataset) {
+			served := builtDatasetNamed(dep, "served-before-the-swap")
+			target := builtDatasetNamed(dep, dataset.GetTargetDatasetName(dep))
+			withSwapFailed(dep)
+			dep.Status.Served.Dataset = served.Name
+			return []client.Object{served, target,
+				liveDeployment(t, dep, served, stalledRollout)}, target
+		}},
+		{"no target, holding the served dataset", func(t *testing.T,
+			dep *osrmv1alpha1.OSRMDeployment) ([]client.Object, *osrmv1alpha1.OSRMDataset) {
+			served := builtDatasetNamed(dep, "served-before-the-swap")
+			dep.Status.Served.Dataset = served.Name
+			return []client.Object{served,
+				liveDeployment(t, dep, served, completeRollout)}, nil
+		}},
+	} {
+		t.Run(swapState.name+"/autoscaling set creates it", func(t *testing.T) {
+			ctx := context.Background()
+			dep := newDeployment()
+			enableAutoscaling(dep, 2, 10)
+			objs, target := swapState.build(t, dep)
+
+			h := setup(t, append(objs, dep)...)
+			reconcileOutcome(t, h, dep, target)
+
+			hpa := requireAutoscaler(ctx, t, h, dep)
+			if hpa.Spec.MaxReplicas != 10 || !metav1.IsControlledBy(hpa, dep) {
+				t.Errorf("autoscaler = %+v, want the operator's own with maxReplicas 10", hpa.Spec)
+			}
+		})
+
+		t.Run(swapState.name+"/autoscaling unset removes it", func(t *testing.T) {
+			ctx := context.Background()
+			dep := newDeployment()
+			enableAutoscaling(dep, 2, 10)
+			objs, target := swapState.build(t, dep)
+			// Seeded as the previous pass left it, then the block is taken away.
+			existing := ownedAutoscaler(t, dep)
+			dep.Spec.Serving.Autoscaling = nil
+
+			h := setup(t, append(objs, dep, existing)...)
+			reconcileOutcome(t, h, dep, target)
+
+			if hpa := liveAutoscaler(ctx, t, h, dep); hpa != nil {
+				t.Error("the operator's own autoscaler must be removed once the block is gone")
+			}
+		})
+	}
+}
+
+// Ownership is the controller reference and nothing weaker. Each shape below holds
+// the generated name without being the operator's, so with autoscaling set the pass
+// must refuse to write it, and with autoscaling unset it must refuse to remove it.
+// The middle shape is the one that matters most: it carries a controller reference
+// of this very kind and name, so a guard that stopped at "has a controller" would
+// adopt it, and would delete someone else's object when the block went away.
+func TestReconcileAutoscalerOwnershipIsTheControllerReference(t *testing.T) {
+	for _, shape := range []struct {
+		name string
+		hpa  func(*osrmv1alpha1.OSRMDeployment) *autoscalingv2.HorizontalPodAutoscaler
+	}{
+		{"no owner at all", foreignAutoscaler},
+		{"controller reference of another incarnation", func(
+			dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2.HorizontalPodAutoscaler {
+			return foreignAutoscalerControlledBy(dep, "a-previous-incarnation")
+		}},
+		{"our UID, but not as controller", foreignAutoscalerMerelyOwned},
+	} {
+		for _, autoscaling := range []bool{true, false} {
+			name := shape.name + "/autoscaling unset"
+			if autoscaling {
+				name = shape.name + "/autoscaling set"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx := context.Background()
+				dep, ds, live := servingDep(t)
+				if autoscaling {
+					enableAutoscaling(dep, 2, 10)
+				}
+				foreign := shape.hpa(dep)
+
+				h := setup(t, dep, ds, live, foreign)
+
+				outcome := reconcileOutcome(t, h, dep, ds)
+
+				// A conflict is reported only while the operator actually wants an
+				// autoscaler; with the block unset, whose object holds the name is
+				// not this deployment's concern.
+				if outcome.AutoscalerConflict != autoscaling {
+					t.Errorf("AutoscalerConflict = %v, want %v", outcome.AutoscalerConflict, autoscaling)
+				}
+
+				// Present and byte-for-byte as seeded: neither written over nor
+				// deleted, and never adopted.
+				got := requireAutoscaler(ctx, t, h, dep)
+				if got.Spec.MaxReplicas != foreign.Spec.MaxReplicas ||
+					got.Spec.ScaleTargetRef != foreign.Spec.ScaleTargetRef {
+					t.Errorf("foreign autoscaler was written to: %+v", got.Spec)
+				}
+				if metav1.IsControlledBy(got, dep) {
+					t.Error("foreign autoscaler must not be adopted")
+				}
+			})
+		}
+	}
+}
+
+// With autoscaling unset the operator wants no autoscaler at all, so whose
 // object holds the name is not its concern — no conflict, and no delete either.
 func TestReconcileForeignAutoscalerIgnoredWithoutAutoscaling(t *testing.T) {
 	ctx := context.Background()

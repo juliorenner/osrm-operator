@@ -76,7 +76,7 @@ func getAutoscaler(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployme
 	return hpa
 }
 
-// P10: a foreign autoscaler holding the generated name is a conflict — Ready=False
+// A foreign autoscaler holding the generated name is a conflict — Ready=False
 // with a warning event and the terminal poll. The rest of the pass still runs,
 // because the conflict is an outcome field rather than a sentinel: the scale status
 // is written and the dataset state is still reported.
@@ -114,7 +114,7 @@ func TestDeployAutoscalerConflict(t *testing.T) {
 	}
 }
 
-// P10b: with autoscaling unset the operator wants no autoscaler, so a foreign object
+// With autoscaling unset the operator wants no autoscaler, so a foreign object
 // of the same name reports nothing and stays untouched.
 func TestDeployForeignAutoscalerWithoutAutoscalingIsIgnored(t *testing.T) {
 	dep, ds, live := servedFixture()
@@ -141,7 +141,7 @@ func TestDeployForeignAutoscalerWithoutAutoscalingIsIgnored(t *testing.T) {
 	}
 }
 
-// P1: an ordinary deployment declares no autoscaling, so a full pass creates no
+// An ordinary deployment declares no autoscaling, so a full pass creates no
 // autoscaler of its own.
 func TestDeployWithoutAutoscalingCreatesNoAutoscaler(t *testing.T) {
 	dep, ds, live := servedFixture()
@@ -189,7 +189,7 @@ func TestDeployAutoscalingSeedsNothingIntoSpecReplicas(t *testing.T) {
 	}
 }
 
-// P5: enabling autoscaling on a live deployment leaves the pod count alone. The
+// Enabling autoscaling on a live deployment leaves the pod count alone. The
 // Deployment keeps the six pods the spec asks for, not the autoscaler's floor of two.
 func TestDeployEnablingAutoscalingKeepsTheReplicaCount(t *testing.T) {
 	dep, ds, live := servedFixture()
