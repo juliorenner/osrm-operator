@@ -45,7 +45,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			}
 		}
 
-		// The row: a budget the operator owns is recreated after someone — a person,
+		// A budget the operator owns is recreated after someone — a person,
 		// or a pruning GitOps sync — deletes it. Nothing but the watch can deliver
 		// this, which is why the spec runs a manager instead of calling Reconcile.
 		// With Owns(PodDisruptionBudget) removed from SetupWithManager it fails: the

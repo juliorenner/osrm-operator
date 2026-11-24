@@ -92,7 +92,7 @@ func getDisruptionBudget(t *testing.T, c client.Client,
 	return pdb
 }
 
-// P16: a foreign budget holding the generated name is a conflict — Ready=False with a
+// A foreign budget holding the generated name is a conflict — Ready=False with a
 // warning event and the terminal poll. The rest of the pass still runs, because the
 // conflict is an outcome field rather than a sentinel: the scale status is written and
 // the dataset state is still reported.
@@ -131,7 +131,7 @@ func TestDeployDisruptionBudgetConflict(t *testing.T) {
 	}
 }
 
-// P16b: with the block unset the operator wants no budget, so a foreign object of the
+// With the block unset the operator wants no budget, so a foreign object of the
 // same name reports nothing and stays untouched.
 func TestDeployForeignDisruptionBudgetWithoutTheBlockIsIgnored(t *testing.T) {
 	dep, ds, live := servedFixture()
@@ -158,7 +158,7 @@ func TestDeployForeignDisruptionBudgetWithoutTheBlockIsIgnored(t *testing.T) {
 	}
 }
 
-// P1: an ordinary deployment declares no budget, so a full pass creates none of its
+// An ordinary deployment declares no budget, so a full pass creates none of its
 // own.
 func TestDeployWithoutDisruptionBudgetCreatesNone(t *testing.T) {
 	dep, ds, live := servedFixture()

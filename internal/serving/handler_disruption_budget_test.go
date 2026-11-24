@@ -117,7 +117,7 @@ func foreignDisruptionBudget(dep *osrmv1alpha1.OSRMDeployment) *policyv1.PodDisr
 	}
 }
 
-// P12: with the block set the pass creates the budget, owned and selecting this
+// With the block set the pass creates the budget, owned and selecting this
 // deployment's serving pods.
 func TestReconcileDisruptionBudgetCreatesIt(t *testing.T) {
 	ctx := context.Background()
@@ -143,7 +143,7 @@ func TestReconcileDisruptionBudgetCreatesIt(t *testing.T) {
 	}
 }
 
-// P1: the default shape declares no budget, so the pass creates none.
+// The default shape declares no budget, so the pass creates none.
 func TestReconcileWithoutDisruptionBudgetCreatesNone(t *testing.T) {
 	ctx := context.Background()
 	dep, ds, live := servingDep(t)
@@ -159,7 +159,7 @@ func TestReconcileWithoutDisruptionBudgetCreatesNone(t *testing.T) {
 	}
 }
 
-// P13: an edit to the block patches the budget that is already there rather than
+// An edit to the block patches the budget that is already there rather than
 // replacing the object, and the bound it drops actually leaves the live object —
 // switching from minAvailable to maxUnavailable would otherwise produce a budget
 // carrying both, which the API rejects outright.
@@ -196,7 +196,7 @@ func TestReconcileDisruptionBudgetEditPatchesTheExistingObject(t *testing.T) {
 	}
 }
 
-// P14: removing the block deletes the owned budget. Run against the interceptor that
+// Removing the block deletes the owned budget. Run against the interceptor that
 // enforces the UID precondition, because the fake client ignores preconditions on its
 // own: a delete preconditioned on the wrong UID — the deployment's, or an empty one —
 // would be refused by a real API server with Conflict, which this step swallows as
@@ -284,7 +284,7 @@ func TestReconcileRacedForeignDisruptionBudgetNotAdopted(t *testing.T) {
 	}
 }
 
-// P16: a budget of the generated name the OSRMDeployment does not own is reported as
+// A budget of the generated name the OSRMDeployment does not own is reported as
 // a conflict and never written. The conflict is an outcome field, not an error, so the
 // pass still reconciles the Deployment and the Service.
 func TestReconcileForeignDisruptionBudgetConflicts(t *testing.T) {
@@ -316,7 +316,7 @@ func TestReconcileForeignDisruptionBudgetConflicts(t *testing.T) {
 	}
 }
 
-// P16b: with the block unset the operator wants no budget at all, so whose object
+// With the block unset the operator wants no budget at all, so whose object
 // holds the name is not its concern — no conflict, and no delete either.
 func TestReconcileForeignDisruptionBudgetIgnoredWhenUnset(t *testing.T) {
 	ctx := context.Background()

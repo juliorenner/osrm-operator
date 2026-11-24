@@ -45,7 +45,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			}
 		}
 
-		// The row: an autoscaler the operator owns is recreated after someone — a
+		// An autoscaler the operator owns is recreated after someone — a
 		// person, or a pruning GitOps sync — deletes it. Nothing but the watch can
 		// deliver this, which is why the spec runs a manager instead of calling
 		// Reconcile. With Owns(HorizontalPodAutoscaler) removed from
