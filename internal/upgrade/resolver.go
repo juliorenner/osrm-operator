@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 
 	"k8s.io/utils/clock"
 )
@@ -58,8 +59,9 @@ type GeofabrikResolver struct {
 }
 
 // NewGeofabrikResolver probes DefaultProbeDays back from today with a copy of
-// client that does not follow redirects, so a mirror bounce surfaces as an error
-// instead of a dateless file. A nil client means the default one.
+// client that does not follow redirects: a redirect is read rather than chased, so
+// one that still names the dated file counts as a hit and one that bounces to a
+// dateless file stays an error. A nil client means the default one.
 func NewGeofabrikResolver(client *http.Client, baseURL string, c clock.Clock) *GeofabrikResolver {
 	if client == nil {
 		client = &http.Client{}
@@ -91,12 +93,19 @@ func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string)
 		ErrNoSnapshotFound, region, r.ProbeDays, today.Format(sourceDateLayout))
 }
 
+// extractURL addresses the extract inside the per-region directory Geofabrik serves
+// it from: europe/monaco becomes europe/monaco/monaco-261124.osm.pbf. The flat path
+// beside that directory now only redirects into it, and that redirect answers 503 or
+// hangs often enough to exhaust the probe window, so the canonical path is the one to
+// ask for. The rule holds at any depth: europe/germany/bayern becomes
+// europe/germany/bayern/bayern-261124.osm.pbf.
 func (r *GeofabrikResolver) extractURL(region, sourceDate string) string {
-	return fmt.Sprintf("%s/%s-%s.osm.pbf", r.BaseURL, region, sourceDate)
+	return fmt.Sprintf("%s/%s/%s-%s.osm.pbf", r.BaseURL, region, path.Base(region), sourceDate)
 }
 
-// probe reports whether the extract at url exists: 200 does, 404 does not, and
-// any other status is an error. A transport error already names the URL.
+// probe reports whether the extract at url exists: 200 does, 404 does not, a
+// redirect that keeps the dated file name does, and any other status is an error.
+// A transport error already names the URL.
 func (r *GeofabrikResolver) probe(ctx context.Context, url string) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
 	if err != nil {
@@ -108,12 +117,32 @@ func (r *GeofabrikResolver) probe(ctx context.Context, url string) (bool, error)
 		return false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	switch resp.StatusCode {
-	case http.StatusOK:
+	switch {
+	case resp.StatusCode == http.StatusOK:
 		return true, nil
-	case http.StatusNotFound:
+	case resp.StatusCode == http.StatusNotFound:
 		return false, nil
+	case redirectsToSameFile(resp):
+		return true, nil
 	default:
 		return false, fmt.Errorf("HEAD %s: unexpected status %s", url, resp.Status)
 	}
+}
+
+// redirectsToSameFile reports whether resp is a redirect whose target still names
+// the file that was asked for. Geofabrik serves each region's extracts from a
+// per-region directory and 301s the flat path into it, so the bounce is the same
+// extract under a longer path. The comparison is on the file name alone, not the
+// host: the name carries the date, so any server answering it serves that one
+// immutable extract, while a bounce to a rolling "-latest" file fails to match and
+// stays an error.
+func redirectsToSameFile(resp *http.Response) bool {
+	if resp.StatusCode/100 != 3 {
+		return false
+	}
+	target, err := resp.Location()
+	if err != nil {
+		return false
+	}
+	return path.Base(target.Path) == path.Base(resp.Request.URL.Path)
 }

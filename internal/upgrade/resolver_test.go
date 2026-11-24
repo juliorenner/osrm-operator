@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +55,9 @@ type probeRequest struct {
 type upstream struct {
 	*httptest.Server
 	statuses []int
+	// redirectTo builds the Location for a 3xx from the requested path. Nil bounces
+	// to a dateless file, the shape the resolver must keep rejecting.
+	redirectTo func(reqPath string) string
 
 	mu       sync.Mutex
 	requests []probeRequest
@@ -71,7 +75,11 @@ func newUpstream(t *testing.T, statuses ...int) *upstream {
 		}
 		u.requests = append(u.requests, probeRequest{r.Method, r.URL.Path, r.UserAgent()})
 		if status/100 == 3 {
-			w.Header().Set("Location", u.URL+"/redirected.osm.pbf")
+			location := u.URL + "/redirected.osm.pbf"
+			if u.redirectTo != nil {
+				location = u.redirectTo(r.URL.Path)
+			}
+			w.Header().Set("Location", location)
 		}
 		w.WriteHeader(status)
 	}))
@@ -85,8 +93,10 @@ func (u *upstream) recorded() []probeRequest {
 	return append([]probeRequest(nil), u.requests...)
 }
 
+// extractPath is the canonical path the resolver asks for: the dated file inside the
+// region's own directory.
 func extractPath(sourceDate string) string {
-	return "/" + region + "-" + sourceDate + ".osm.pbf"
+	return "/" + region + "/" + path.Base(region) + "-" + sourceDate + ".osm.pbf"
 }
 
 func newResolver(u *upstream, now time.Time) *GeofabrikResolver {
@@ -138,7 +148,7 @@ func TestLatestSourceDate_StopsOnAnUnexpectedStatus(t *testing.T) {
 		badProbe string
 	}{
 		{"server error on the second probe", []int{http.StatusNotFound, http.StatusInternalServerError}, yesterday},
-		{"redirect on the first probe", []int{http.StatusFound}, today},
+		{"redirect to a dateless file on the first probe", []int{http.StatusFound}, today},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := newUpstream(t, tc.statuses...)
@@ -154,6 +164,43 @@ func TestLatestSourceDate_StopsOnAnUnexpectedStatus(t *testing.T) {
 				t.Fatalf("requests = %d, want %d (no probe past the bad one, no redirect followed)", n, len(tc.statuses))
 			}
 		})
+	}
+}
+
+// A redirect that still names the dated file is the extract that was asked for, so a
+// mirror or a moved directory counts as a hit rather than an error.
+func TestLatestSourceDate_AcceptsARedirectThatKeepsTheDatedFile(t *testing.T) {
+	u := newUpstream(t, http.StatusMovedPermanently)
+	u.redirectTo = func(reqPath string) string {
+		return u.URL + "/mirror" + reqPath
+	}
+
+	got, err := newResolver(u, frozenNow).LatestSourceDate(context.Background(), region)
+	if err != nil {
+		t.Fatalf("LatestSourceDate: %v", err)
+	}
+	if got != today {
+		t.Fatalf("date = %q, want %q", got, today)
+	}
+	if n := len(u.recorded()); n != 1 {
+		t.Fatalf("requests = %d, want 1 (the redirect is read, not followed)", n)
+	}
+}
+
+// A relative Location is resolved against the request before the file names are
+// compared, because RFC 7231 permits one and Geofabrik is free to send it.
+func TestLatestSourceDate_AcceptsARelativeRedirectToTheDatedFile(t *testing.T) {
+	u := newUpstream(t, http.StatusMovedPermanently)
+	u.redirectTo = func(reqPath string) string {
+		return "/mirror" + reqPath
+	}
+
+	got, err := newResolver(u, frozenNow).LatestSourceDate(context.Background(), region)
+	if err != nil {
+		t.Fatalf("LatestSourceDate: %v", err)
+	}
+	if got != today {
+		t.Fatalf("date = %q, want %q", got, today)
 	}
 }
 

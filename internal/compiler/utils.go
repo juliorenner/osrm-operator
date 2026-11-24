@@ -107,8 +107,11 @@ func GetOSRMImage(version string) string {
 
 // buildDownloadScript returns the POSIX-sh script run by the download initContainer
 // (curlImage). It reads REGION and SOURCE_DATE from the environment, downloads the
-// immutable dated Geofabrik snapshot ({region}-YYMMDD.osm.pbf) and its .md5 into
-// /data, and verifies the checksum.
+// immutable dated Geofabrik snapshot ({region}/{name}-YYMMDD.osm.pbf, where {name} is
+// the region's last path segment) and its .md5 into /data, and verifies the checksum.
+// Geofabrik serves each region's extracts from the region's own directory; the flat
+// path beside it only redirects there, and that redirect answers 503 or hangs often
+// enough to fail a build, so the canonical path is the one fetched.
 //
 // It distinguishes a definitive HTTP 404 (missing/wrong dated extract — exit
 // sourceNotFoundExitCode so the Job fails fast and terminally) from any other failure
@@ -119,8 +122,9 @@ func buildDownloadScript() string {
 	return fmt.Sprintf(`set -eu
 cd %[1]s
 
-# Strip the Geofabrik continent prefix (e.g. "europe/croatia" -> "croatia") so the
-# local filename matches the basename embedded in the .md5 checksum file.
+# Strip the Geofabrik region prefix (e.g. "europe/croatia" -> "croatia"): it is both
+# the file name upstream serves inside the region's directory and the basename embedded
+# in the .md5 checksum file, which md5sum -c reads back.
 BASENAME="${%[2]s##*/}-${%[3]s}"
 PBF="${BASENAME}.osm.pbf"
 
@@ -137,8 +141,8 @@ fetch() {
   esac
 }
 
-fetch "%[4]s/${%[2]s}-${%[3]s}.osm.pbf"     "${PBF}"
-fetch "%[4]s/${%[2]s}-${%[3]s}.osm.pbf.md5" "${PBF}.md5"
+fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf"     "${PBF}"
+fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf.md5" "${PBF}.md5"
 md5sum -c "${PBF}.md5"
 `, dataMountPath, envRegion, envSourceDate, GeofabrikBaseURL, sourceNotFoundExitCode)
 }
