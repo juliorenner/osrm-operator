@@ -37,6 +37,23 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/upgrade"
 )
 
+// newEnvtestDeployReconciler builds the OSRMDeployment reconciler every envtest spec
+// that runs a real pass uses. One construction, so the specs cannot drift apart on
+// which handlers or clock a pass runs with.
+func newEnvtestDeployReconciler() *OSRMDeploymentReconciler {
+	return &OSRMDeploymentReconciler{
+		Client: k8sClient,
+		// envtest has no informer cache in play.
+		APIReader:      k8sClient,
+		Scheme:         k8sClient.Scheme(),
+		DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
+		ServingHandler: serving.New(k8sClient),
+		UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown},
+			clocktesting.NewFakeClock(trackingNow)),
+		Recorder: events.NewFakeRecorder(10),
+	}
+}
+
 var _ = Describe("OSRMDeployment Controller", func() {
 	Context("When reconciling a resource", func() {
 		const resourceName = "test-resource"
@@ -86,16 +103,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 		})
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
-			controllerReconciler := &OSRMDeploymentReconciler{
-				Client:         k8sClient,
-				APIReader:      k8sClient,
-				Scheme:         k8sClient.Scheme(),
-				DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
-				// envtest has no informer cache in play.
-				ServingHandler: serving.New(k8sClient),
-				UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown}, clocktesting.NewFakeClock(trackingNow)),
-				Recorder:       events.NewFakeRecorder(10),
-			}
+			controllerReconciler := newEnvtestDeployReconciler()
 
 			result, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: typeNamespacedName,

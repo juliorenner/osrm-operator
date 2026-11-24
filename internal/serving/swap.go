@@ -82,10 +82,19 @@ func decideSwap(dep *v1alpha1.OSRMDeployment, served, target *v1alpha1.OSRMDatas
 // clauses: the reason carries the verdict, and the condition's observedGeneration
 // still matches the spec, so any spec edit re-arms the swap. The generation clause
 // also scopes the verdict to the dataset it was about: a spec edit is the only way
-// the target moves, except a scheduled upgrade, and the controller forgets the
-// verdict itself on the pass a tick moves the tracked date. It is what makes a
-// stall the user can fix recoverable — unschedulable pods, a selector that matches
-// no node — without paying a full recompile.
+// the target moves, except a scheduled upgrade, which the controller handles by
+// forgetting the verdict itself (releaseSwapVerdict) on the pass a tick moves the
+// tracked date. It is what makes a stall the user can fix recoverable —
+// unschedulable pods, a selector that matches no node — without paying a full
+// recompile.
+//
+// Every write that changes the spec moves the generation, and a replica count
+// written through the scale subresource is one, so an autoscaler re-arms an
+// abandoned swap with no human behind it. That is an accepted cost of putting the
+// autoscaler on the CR rather than on the Deployment, not a defect: the retried swap
+// stalls and reverts once per progress deadline, which bounds the waste however
+// often the autoscaler writes, and traffic stays up throughout. A retry after a
+// scale write is working as designed.
 //
 // Single owner of that encoding: the controller writes the condition and reads this
 // for the message it keeps.
