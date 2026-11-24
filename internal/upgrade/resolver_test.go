@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -56,7 +57,7 @@ type upstream struct {
 	statuses []int
 	// redirectTo builds the Location for a 3xx from the requested path. Nil bounces
 	// to a dateless file, the shape the resolver must keep rejecting.
-	redirectTo func(path string) string
+	redirectTo func(reqPath string) string
 
 	mu       sync.Mutex
 	requests []probeRequest
@@ -92,8 +93,10 @@ func (u *upstream) recorded() []probeRequest {
 	return append([]probeRequest(nil), u.requests...)
 }
 
+// extractPath is the canonical path the resolver asks for: the dated file inside the
+// region's own directory.
 func extractPath(sourceDate string) string {
-	return "/" + region + "-" + sourceDate + ".osm.pbf"
+	return "/" + region + "/" + path.Base(region) + "-" + sourceDate + ".osm.pbf"
 }
 
 func newResolver(u *upstream, now time.Time) *GeofabrikResolver {
@@ -164,13 +167,12 @@ func TestLatestSourceDate_StopsOnAnUnexpectedStatus(t *testing.T) {
 	}
 }
 
-// Geofabrik serves each region's extracts from a per-region directory and 301s the
-// flat path into it, so a redirect that still names the dated file is a hit.
+// A redirect that still names the dated file is the extract that was asked for, so a
+// mirror or a moved directory counts as a hit rather than an error.
 func TestLatestSourceDate_AcceptsARedirectThatKeepsTheDatedFile(t *testing.T) {
 	u := newUpstream(t, http.StatusMovedPermanently)
-	u.redirectTo = func(path string) string {
-		// /europe/croatia-260911.osm.pbf -> /europe/croatia/croatia-260911.osm.pbf
-		return u.URL + "/" + region + "/" + strings.TrimPrefix(path, "/europe/")
+	u.redirectTo = func(reqPath string) string {
+		return u.URL + "/mirror" + reqPath
 	}
 
 	got, err := newResolver(u, frozenNow).LatestSourceDate(context.Background(), region)
@@ -189,8 +191,8 @@ func TestLatestSourceDate_AcceptsARedirectThatKeepsTheDatedFile(t *testing.T) {
 // compared, because RFC 7231 permits one and Geofabrik is free to send it.
 func TestLatestSourceDate_AcceptsARelativeRedirectToTheDatedFile(t *testing.T) {
 	u := newUpstream(t, http.StatusMovedPermanently)
-	u.redirectTo = func(path string) string {
-		return "/" + region + "/" + strings.TrimPrefix(path, "/europe/")
+	u.redirectTo = func(reqPath string) string {
+		return "/mirror" + reqPath
 	}
 
 	got, err := newResolver(u, frozenNow).LatestSourceDate(context.Background(), region)

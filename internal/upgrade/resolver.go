@@ -93,8 +93,14 @@ func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string)
 		ErrNoSnapshotFound, region, r.ProbeDays, today.Format(sourceDateLayout))
 }
 
+// extractURL addresses the extract inside the per-region directory Geofabrik serves
+// it from: europe/monaco becomes europe/monaco/monaco-261124.osm.pbf. The flat path
+// beside that directory now only redirects into it, and that redirect answers 503 or
+// hangs often enough to exhaust the probe window, so the canonical path is the one to
+// ask for. The rule holds at any depth: europe/germany/bayern becomes
+// europe/germany/bayern/bayern-261124.osm.pbf.
 func (r *GeofabrikResolver) extractURL(region, sourceDate string) string {
-	return fmt.Sprintf("%s/%s-%s.osm.pbf", r.BaseURL, region, sourceDate)
+	return fmt.Sprintf("%s/%s/%s-%s.osm.pbf", r.BaseURL, region, path.Base(region), sourceDate)
 }
 
 // probe reports whether the extract at url exists: 200 does, 404 does not, a
