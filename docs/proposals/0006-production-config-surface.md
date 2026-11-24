@@ -934,6 +934,16 @@ Ready before any serving pod is taken away, and the term is `preferred`, so it c
 unschedulable. The cost is one rollout per deployment at upgrade time, and one extra snapshot
 restore per pod against the per-snapshot/zone/hour cap.
 
+**What happens to affinity set by hand on the serving Deployment.** A hand-set `podAntiAffinity` is
+replaced on that same first reconcile: the preferred list is atomic upstream and the operator's
+apply is forced, so the default takes the whole list over (ADR-0011). A hand-set `nodeAffinity`, or
+a `required` anti-affinity added by hand, survives indefinitely instead — the operator asserts only
+the sections the CR declares (rule 21). The second case is the one that bites: a hard anti-affinity
+rule added by hand is the exact thing the soft default exists to avoid, it persists through every
+pass, and it surfaces as a swap the operator gave up on, with nothing naming affinity. The remedy
+for both is the same: move the hand edit into `spec.serving.affinity`, which is the only affinity
+the operator reads.
+
 **One thing the Kind run must check.** `status.replicas` mirrors the serving Deployment's own
 `status.replicas`, which moves on every pod add or remove; each move fires the `Owns` watch, each
 pass writes the CR's status, and a CR status write fires the `For` watch. A no-op patch does not bump

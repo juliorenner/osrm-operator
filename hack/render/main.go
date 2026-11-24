@@ -142,7 +142,10 @@ func run(outDir string) error {
 
 	// The serving builders return apply configurations whose constructors already set
 	// apiVersion/kind, and sigs.k8s.io/yaml marshals them like the typed API objects.
-	deploy := serving.BuildServingDeployment(dep, ds)
+	deploy, err := serving.BuildServingDeployment(dep, ds)
+	if err != nil {
+		return fmt.Errorf("build serving deployment: %w", err)
+	}
 	svc := serving.BuildServingService(dep)
 
 	if err := os.MkdirAll(outDir, 0o750); err != nil {
