@@ -3,8 +3,12 @@ name: verify-osrm-locally
 description: >-
   Test/verify a change to the osrm-operator on a real Kind cluster (not just unit tests): deploy the
   operator, exercise an OSRMDataset end-to-end (happy path → Succeeded, bad-date path → SourceNotFound),
-  check for RBAC gaps, and run the static scans. Use when asked to run the tests locally, verify a change
-  works, deploy the operator locally, or reproduce the compile/snapshot flow on Kind.
+  check for RBAC gaps, and run the static scans. Also carries which cluster each job uses (throwaway for
+  `make test-e2e`, the long-lived dev cluster for everything else) and how to exercise the feature a PR
+  ships and probe the edges envtest and the fake client cannot reach — real controllers, RBAC under real
+  enforcement, and what a person would do by hand. Use when asked to run the tests locally, verify a
+  change works, deploy the operator locally, reproduce the compile/snapshot flow on Kind, or check a
+  shipped feature on a cluster as part of getting a PR ready for review.
 ---
 
 # Verify osrm-operator locally
@@ -13,6 +17,23 @@ The canonical, always-current steps live in [`docs/local-testing.md`](../../../d
 it for the full runbook and the paste-ready sample YAML. This skill is the quick path.
 
 `<name>` = your Kind cluster (Makefile default `kind`).
+
+## Which cluster
+
+Two jobs, two clusters. Never the same one:
+
+| Job | Cluster | Why |
+| --- | --- | --- |
+| `make test-e2e` | the throwaway one it creates and deletes itself (`osrm-operator-test-e2e`, its own kubeconfig) | a test has to be reproducible, AGENTS.md requires an isolated cluster, and a local pass only says something about CI because the cluster matches |
+| the loop below, and exercising a feature by hand | the long-lived dev cluster (`DEV_KIND_CLUSTER`, e.g. `desktop`) | the prereqs install once and a built dataset can be reused, so probing starts immediately instead of after a compile |
+
+`make test-e2e` needs no setup and leaves nothing behind. It does rewrite
+`config/manager/kustomization.yaml` on the way through — revert it.
+
+**Before trusting anything seen on the long-lived cluster, rule out staleness:** the context is
+`kind-*`, the running manager is the image just loaded, and the CRDs match HEAD. `make kind-deploy`
+does all three. State accumulates there, and a stale CRD or a previous image turns an observation
+into a confident lie.
 
 ## The loop
 
@@ -27,6 +48,29 @@ it for the full runbook and the paste-ready sample YAML. This skill is the quick
    `REASON=SourceNotFound` (download initContainer exit 44, main container never starts).
 5. **RBAC check:** grep the manager logs for `forbidden` (expect none).
 6. **Scans:** `make kube-linter` and `make trivy-scan`.
+
+## Exercise the feature the PR ships
+
+The loop above proves the operator still works. This asks the narrower question: does the thing
+*this PR adds* behave the way the PR claims, and what happens at the edges no automated layer can
+reach? Run it when a PR changes behaviour a cluster can actually show — not as a ritual.
+
+1. **Read the diff for its claims.** Every behaviour the PR asserts is something to try.
+2. **Exercise it where a user meets it.** Apply the field, read the object that appears, check the
+   condition, the event and the printer columns — not the Go types.
+3. **Then push past what the tests can reach.** This is where the real gaps live:
+   - **Controllers nothing else runs.** envtest has no HPA controller, no garbage collector, no
+     scheduler; the fake client has none of them either. Anything that depends on another
+     controller reconciling *our* object is unproven until this step.
+   - **RBAC under real enforcement.** envtest runs as admin and the fake client ignores RBAC, so a
+     missing verb surfaces only on a cluster. `grep -i forbidden` the manager log afterwards.
+   - **What a person would actually do.** Delete a generated object and see if it returns. Edit one
+     by hand and see if it is re-asserted. Leave a same-named object the operator does not own.
+     Remove the field again and see what is cleaned up.
+4. **Record it** in the PR's Verified section and the Linear report: what was run, what was seen,
+   and what could not be proved. A scenario that was not run is named, never implied.
+
+Anything found that this PR did not cause is parked, not fixed.
 
 ## Definition of done before pushing
 
