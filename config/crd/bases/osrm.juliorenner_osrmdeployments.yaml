@@ -1628,7 +1628,10 @@ spec:
                   Condition types:
                   - "Ready": True while the deployment is serving traffic. Serving an older
                     dataset while a newer one is being prepared still counts as Ready;
-                    dataset-currency lives on "DatasetUpToDate".
+                    dataset-currency lives on "DatasetUpToDate". One exception: it is False
+                    while an object the operator does not own already holds the name of one it
+                    generates, even if pods are serving, because until that is resolved the
+                    deployment is not configured the way it was asked to be.
                   - "DatasetUpToDate": True when the served dataset matches the spec's target
                     dataset; False while the target is not yet served — during the initial
                     build before anything is served as well as during a later dataset swap —

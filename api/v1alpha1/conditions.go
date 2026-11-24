@@ -71,7 +71,11 @@ type OSRMDeploymentConditionName string
 const (
 	// DeployConditionReady is True while the deployment is serving traffic. Serving
 	// an older dataset while a newer one is being prepared still counts as Ready;
-	// dataset currency lives on DeployConditionDatasetUpToDate.
+	// dataset currency lives on DeployConditionDatasetUpToDate. An ownership
+	// conflict over a generated resource is the one thing that forces it False
+	// while pods are still serving: the deployment is not configured as asked, and
+	// nothing but a person resolving the clash can change that, so it leads the
+	// verdict over the rollout's own state.
 	DeployConditionReady OSRMDeploymentConditionName = "Ready"
 
 	// DeployConditionDatasetUpToDate is True when the served dataset matches the
