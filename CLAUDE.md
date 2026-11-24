@@ -12,6 +12,18 @@ A proposal in [`docs/proposals/`](./docs/proposals/) is the design of record for
 capability, not the plan. The implementation plan is a separate, more detailed artifact kept on the
 tracking issue, never in the repo. The `osrm-slice` skill lists the artifacts and the gates between them.
 
+### `metadata.generation` says that `.spec` changed, never what or why
+
+`generation` moves on any write to `.spec`. It cannot name the field that changed, and an autoscaler
+writing `spec.serving.replicas` through the scale subresource moves it with no human involved.
+
+- Use it to gate a **retry**, where a spurious retry costs one wasted attempt.
+- Never use it to infer **intent**, and never to decide whether to discard work.
+
+Compare desired against actual state instead, or key on a condition whose existence is a documented
+contract. `engineBumped` and `scheduleRemoved` in [`internal/upgrade/handler.go`](./internal/upgrade/handler.go)
+are the two shapes; ADR-0001 covers the `observedGeneration` conventions they sit on.
+
 ## Verifying changes
 
 Tests alone aren't enough — verify real behavior on a Kind cluster. The runbook is
