@@ -143,15 +143,16 @@ func (h *UpgradeHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 	return h.check(ctx, dep, upgrade, now, next), nil
 }
 
-// frozen is the no-schedule pass. A due anchor here is an engine bump still
-// owed a check, kept until the check runs so a deferral or a failed attempt does
-// not lose it. A removed schedule can leave an anchor too; the spec edit that
-// removed it is visible as a generation change with no engine bump, and that
-// pass drops the anchor so disabling the schedule never starts an upgrade.
+// frozen is the no-schedule pass. A due anchor here is an engine bump still owed
+// a check (ADR-0001, amendment 2026-09-11), kept until the check runs so a
+// deferral or a failed attempt does not lose it. A removed schedule can leave an
+// anchor too, and the pass that sees the removal (scheduleRemoved) drops it, so
+// no pass down this path turns a disabled schedule into an upgrade. One removal
+// escapes it: inside a failed check's retry window retryPending returns before
+// this pass runs, and by the retry the condition is already gone.
 func (h *UpgradeHandler) frozen(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	upgrade osrmv1alpha1.UpgradeStatus, now time.Time) UpgradeOutcome {
-	specEdited := dep.Generation != dep.Status.ObservedGeneration && !engineBumped(dep)
-	if upgrade.NextCheckTime == nil || now.Before(upgrade.NextCheckTime.Time) || specEdited {
+	if upgrade.NextCheckTime == nil || now.Before(upgrade.NextCheckTime.Time) || scheduleRemoved(dep) {
 		upgrade.NextCheckTime = nil
 		return UpgradeOutcome{Phase: UpgradeFrozen, Upgrade: upgrade}
 	}
@@ -325,6 +326,16 @@ func engineBumped(dep *osrmv1alpha1.OSRMDeployment) bool {
 	served := dep.Status.Served.BackendVersion
 	return dep.Generation != dep.Status.ObservedGeneration &&
 		served != "" && served != dep.Spec.Dataset.BackendVersion
+}
+
+// scheduleRemoved is true on the pass after the schedule was taken out of the
+// spec. UpstreamTracking exists only while spec.upgrade is set — the contract on
+// DeployConditionUpstreamTracking — so a condition the previous pass left behind
+// means the removal is the current edit. The generation cannot say this: any spec
+// write bumps it, a replicas edit by hand or, once the scale subresource lands,
+// by an autoscaler, so it cannot single out the schedule edit.
+func scheduleRemoved(dep *osrmv1alpha1.OSRMDeployment) bool {
+	return dep.Spec.Upgrade == nil && PersistedTracking(dep) != nil && !engineBumped(dep)
 }
 
 // UpgradeInFlight is true while a build or a rollout toward the target is in
