@@ -95,7 +95,8 @@ const (
 // osrmdatasets delete: garbage collection removes owned datasets outside the
 // served/target keep-set once the serving rollout is observed complete; each delete
 // cascades the dataset's compile Job and VolumeSnapshot via owner references
-// (ADR-0009). The controller deletes no other kind. See ADR-0006.
+// (ADR-0009). The autoscaler and the disruption budget below are the only other
+// kinds the controller deletes, each when its spec field goes away. See ADR-0006.
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdatasets/status,verbs=get
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch

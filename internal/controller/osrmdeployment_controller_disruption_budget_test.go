@@ -182,7 +182,7 @@ func TestDeployWithoutDisruptionBudgetCreatesNone(t *testing.T) {
 	}
 }
 
-// P12 at the controller layer: the budget is created on a pass that serves, and no
+// At the controller layer: the budget is created on a pass that serves, and no
 // conflict is reported for an object the operator owns.
 func TestDeployDisruptionBudgetIsCreatedAndOwned(t *testing.T) {
 	dep, ds, live := servedFixture()

@@ -30,17 +30,17 @@ import (
 func (h *ServingHandler) reconcileDisruptionBudget(ctx context.Context,
 	dep *v1alpha1.OSRMDeployment) (conflict bool, err error) {
 	key := client.ObjectKey{Name: GetDisruptionBudgetName(dep), Namespace: dep.Namespace}
-	live, exists, err := h.k8s.getDisruptionBudget(ctx, key)
+	pdb, exists, err := h.k8s.getDisruptionBudget(ctx, key)
 	if err != nil {
 		return false, fmt.Errorf("retrieving disruption budget: %w", err)
 	}
-	owned := exists && metav1.IsControlledBy(live, dep)
+	owned := exists && metav1.IsControlledBy(pdb, dep)
 
 	if dep.Spec.Serving.DisruptionBudget == nil {
 		if !owned {
 			return false, nil
 		}
-		if err := h.k8s.deleteDisruptionBudget(ctx, live); err != nil {
+		if err := h.k8s.deleteDisruptionBudget(ctx, pdb); err != nil {
 			return false, fmt.Errorf("deleting disruption budget: %w", err)
 		}
 		return false, nil
@@ -74,6 +74,11 @@ func (k *k8sHandler) getDisruptionBudget(ctx context.Context,
 // server-side apply under the operator's field manager, creating it if absent, so a
 // hand edit to the fields the operator asserts is corrected on the next pass
 // (ADR-0011). force has the same ownership-verdict semantics as applyDeployment.
+//
+// One hand edit it does not correct: replacing the budget's form outright, so that the
+// live object carries the bound the spec does not. The apply re-asserts its own bound
+// but cannot drop a field another manager owns, and the API server rejects a budget
+// holding both, so the pass keeps failing until a person removes the stray field.
 func (k *k8sHandler) applyDisruptionBudget(ctx context.Context,
 	dep *v1alpha1.OSRMDeployment, force bool) error {
 	return k.client.Apply(ctx, BuildServingDisruptionBudget(dep), applyOpts(force)...)
@@ -85,8 +90,8 @@ func (k *k8sHandler) applyDisruptionBudget(ctx context.Context,
 // deleteAutoscaler for the race this closes and why Conflict and NotFound both count
 // as success.
 func (k *k8sHandler) deleteDisruptionBudget(ctx context.Context,
-	live *policyv1.PodDisruptionBudget) error {
-	err := k.client.Delete(ctx, live, client.Preconditions{UID: &live.UID})
+	pdb *policyv1.PodDisruptionBudget) error {
+	err := k.client.Delete(ctx, pdb, client.Preconditions{UID: &pdb.UID})
 	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 		return nil
 	}
@@ -100,12 +105,15 @@ func (k *k8sHandler) deleteDisruptionBudget(ctx context.Context,
 // The selector is the operator's own serving pod labels, so the budget guards exactly
 // the pods of this deployment and no OSRM pods of another region.
 //
-// Unhealthy serving pods stay evictable. The API default, IfHealthyBudget, counts a
-// pod that is not ready yet against the budget and refuses to evict it, and a serving
-// pod is deliberately unready for as long as the startup probe allows while it
-// restores its snapshot and loads the graph — so a node drain overlapping any rollout
-// or scale-up would block for that whole window, per pod, for pods that carry no
-// traffic anyway. AlwaysAllow still protects the pods that ARE serving.
+// Unhealthy serving pods stay evictable. The API default, IfHealthyBudget, refuses to
+// evict a running-but-unready pod while the budget is already unmet, and a serving pod
+// is deliberately unready for as long as the startup probe allows while it restores its
+// snapshot and loads the graph. So a drain that overlaps the states where the budget is
+// unmet — a first deploy, a scale-up of more than one pod, or any moment a pod is
+// already down — would block for that whole window, per pod, for pods carrying no
+// traffic. A routine rollout is not one of those states: the old pods keep the budget
+// met. AlwaysAllow protects the pods that ARE serving under either policy; only
+// running-but-unready pods bypass it.
 //
 // Exactly one of minAvailable and maxUnavailable is emitted, whichever the spec
 // carries: the API rejects a budget that sets both, and admission already enforces
