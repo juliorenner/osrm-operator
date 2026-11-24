@@ -43,17 +43,17 @@ import (
 func (h *ServingHandler) reconcileAutoscaler(ctx context.Context,
 	dep *v1alpha1.OSRMDeployment) (conflict bool, err error) {
 	key := client.ObjectKey{Name: GetAutoscalerName(dep), Namespace: dep.Namespace}
-	live, exists, err := h.k8s.getAutoscaler(ctx, key)
+	hpa, exists, err := h.k8s.getAutoscaler(ctx, key)
 	if err != nil {
 		return false, fmt.Errorf("retrieving autoscaler: %w", err)
 	}
-	owned := exists && metav1.IsControlledBy(live, dep)
+	owned := exists && metav1.IsControlledBy(hpa, dep)
 
 	if dep.Spec.Serving.Autoscaling == nil {
 		if !owned {
 			return false, nil
 		}
-		if err := h.k8s.deleteAutoscaler(ctx, live); err != nil {
+		if err := h.k8s.deleteAutoscaler(ctx, hpa); err != nil {
 			return false, fmt.Errorf("deleting autoscaler: %w", err)
 		}
 		return false, nil
@@ -100,8 +100,8 @@ func (k *k8sHandler) applyAutoscaler(ctx context.Context, dep *v1alpha1.OSRMDepl
 // verified object is already gone, which is the state the caller wanted, so both count
 // as success and the step stays idempotent across retries (the dataset delete idiom).
 func (k *k8sHandler) deleteAutoscaler(ctx context.Context,
-	live *autoscalingv2.HorizontalPodAutoscaler) error {
-	err := k.client.Delete(ctx, live, client.Preconditions{UID: &live.UID})
+	hpa *autoscalingv2.HorizontalPodAutoscaler) error {
+	err := k.client.Delete(ctx, hpa, client.Preconditions{UID: &hpa.UID})
 	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 		return nil
 	}

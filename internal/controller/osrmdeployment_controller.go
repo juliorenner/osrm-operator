@@ -100,9 +100,9 @@ const (
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;patch
 // horizontalpodautoscalers: one per OSRMDeployment while spec.serving.autoscaling is
 // set, server-side applied (patch) and deleted when the field is removed. list;watch
-// are required although the controller only reads the autoscaler by name: the handler
-// uses the manager's cached client, so a Get starts an informer, which lists and
-// watches the kind — without the two verbs every pass fails forbidden. See ADR-0006.
+// are required twice over: the handler reads the autoscaler by name through the
+// manager's cached client, so a Get starts an informer for the kind, and the Owns
+// watch on it needs the same two verbs. See ADR-0006.
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
