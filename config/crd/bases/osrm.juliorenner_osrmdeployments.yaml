@@ -1234,6 +1234,14 @@ spec:
                       the count only changes when someone edits replicas. Setting it requires a
                       CPU request on the serving containers, because the target is a percentage
                       of that request.
+
+                      Do not point an autoscaler of your own at the serving Deployment while
+                      this is set. That Deployment runs the very pods this autoscaler scales
+                      (and happens to share this resource's name, which is why it is easy to
+                      aim at by mistake), so two autoscalers would select one set of pods: both
+                      stop with ScalingActive=False and AmbiguousSelector, and neither recovers
+                      until one of them is removed. Scale through this field, or through your
+                      own autoscaler aimed at this resource, never both.
                     properties:
                       maxReplicas:
                         description: |-
@@ -1620,7 +1628,10 @@ spec:
                   Condition types:
                   - "Ready": True while the deployment is serving traffic. Serving an older
                     dataset while a newer one is being prepared still counts as Ready;
-                    dataset-currency lives on "DatasetUpToDate".
+                    dataset-currency lives on "DatasetUpToDate". One exception: it is False
+                    while an object the operator does not own already holds the name of one it
+                    generates, even if pods are serving, because until that is resolved the
+                    deployment is not configured the way it was asked to be.
                   - "DatasetUpToDate": True when the served dataset matches the spec's target
                     dataset; False while the target is not yet served — during the initial
                     build before anything is served as well as during a later dataset swap —

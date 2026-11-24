@@ -10,9 +10,9 @@ import (
 
 const (
 	// fieldManager identifies the operator's server-side-apply field ownership on
-	// the serving Deployment and Service — every write to them is an apply under
-	// this manager (see applyDeployment/applyService). The value is frozen: renaming
-	// it would strand the fields owned by the old manager on live objects.
+	// the serving resources — every write to them is an apply under this manager
+	// (see applyDeployment/applyService/applyAutoscaler). The value is frozen:
+	// renaming it would strand the fields owned by the old manager on live objects.
 	fieldManager = "osrm-operator-serving"
 
 	// dataVolumeName is the pod volume holding the compiled dataset, restored per-pod
@@ -110,6 +110,38 @@ const (
 	defaultAntiAffinityTopologyKey       = corev1.LabelHostname
 	defaultAntiAffinityWeight      int32 = 100
 
+	// The autoscaler's behavior, which the operator sets itself and does not surface
+	// in the API. Both directions are deliberately slow, and the numbers cannot be
+	// recovered from the workload by reading them:
+	//
+	//   - Up: a new pod restores its own disk snapshot and loads a multi-GB graph, so
+	//     it costs minutes rather than seconds. One pod per 600s is six per hour,
+	//     which is at or under the roughly six disk-restores per snapshot, per target
+	//     zone, per hour that GCP Compute Engine allows — the one provider limit this
+	//     repo has measured, not a figure that holds everywhere. Past the limit the
+	//     extra pods sit Pending until the window resets.
+	//   - Down: removing a pod is instant and free, but RE-ADDING one costs the price
+	//     above, so flapping is expensive in one direction only. The half-hour
+	//     stabilization window is what keeps the count from flipping: a pod is
+	//     dropped only after demand stayed low for the whole window.
+	//
+	// Kubernetes' own defaults are the opposite — scale up by doubling, scale down
+	// after 300s — which suits a cheap stateless pod and not one that restores a disk.
+	autoscalerScaleUpStabilizationSeconds   int32 = 120
+	autoscalerScaleDownStabilizationSeconds int32 = 1800
+	autoscalerPolicyPods                    int32 = 1
+	autoscalerPolicyPeriodSeconds           int32 = 600
+
+	// defaultTargetCPUUtilizationPercentage is the fallback when
+	// spec.serving.autoscaling.targetCPUUtilizationPercentage is nil (the CRD
+	// defaults it to 60, but a pure builder cannot rely on API-server defaulting).
+	defaultTargetCPUUtilizationPercentage int32 = 60
+
+	// osrmDeploymentKind is the kind the autoscaler scales through the OSRMDeployment's
+	// own scale subresource. Spelled out beside the owner reference's kind so the two
+	// strings this package writes into payloads have one home.
+	osrmDeploymentKind = "OSRMDeployment"
+
 	// progressDeadlineExceededReason is the reason the Deployment controller stamps
 	// on Progressing once progressDeadlineSeconds elapses without progress. The
 	// upstream constant lives in an internal package, so it is mirrored here rather
@@ -124,6 +156,11 @@ func GetServingName(dep *v1alpha1.OSRMDeployment) string {
 
 // GetServiceName returns the name of the OSRMDeployment's Service.
 func GetServiceName(dep *v1alpha1.OSRMDeployment) string {
+	return dep.Name
+}
+
+// GetAutoscalerName returns the name of the OSRMDeployment's HorizontalPodAutoscaler.
+func GetAutoscalerName(dep *v1alpha1.OSRMDeployment) string {
 	return dep.Name
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/upgrade"
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -53,7 +54,7 @@ func deployUnitScheme(t *testing.T) *runtime.Scheme {
 	s := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
 		osrmv1alpha1.AddToScheme, corev1.AddToScheme, appsv1.AddToScheme,
-		storagev1.AddToScheme, snapshotv1.AddToScheme,
+		autoscalingv2.AddToScheme, storagev1.AddToScheme, snapshotv1.AddToScheme,
 	} {
 		if err := add(s); err != nil {
 			t.Fatalf("failed to build scheme: %v", err)

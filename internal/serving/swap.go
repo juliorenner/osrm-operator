@@ -45,6 +45,12 @@ type ServingOutcome struct {
 	// Deploy is the server's view of the applied serving Deployment, carrying the
 	// live rollout counters; nil when nothing was applied.
 	Deploy *appsv1.Deployment
+	// AutoscalerConflict means an autoscaler of the generated name exists that this
+	// OSRMDeployment does not control, so this pass wrote none. It is a field and
+	// not a sentinel error because the rest of the pass is unaffected: the serving
+	// resources are already reconciled, and only the contended object goes
+	// untouched.
+	AutoscalerConflict bool
 }
 
 // decideSwap picks the dataset the serving apply is fed and the swap phase that
