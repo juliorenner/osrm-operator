@@ -8,8 +8,8 @@ on:
       - 'docs/**'
       - '**/*.md'
       - '.claude/**'
-  # No paths-ignore here, deliberately. This workflow's jobs are required status
-  # checks on main, and a required check that never reports is not skipped — it stays
+  # No paths-ignore here, deliberately. This workflow's job is a required status
+  # check on main, and a required check that never reports is not skipped — it stays
   # pending, so a documentation-only pull request can never go green. The filter
   # above still applies to pushes, where these runs are post-merge verification
   # rather than a gate.
@@ -25,18 +25,27 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # GitHub bills every job it starts a whole minute, however short the job is, so all
-  # the Go gates share the single job below. This one exists only to keep that job off
-  # a documentation-only change: it cannot be a `paths-ignore` on `pull_request` (see
-  # above), but a job skipped by an `if` still reports, and a reported skip satisfies a
-  # required status check.
-  changed:
-    name: Detect code changes
+  # One job for every Go gate, and only one. GitHub bills each job it starts a whole
+  # minute however short it is, so the five jobs this replaces billed a five-minute
+  # floor before any of them did a second of work; each also re-cloned the repo and
+  # re-installed the whole toolchain into bin/, and two of them ran `manifests
+  # generate` over again. The steps run cheapest-first, so a failure stops the job
+  # while it is still cheap.
+  #
+  # A documentation-only change is skipped step by step rather than by a job-level
+  # `if`, and that is a deliberate safety property, not a saving. GitHub marks a job
+  # `skipped` in exactly two cases — its own `if` is false, or a `needs` dependency
+  # did not succeed — and a skipped job "will report its status as Success. It will
+  # not prevent a pull request from merging, even if it is a required check". This job
+  # has neither an `if` nor a `needs`, so it cannot report `skipped`: it always runs
+  # the checkout and the classifier below, and if the classifier breaks the job fails
+  # and the required check blocks. Gating the gates at the job level instead would
+  # mean a broken classifier reported a satisfied check and waved the change through.
+  go-gates:
+    name: Go gates and manifest scans
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    outputs:
-      code: ${{ steps.classify.outputs.code }}
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -45,8 +54,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Runs unconditionally, so the job always has work that has to succeed.
       - name: Classify the changed paths
-        id: classify
+        id: changed
         env:
           EVENT_NAME: ${{ github.event_name }}
           # The base branch tip for a pull request, the previous tip of the pushed
@@ -90,25 +100,10 @@ jobs:
 
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
-  # One job for every Go gate. The five jobs this replaces billed a five-minute floor
-  # on every push before any of them did a second of work, each re-cloned the repo and
-  # re-installed the whole toolchain into bin/, and two of them ran `manifests generate`
-  # over again. The steps run cheapest-first, so a failure stops the job while it is
-  # still cheap.
-  go-gates:
-    name: Go gates and manifest scans
-    needs: changed
-    if: needs.changed.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Clone the code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-
+      # Every step from here on carries the same condition. GitHub Actions does not
+      # support YAML anchors, so it is repeated rather than shared.
       - name: Setup Go
+        if: steps.changed.outputs.code == 'true'
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
@@ -119,6 +114,7 @@ jobs:
       # miss the restore-key brings back the most recent bin/, so only the tools whose
       # version actually moved are reinstalled.
       - name: Cache tool binaries
+        if: steps.changed.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bin
@@ -129,6 +125,7 @@ jobs:
       # golangci-lint keeps its own analysis cache, separate from the Go build cache
       # that setup-go restores. Without it every run re-analyses the whole module.
       - name: Cache golangci-lint analysis
+        if: steps.changed.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/golangci-lint
@@ -137,12 +134,14 @@ jobs:
             ${{ runner.os }}-golangci-
 
       - name: Check linter configuration
+        if: steps.changed.outputs.code == 'true'
         run: make lint-config
 
       # Stale generated files are the most common CI failure in this repo, and the
       # cheapest one to catch: controller-gen runs in seconds, and running it here
       # fails the job before the linter and the test suite spend their minutes.
       - name: Check generated files are up to date
+        if: steps.changed.outputs.code == 'true'
         run: |
           make manifests generate
           git diff --exit-code || {
@@ -151,12 +150,14 @@ jobs:
           }
 
       - name: Run linter
+        if: steps.changed.outputs.code == 'true'
         run: make lint
 
       # `go mod tidy` ran here before every test run and its result was thrown away
       # with the runner, so a tidy-induced change to the module files was invisible.
       # Now it fails the job and names the fix instead.
       - name: Check go.mod and go.sum are tidy
+        if: steps.changed.outputs.code == 'true'
         run: |
           go mod tidy
           git diff --exit-code -- go.mod go.sum || {
@@ -165,9 +166,11 @@ jobs:
           }
 
       - name: Running Tests
+        if: steps.changed.outputs.code == 'true'
         run: make test
 
       - name: Upload coverage to Codecov
+        if: steps.changed.outputs.code == 'true'
         uses: codecov/codecov-action@015f24e6818733317a2da2edd6290ab26238649a # v5.0.7
         with:
           files: ./cover.out
@@ -180,17 +183,20 @@ jobs:
       # report most are exactly the ones that would lose it. Reads the profile the test
       # step wrote.
       - name: Check coverage floor
+        if: steps.changed.outputs.code == 'true'
         run: make cover-check
 
       # Lints the rendered install bundle plus the resources the controller generates at
       # runtime (Job/PVC/Snapshot), which are built in Go and have no manifest on disk.
       - name: Run kube-linter
+        if: steps.changed.outputs.code == 'true'
         run: make kube-linter
 
       # Complements trivy rather than duplicating it: trivy scans the module graph,
       # govulncheck scans the toolchain's standard library too, and reports only
       # vulnerabilities the code actually reaches. Local runs use `make govulncheck`.
       - name: Run govulncheck
+        if: steps.changed.outputs.code == 'true'
         run: make govulncheck
 
       # Scans Go dependencies for known vulnerabilities (and for leaked secrets). Fails
@@ -206,6 +212,7 @@ jobs:
       # compiled Go binaries as dependency graphs. Neither directory ships, and neither
       # is ours to fix.
       - name: Run Trivy
+        if: steps.changed.outputs.code == 'true'
         uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
         with:
           scan-type: fs
