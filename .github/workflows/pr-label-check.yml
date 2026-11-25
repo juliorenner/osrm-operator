@@ -1,8 +1,12 @@
 name: PR Label Check
 
 on:
+  # No `synchronize`: a push changes no label, and re-checking one costs a whole
+  # billed minute every time. The labels that matter are covered by the events that
+  # can actually change the answer. This job is not a required status check, so a new
+  # head commit not carrying a fresh result of its own is fine.
   pull_request:
-    types: [opened, edited, labeled, unlabeled, synchronize, reopened]
+    types: [opened, edited, labeled, unlabeled, reopened]
     branches:
       - main
 
