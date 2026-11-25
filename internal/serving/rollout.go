@@ -81,3 +81,10 @@ func RolloutProgress(deploy *appsv1.Deployment) (reason, message string) {
 func DesiredReplicas(deploy *appsv1.Deployment) int32 {
 	return ptr.Deref(deploy.Spec.Replicas, defaultReplicas)
 }
+
+// Availability reports how many serving replicas are available and how many are
+// wanted, so a caller reads the shortfall off this package instead of off the
+// Deployment's raw status (ADR-0013 §5).
+func Availability(deploy *appsv1.Deployment) (available, desired int32) {
+	return deploy.Status.AvailableReplicas, DesiredReplicas(deploy)
+}
