@@ -47,7 +47,8 @@ independently testable and the controller to read as an orchestration.
 
 The decomposition extends unchanged to the second controller:
 
-- **`internal/serving`** owns the serving Deployment + Service concern; **`internal/dataset`** owns
+- **`internal/serving`** owns the serving concern — the Deployment and Service, and the optional
+  autoscaler and disruption budget ADR-0011's amendment adds; **`internal/dataset`** owns
   the OSRMDeployment→OSRMDataset provisioning concern (deterministic hash naming, get-or-create,
   ownership guard). Same shape: `Handler` + unexported `k8sHandler` + pure `Build*`/`Get*Name`.
 - **Prereq checks live with the package owning their API group:** StorageClass validation in
