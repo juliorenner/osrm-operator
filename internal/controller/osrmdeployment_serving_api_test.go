@@ -116,6 +116,55 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
 		})
 
+		It("should reject replicas above the autoscaling ceiling", func() {
+			const aboveCeiling = "replicas must not be above the pod count ceiling"
+
+			for i, tc := range []struct {
+				replicas    int32
+				autoscaling *osrmv1alpha1.AutoscalingSpec
+				rejected    bool
+			}{
+				{replicas: 10, autoscaling: &osrmv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 4},
+					rejected: true},
+				// The ceiling itself is a count the autoscaler writes, so the
+				// comparison has to admit it.
+				{replicas: 4, autoscaling: &osrmv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 4}},
+				{replicas: 3, autoscaling: &osrmv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 4}},
+				// Without autoscaling there is no ceiling to exceed.
+				{replicas: 10},
+			} {
+				deployment := newDeployment(fmt.Sprintf("replicas-ceiling-%d", i))
+				deployment.Spec.Serving.Replicas = ptr.To(tc.replicas)
+				deployment.Spec.Serving.Autoscaling = tc.autoscaling
+				deployment.Spec.Serving.Resources = cpuRequest("2")
+
+				err := k8sClient.Create(ctx, deployment)
+				if tc.rejected {
+					Expect(err).To(HaveOccurred(), "case %d", i)
+					Expect(err.Error()).To(ContainSubstring(aboveCeiling), "case %d", i)
+					continue
+				}
+				Expect(err).NotTo(HaveOccurred(), "case %d", i)
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			}
+
+			// The reported over-count came from an edit of a serving resource,
+			// not a create, and that is the path the rule has to close.
+			serving := newDeployment("replicas-ceiling-edit")
+			serving.Spec.Serving.Replicas = ptr.To(int32(2))
+			serving.Spec.Serving.Autoscaling = &osrmv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 4}
+			serving.Spec.Serving.Resources = cpuRequest("2")
+			Expect(k8sClient.Create(ctx, serving)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, serving)).To(Succeed())
+			})
+
+			serving.Spec.Serving.Replicas = ptr.To(int32(10))
+			err := k8sClient.Update(ctx, serving)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(aboveCeiling))
+		})
+
 		It("should reject a disruption budget with both fields or neither", func() {
 			deployment := newDeployment("budget-both-fields")
 			deployment.Spec.Serving.DisruptionBudget = &osrmv1alpha1.DisruptionBudgetSpec{
@@ -359,6 +408,36 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			// A scale write is a spec write: it moves generation, which is why an
 			// autoscaler's write is not inert for the rest of the pass.
 			Expect(fetched.Generation).To(BeNumerically(">", generation))
+		})
+
+		It("should admit a scale write at maxReplicas and refuse one above it", func() {
+			// The scale subresource runs the same rules as a spec write, so a
+			// ceiling rule the autoscaler's own writes could violate would stop
+			// it scaling at all. maxReplicas is the highest count it writes.
+			deployment := newDeployment("scale-write-ceiling")
+			deployment.Spec.Serving.Replicas = ptr.To(int32(2))
+			deployment.Spec.Serving.Autoscaling = &osrmv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 4}
+			deployment.Spec.Serving.Resources = cpuRequest("2")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			scale := &autoscalingv1.Scale{}
+			Expect(k8sClient.SubResource("scale").Get(ctx, deployment, scale)).To(Succeed())
+			scale.Spec.Replicas = 4
+			Expect(k8sClient.SubResource("scale").Update(ctx, deployment,
+				client.WithSubResourceBody(scale))).To(Succeed())
+
+			fetched := &osrmv1alpha1.OSRMDeployment{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deployment), fetched)).To(Succeed())
+			Expect(fetched.Spec.Serving.Replicas).To(Equal(ptr.To(int32(4))))
+
+			Expect(k8sClient.SubResource("scale").Get(ctx, fetched, scale)).To(Succeed())
+			scale.Spec.Replicas = 5
+			err := k8sClient.SubResource("scale").Update(ctx, fetched, client.WithSubResourceBody(scale))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("replicas must not be above the pod count ceiling"))
 		})
 
 		It("should serve the scale subresource for a resource that never mentions spec.serving", func() {
