@@ -68,6 +68,18 @@ live elsewhere: `dataset.EffectiveSourceDate` reads `status.upgrade`
 and `status.served` to name the target when the spec has no date, and `upgrade.UpgradeInFlight`
 reads the `DatasetUpToDate` reason through the API constants (ADR-0013 §6).
 
+## Amendment (2026-11-25): `internal/serving` owns four objects, not two
+
+The 2026-08-18 amendment above says `internal/serving` owns "the serving Deployment + Service
+concern". That was true when it was written. Proposal 0006 added two more objects to the same
+package — a HorizontalPodAutoscaler and a PodDisruptionBudget, each optional and each existing only
+while its `spec.serving` block is set (see ADR-0011's 2026-11-17 amendment).
+
+The shape the August amendment describes is unchanged, which is the point: both new objects are a
+`Handler` method plus thin `k8sHandler` reads and writes plus a pure `Build*` func
+(`BuildServingAutoscaler`, `BuildServingDisruptionBudget`), and both take their names from
+`Get*Name` helpers in the same package. Nothing about the decomposition had to bend to fit them.
+
 ## References
 
 - `internal/storage/`, `internal/compiler/`, `internal/snapshot/` (`handler.go`, `kubernetes.go`).

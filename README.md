@@ -9,7 +9,8 @@ serving, zero-downtime dataset upgrades, and garbage collection.
 
 > **Status: both controllers are live.** The `OSRMDataset` controller runs the full build pipeline
 > end-to-end (build volume → compile Job → VolumeSnapshot → cleanup), and the `OSRMDeployment`
-> controller serves compiled datasets (Deployment + Service) with **create-and-swap upgrades**: edit
+> controller serves compiled datasets (Deployment + Service, plus an optional autoscaler and
+> disruption budget) with **create-and-swap upgrades**: edit
 > the spec and a new dataset builds in the background while the old one keeps serving, then traffic
 > swaps over and superseded datasets are garbage-collected. Upgrades are a `sourceDate` or
 > `backendVersion` edit, or automatic on an opt-in `spec.upgrade.schedule` when `sourceDate` is
@@ -43,7 +44,7 @@ flowchart TD
     Snapshot["<b>VolumeSnapshot</b><br/>durable artifact — snapshot-per-pod restore"]
     Build["<b>Compile Job</b> + build PVC<br/>transient — reclaimed after snapshot"]
 
-    Serving["<b>Serving resources</b><br/>Deployment + ClusterIP Service (port 80 → 5000)"]
+    Serving["<b>Serving resources</b><br/>Deployment + ClusterIP Service (port 80 → 5000)<br/>optional HPA + PodDisruptionBudget"]
 
     User -->|edits| Deploy
     Deploy -->|creates on spec change,<br/>swaps when built| Dataset
@@ -156,6 +157,8 @@ The full local-verification runbook (including line-by-line debugging with Delve
 - [x] Design proposals (0001–0005) and ADRs (0001–0013)
 - [x] `OSRMDataset` controller — full build pipeline (build PVC → compile Job → VolumeSnapshot → cleanup)
 - [x] `OSRMDeployment` controller — serving baseline (Deployment + ClusterIP Service, snapshot-per-pod restore)
+- [x] Production config surface — resources, replicas, affinity, priorityClassName, and an owned
+      HorizontalPodAutoscaler and PodDisruptionBudget over the serving pods
 - [x] Dataset swap — create-and-swap upgrades on spec edits, with retention-safe garbage collection
 - [x] Node scheduling — `nodeSelector`/`tolerations` for build and serving pods
 - [x] Serving model — `algorithm` (`ch` | `mld`) and `loadMode` (`heap` | `mmap`) per deployment
