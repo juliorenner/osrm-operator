@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 )
@@ -115,10 +116,25 @@ func run(outDir string) error {
 			// template carries the fields for the scan, and the non-default load
 			// mode so the rendered command carries --mmap=true.
 			Serving: osrmv1alpha1.ServingSpec{
-				Replicas:     ptr.To(int32(1)),
-				LoadMode:     osrmv1alpha1.LoadModeMmap,
-				ExtraArgs:    []string{"--max-table-size", "8000"},
-				NodeSelector: map[string]string{"node-pool": "osrm-serve"},
+				Replicas: ptr.To(int32(2)),
+				// Autoscaling and a disruption budget, so the renderer emits both
+				// optional objects for the scan. The CPU target is left unset to
+				// exercise the builder's own default. minAvailable stays below the
+				// pod count floor — minReplicas here, not replicas — because a
+				// budget that holds every pod blocks node drains for good.
+				Autoscaling: &osrmv1alpha1.AutoscalingSpec{
+					MinReplicas: 2,
+					MaxReplicas: 4,
+				},
+				DisruptionBudget: &osrmv1alpha1.DisruptionBudgetSpec{
+					MinAvailable: ptr.To(intstr.FromInt32(1)),
+				},
+				// A priority class, so the rendered pod template carries one. No
+				// affinity, so the default host anti-affinity renders instead.
+				PriorityClassName: "osrm-serving",
+				LoadMode:          osrmv1alpha1.LoadModeMmap,
+				ExtraArgs:         []string{"--max-table-size", "8000"},
+				NodeSelector:      map[string]string{"node-pool": "osrm-serve"},
 				Tolerations: []corev1.Toleration{{
 					Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "osrm-serve",
 					Effect: corev1.TaintEffectNoSchedule,
@@ -147,6 +163,8 @@ func run(outDir string) error {
 		return fmt.Errorf("build serving deployment: %w", err)
 	}
 	svc := serving.BuildServingService(dep)
+	hpa := serving.BuildServingAutoscaler(dep)
+	pdb := serving.BuildServingDisruptionBudget(dep)
 
 	if err := os.MkdirAll(outDir, 0o750); err != nil {
 		return err
@@ -157,6 +175,8 @@ func run(outDir string) error {
 		"snapshot.yaml":   snap,
 		"deployment.yaml": deploy,
 		"service.yaml":    svc,
+		"hpa.yaml":        hpa,
+		"pdb.yaml":        pdb,
 	}
 	for name, obj := range manifests {
 		b, err := yaml.Marshal(obj)
