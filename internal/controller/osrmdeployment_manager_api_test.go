@@ -147,30 +147,59 @@ func quiesceDeployment(dep *osrmv1alpha1.OSRMDeployment) {
 	// enough: an event on an owned object enqueues a pass that writes nothing to the CR,
 	// so the CR can look still while work is queued — and a pass landing after the
 	// delete below would recreate the object and let a watch spec pass with no watch at
-	// all. The reconcile counter is the controller's own work, not a proxy for it; the
-	// manager under test shares this process, so the registry is the live one.
+	// all.
+	//
+	// Three readings, because no one of them is sufficient. The reconcile counter only
+	// moves when a pass RETURNS, so a pass already running is invisible to it for its
+	// whole duration; active workers catch exactly that. Queue depth catches work that
+	// has been enqueued but not yet picked up. And the counter has to hold still for a
+	// window wide enough that a pass starting right after the readings would have been
+	// seen. All three come from controller-runtime's own registry, and the manager under
+	// test shares this process, so these are its live numbers rather than a proxy.
 	Eventually(func(g Gomega) {
+		g.Expect(deploymentActiveWorkers()).To(BeZero(), "a reconcile is still running")
+		g.Expect(deploymentQueueDepth()).To(BeZero(), "work is still queued")
 		before := deploymentReconcileCount()
-		g.Consistently(deploymentReconcileCount, time.Second, 200*time.Millisecond).
-			Should(Equal(before))
-	}, 30*time.Second, time.Second).Should(Succeed())
+		g.Consistently(func() float64 {
+			return deploymentReconcileCount() + deploymentActiveWorkers() + deploymentQueueDepth()
+		}, 3*time.Second, 200*time.Millisecond).Should(Equal(before))
+	}, 60*time.Second, time.Second).Should(Succeed())
 }
 
-// deploymentReconcileCount is how many passes the OSRMDeployment controller has run,
-// summed over result labels, read from controller-runtime's own registry.
+// deploymentReconcileCount is how many passes the OSRMDeployment controller has
+// finished, summed over result labels.
 func deploymentReconcileCount() float64 {
+	return deploymentMetric("controller_runtime_reconcile_total")
+}
+
+// deploymentActiveWorkers is how many passes are running right now. The reconcile
+// counter cannot see these: it only moves when a pass returns.
+func deploymentActiveWorkers() float64 {
+	return deploymentMetric("controller_runtime_active_workers")
+}
+
+// deploymentQueueDepth is how many items are waiting to be picked up, summed over the
+// queue's priority bands.
+func deploymentQueueDepth() float64 {
+	return deploymentMetric("workqueue_depth")
+}
+
+// deploymentMetric sums every sample of name that carries controller=osrmdeployment,
+// whether it is a counter or a gauge.
+func deploymentMetric(name string) float64 {
 	families, err := ctrlmetrics.Registry.Gather()
 	Expect(err).NotTo(HaveOccurred())
 	total := 0.0
 	for _, family := range families {
-		if family.GetName() != "controller_runtime_reconcile_total" {
+		if family.GetName() != name {
 			continue
 		}
 		for _, metric := range family.GetMetric() {
 			for _, label := range metric.GetLabel() {
-				if label.GetName() == "controller" && label.GetValue() == "osrmdeployment" {
-					total += metric.GetCounter().GetValue()
+				if label.GetName() != "controller" || label.GetValue() != "osrmdeployment" {
+					continue
 				}
+				total += metric.GetCounter().GetValue() + metric.GetGauge().GetValue()
 			}
 		}
 	}
