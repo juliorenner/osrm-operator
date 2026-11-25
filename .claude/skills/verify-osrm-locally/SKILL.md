@@ -24,7 +24,7 @@ Two jobs, two clusters. Never the same one:
 
 | Job | Cluster | Why |
 | --- | --- | --- |
-| `make test-e2e` | the throwaway one it creates and deletes itself (`osrm-operator-test-e2e`, its own kubeconfig) | a test has to be reproducible, AGENTS.md requires an isolated cluster, and a local pass only says something about CI because the cluster matches |
+| `make test-e2e` | the throwaway one it creates and deletes itself (`osrm-operator-test-e2e`, its own kubeconfig) — the name must be disposable, because an existing cluster of that name is reused and then deleted | a test has to be reproducible, AGENTS.md requires an isolated cluster, and a local pass only says something about CI because the cluster matches |
 | the loop below, and exercising a feature by hand | the long-lived dev cluster (`DEV_KIND_CLUSTER`, e.g. `desktop`) | the prereqs install once and a built dataset can be reused, so probing starts immediately instead of after a compile |
 
 `make test-e2e` needs no cluster setup of its own. It cleans up only on a **passing** run —
