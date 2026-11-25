@@ -89,9 +89,7 @@ spec:
                       type: string
                     description: |-
                       NodeSelector constrains which nodes the compile Job's pod can schedule
-                      onto, with standard pod nodeSelector semantics.
-                      Bounded so the validation rules on the containing spec stay within the
-                      API server's CEL cost budget.
+                      onto, with standard pod nodeSelector semantics. At most 16 entries.
                     maxProperties: 16
                     type: object
                   resources:
@@ -166,11 +164,9 @@ spec:
                   tolerations:
                     description: |-
                       Tolerations lets the compile Job's pod schedule onto matching tainted
-                      nodes, with standard pod toleration semantics. Bounded so the
-                      validation rules on the containing spec stay within the API server's
-                      CEL cost budget. Operator and effect are validated against the core
-                      enum values here because the imported Toleration type carries no enum
-                      markers of its own.
+                      nodes, with standard pod toleration semantics. At most 16 entries, each
+                      with an operator of Exists or Equal and an effect of NoSchedule,
+                      PreferNoSchedule or NoExecute.
                     items:
                       description: |-
                         The pod this Toleration is attached to tolerates any taint that matches
@@ -251,8 +247,7 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
-                    description: Size is the requested storage size for the build
-                      PVC.
+                    description: Size is the requested size of each volume.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   snapshotClassName:
@@ -287,8 +282,8 @@ spec:
 
                   Condition types:
                   - "Ready": True once the dataset is built and its VolumeSnapshot is durable.
-                  - "Finished": True once the dataset reaches a terminal state — either success or a
-                    non-retried failure; the reconcile short-circuits on it.
+                  - "Finished": True once the dataset reaches a terminal state — either success
+                    or a failure that is not retried; a finished dataset is never rebuilt.
 
                   The status of each condition is one of True, False, or Unknown.
                 items:

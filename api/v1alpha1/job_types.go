@@ -24,20 +24,24 @@ import (
 // builds a dataset: where it schedules and how much compute it gets. Every
 // field is optional; an unset field leaves that aspect unconstrained.
 type BuildJobSpec struct {
+	// Bounded so the CEL rules on the containing spec stay within the API
+	// server's cost budget.
+
 	// NodeSelector constrains which nodes the compile Job's pod can schedule
-	// onto, with standard pod nodeSelector semantics.
-	// Bounded so the validation rules on the containing spec stay within the
-	// API server's CEL cost budget.
+	// onto, with standard pod nodeSelector semantics. At most 16 entries.
 	// +kubebuilder:validation:MaxProperties=16
 	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 
-	// Tolerations lets the compile Job's pod schedule onto matching tainted
-	// nodes, with standard pod toleration semantics. Bounded so the
-	// validation rules on the containing spec stay within the API server's
-	// CEL cost budget. Operator and effect are validated against the core
+	// Bounded so the CEL rules on the containing spec stay within the API
+	// server's cost budget. Operator and effect are checked against the core
 	// enum values here because the imported Toleration type carries no enum
 	// markers of its own.
+
+	// Tolerations lets the compile Job's pod schedule onto matching tainted
+	// nodes, with standard pod toleration semantics. At most 16 entries, each
+	// with an operator of Exists or Equal and an effect of NoSchedule,
+	// PreferNoSchedule or NoExecute.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.operator) || t.operator in ['Exists', 'Equal'])",message="toleration operator must be Exists or Equal"
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
