@@ -31,8 +31,9 @@ resources for the servers it runs?
   the API or the RBAC surface.
 - Users own the edge: anything that selects the operator's Service (host rules, TLS, canary
   routing) lives in their own manifests and upgrades on their own cadence.
-- Serving features (dataset swap, fallback, scaling) reason only about the Deployment/Service pair,
-  never about propagation to an edge layer.
+- Serving features (dataset swap, fallback, scaling) reason only about the objects the operator owns
+  — the Deployment and Service, and the optional autoscaler and disruption budget — never about
+  propagation to an edge layer.
 
 ## References
 
