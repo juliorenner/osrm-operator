@@ -27,13 +27,20 @@ Two jobs, two clusters. Never the same one:
 | `make test-e2e` | the throwaway one it creates and deletes itself (`osrm-operator-test-e2e`, its own kubeconfig) | a test has to be reproducible, AGENTS.md requires an isolated cluster, and a local pass only says something about CI because the cluster matches |
 | the loop below, and exercising a feature by hand | the long-lived dev cluster (`DEV_KIND_CLUSTER`, e.g. `desktop`) | the prereqs install once and a built dataset can be reused, so probing starts immediately instead of after a compile |
 
-`make test-e2e` needs no setup and leaves nothing behind. It does rewrite
-`config/manager/kustomization.yaml` on the way through — revert it.
+`make test-e2e` needs no cluster setup of its own. It cleans up only on a **passing** run —
+cleanup is the recipe's last line, so a failing suite leaves the cluster and its kubeconfig behind
+(useful for digging, but delete them before the next run). Either way it leaves the host image
+`example.com/osrm-operator:v0.0.1` and a `config/manager/kustomization.yaml` edit — revert that.
 
-**Before trusting anything seen on the long-lived cluster, rule out staleness:** the context is
-`kind-*`, the running manager is the image just loaded, and the CRDs match HEAD. `make kind-deploy`
-does all three. State accumulates there, and a stale CRD or a previous image turns an observation
-into a confident lie.
+**Before trusting anything seen on the long-lived cluster, rule out staleness:** the running manager
+must be the image just loaded and the CRDs must match HEAD, which `make kind-deploy` does. State
+accumulates there, and a stale CRD or a previous image turns an observation into a confident lie.
+
+**Check the context yourself first — nothing in the Makefile checks it.** `kind-load` targets the
+cluster by name, but `install`, `deploy` and the rollout all run `kubectl` against the *current*
+context, so `make kind-deploy DEV_KIND_CLUSTER=desktop` will happily load the image into `desktop`
+and apply the CRDs and the manager somewhere else entirely. `kubectl config current-context` must be
+a `kind-*` context before any deploy target.
 
 ## The loop
 
