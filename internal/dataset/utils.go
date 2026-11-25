@@ -51,13 +51,11 @@ func EffectiveSourceDate(dep *osrmv1alpha1.OSRMDeployment) string {
 }
 
 // GetTargetDatasetName returns the deterministic name of the OSRMDataset an
-// OSRMDeployment builds and serves: "<deploymentName>-<hash>", where the hash is the
-// first 10 hex chars of the SHA-256 of the identity tuple
-// "region|profile|sourceDate|backendVersion" plus the canonical encodings of the
-// algorithm, the spec.dataset.job scheduling pair and the resources block, and the
-// deployment name is truncated so the whole name stays within 53 characters.
-// Deterministic naming makes get-or-create idempotent — a duplicate create
-// collapses into AlreadyExists instead of a second multi-hour compile.
+// OSRMDeployment builds and serves: "<deploymentName>-<hash>", where the hash covers
+// everything that defines the dataset's identity and the deployment name is truncated
+// to keep the whole name inside maxDatasetNameLen. Deterministic naming makes
+// get-or-create idempotent — a duplicate create collapses into AlreadyExists instead
+// of a second multi-hour compile.
 func GetTargetDatasetName(dep *osrmv1alpha1.OSRMDeployment) string {
 	d := dep.Spec.Dataset
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s%s%s%s",

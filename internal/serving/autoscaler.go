@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/juliorenner/osrm-operator/api/v1alpha1"
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,29 +19,19 @@ import (
 // It reports a conflict instead of writing when an autoscaler of the generated name
 // exists that this OSRMDeployment does not control.
 //
-// A conflict this step SEES is reported rather than returned as an error on purpose:
-// the pass has already reconciled the Deployment and the Service by the time it runs,
-// so a foreign object holding this name does not hold up a dataset swap, a pod
-// template fix, or the status the controller writes afterwards. One case escapes
-// that, and is accepted: a foreign object created between the cached read and the
-// apply is not seen, the unforced apply is rejected as an apply conflict, and the
-// pass fails like any other failed write. It self-corrects as soon as the cache
-// catches up, and it is the same window ADR-0011 already accepts for the Deployment
-// and the Service.
+// A conflict this step sees is reported, not returned as an error: the Deployment and
+// the Service are already reconciled by the time it runs, so a foreign object holding
+// this name must not hold up a dataset swap or the status that follows (ADR-0011).
 //
 // With the block unset there is nothing to contend over, so a foreign autoscaler is
-// left alone and reported as nothing: the operator wants no autoscaler, and whose
-// object holds the name is then not its business. Only the delete is guarded, so an
-// autoscaler the operator never created is never removed either.
+// left alone and reported as nothing. Only the delete is guarded, so an autoscaler the
+// operator never created is never removed either.
 //
-// One hazard this step cannot detect, which is why spec.serving.autoscaling's own
-// field documentation warns about it instead: the serving Deployment carries the same
-// name as the OSRMDeployment, so a user-made autoscaler on Deployment/<name> drives
-// the very pods the one applied here drives. Two autoscalers over one set of pods stop
-// each other with ScalingActive=False AmbiguousSelector and neither recovers. Reading
-// by name finds only an autoscaler that took this object's name, never that one.
+// A user-made autoscaler on the serving Deployment is a hazard this step cannot see —
+// it reads only by this object's name — which is why spec.serving.autoscaling's own
+// field documentation warns about it.
 func (h *ServingHandler) reconcileAutoscaler(ctx context.Context,
-	dep *v1alpha1.OSRMDeployment) (conflict bool, err error) {
+	dep *osrmv1alpha1.OSRMDeployment) (conflict bool, err error) {
 	key := client.ObjectKey{Name: GetAutoscalerName(dep), Namespace: dep.Namespace}
 	hpa, exists, err := h.k8s.getAutoscaler(ctx, key)
 	if err != nil {
@@ -87,7 +77,7 @@ func (k *k8sHandler) getAutoscaler(ctx context.Context,
 // server-side apply under the operator's field manager, creating it if absent, so a
 // hand edit to the fields the operator asserts is corrected on the next pass
 // (ADR-0011). force has the same ownership-verdict semantics as applyDeployment.
-func (k *k8sHandler) applyAutoscaler(ctx context.Context, dep *v1alpha1.OSRMDeployment, force bool) error {
+func (k *k8sHandler) applyAutoscaler(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment, force bool) error {
 	return k.client.Apply(ctx, BuildServingAutoscaler(dep), applyOpts(force)...)
 }
 
@@ -126,15 +116,15 @@ func (k *k8sHandler) deleteAutoscaler(ctx context.Context,
 // Exported for the manifest renderer (hack/render), which the static scans read the
 // generated serving resources from.
 func BuildServingAutoscaler(
-	dep *v1alpha1.OSRMDeployment) *autoscalingv2ac.HorizontalPodAutoscalerApplyConfiguration {
+	dep *osrmv1alpha1.OSRMDeployment) *autoscalingv2ac.HorizontalPodAutoscalerApplyConfiguration {
 	autoscaling := dep.Spec.Serving.Autoscaling
 
 	return autoscalingv2ac.HorizontalPodAutoscaler(GetAutoscalerName(dep), dep.Namespace).
-		WithLabels(v1alpha1.DeploymentLabels(dep.Name)).
+		WithLabels(osrmv1alpha1.DeploymentLabels(dep.Name)).
 		WithOwnerReferences(controllerOwnerRef(dep)).
 		WithSpec(autoscalingv2ac.HorizontalPodAutoscalerSpec().
 			WithScaleTargetRef(autoscalingv2ac.CrossVersionObjectReference().
-				WithAPIVersion(v1alpha1.GroupVersion.String()).
+				WithAPIVersion(osrmv1alpha1.GroupVersion.String()).
 				WithKind(osrmDeploymentKind).
 				WithName(dep.Name)).
 			WithMinReplicas(autoscaling.MinReplicas).
@@ -147,7 +137,7 @@ func BuildServingAutoscaler(
 // request. Admission requires that request to exist and to be above zero, because a
 // percentage of nothing leaves the autoscaler reporting an unknown metric for good.
 func cpuUtilizationMetric(
-	autoscaling *v1alpha1.AutoscalingSpec) *autoscalingv2ac.MetricSpecApplyConfiguration {
+	autoscaling *osrmv1alpha1.AutoscalingSpec) *autoscalingv2ac.MetricSpecApplyConfiguration {
 	target := ptr.Deref(autoscaling.TargetCPUUtilizationPercentage, defaultTargetCPUUtilizationPercentage)
 
 	return autoscalingv2ac.MetricSpec().

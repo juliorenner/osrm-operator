@@ -292,7 +292,7 @@ func TestDeployRequeueTakesTheEarliestWake(t *testing.T) {
 		wantWake time.Duration
 	}{
 		{"schedule sooner than the poll", trackingNow.Add(2 * time.Minute), 2*time.Minute + 100*time.Millisecond},
-		{"poll sooner than the schedule", trackingNow.Add(24 * time.Hour), terminalRequeueAfter},
+		{"poll sooner than the schedule", trackingNow.Add(24 * time.Hour), blockedPollInterval},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dep, servedDS, targetDS, live := suppressedTrackingFixture()

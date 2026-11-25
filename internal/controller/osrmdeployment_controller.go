@@ -34,7 +34,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -48,8 +47,7 @@ type OSRMDeploymentReconciler struct {
 	// APIReader bypasses the informer cache for the CR read at the top of every
 	// pass. See Reconcile for why the cache cannot be trusted there.
 	APIReader      client.Reader
-	Scheme         *runtime.Scheme
-	DatasetHandler *dataset.Handler
+	DatasetHandler *dataset.DatasetHandler
 	ServingHandler *serving.ServingHandler
 	UpgradeHandler *upgrade.UpgradeHandler
 	Recorder       events.EventRecorder
@@ -126,7 +124,7 @@ const (
 func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, retErr error) {
 	logger := logf.FromContext(ctx)
 
-	logger.Info("Reconciling OSRMDeployment")
+	logger.V(1).Info("Reconciling OSRMDeployment")
 
 	// Read with the API reader, not the cache: the cache can still show the old status
 	// right after a pass wrote SwapFailed. A stale read would retry the same failed
@@ -134,7 +132,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	dep := &osrmv1alpha1.OSRMDeployment{}
 	if err := r.APIReader.Get(ctx, req.NamespacedName, dep); err != nil {
 		if apierrors.IsNotFound(err) {
-			logger.Info("OSRMDeployment resource not found, ignoring since object must be deleted")
+			logger.V(1).Info("OSRMDeployment resource not found, ignoring since object must be deleted")
 			return ctrl.Result{}, nil
 		}
 
@@ -157,7 +155,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// observedGeneration to spot an engine bump, so it is recorded after this step.
 	tracked, err := r.UpgradeHandler.Reconcile(ctx, dep)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("resolving the tracked source date: %w", err)
 	}
 	if tracked.Phase == upgrade.UpgradeUnresolved {
 		r.setReady(dep, deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonUpstreamCheckFailed,
@@ -181,7 +179,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// what is served; its phase only decides what the conditions say.
 	target, err := r.DatasetHandler.Reconcile(ctx, dep)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("syncing the target dataset: %w", err)
 	}
 
 	// Step 3 — the serving side: what is served, the swap toward the target when it
@@ -190,11 +188,11 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	outcome, err := r.ServingHandler.Reconcile(ctx, dep, target.Servable())
 	switch {
 	case errors.Is(err, serving.ErrDeploymentConflict):
-		r.failTerminal(dep, osrmv1alpha1.DeployReasonDeploymentConflict, EventDeploymentConflict, err.Error())
-		return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+		r.failBlocked(dep, osrmv1alpha1.DeployReasonDeploymentConflict, EventDeploymentConflict, err.Error())
+		return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
 	case errors.Is(err, serving.ErrServiceConflict):
-		r.failTerminal(dep, osrmv1alpha1.DeployReasonServiceConflict, EventServiceConflict, err.Error())
-		return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+		r.failBlocked(dep, osrmv1alpha1.DeployReasonServiceConflict, EventServiceConflict, err.Error())
+		return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
 	case err != nil:
 		return ctrl.Result{}, fmt.Errorf("syncing serving resources: %w", err)
 	}
@@ -219,7 +217,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Step 5 — garbage-collect superseded datasets, then requeue for the earliest of
 	// the terminal poll and the next scheduled check.
 	if err := r.collectDatasetGarbage(ctx, dep); err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("collecting superseded datasets: %w", err)
 	}
 	return requeueFor(target, outcome, tracked.WakeAfter), nil
 }
@@ -232,8 +230,9 @@ type deployCondition struct {
 	message string
 }
 
-// classifyDatasetUpToDate sets DatasetUpToDate. It compares dataset names, not
-// live objects, so a swap that finished this pass already reads as up to date.
+// classifyDatasetUpToDate is the value for DatasetUpToDate. It compares dataset
+// names, not live objects, so a swap that finished this pass already reads as up
+// to date.
 func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
 	outcome serving.ServingOutcome) deployCondition {
 	targetName := dataset.GetTargetDatasetName(dep)
@@ -250,9 +249,9 @@ func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.Ta
 		fmt.Sprintf("Rolling out target dataset %q", targetName)}
 }
 
-// classifyReady sets Ready. Once something is served, only the serving Deployment's
-// own counts matter; dataset currency is DatasetUpToDate's job. Before anything is
-// served, Ready explains why not.
+// classifyReady is the value for Ready. Once something is served, only the serving
+// Deployment's own counts matter; dataset currency is DatasetUpToDate's job. Before
+// anything is served, Ready explains why not.
 //
 // A contended autoscaler or disruption budget comes first, ahead of the serving
 // verdict: the operator cannot own an object it is responsible for, which is the same
@@ -331,11 +330,11 @@ func targetMessage(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcom
 	case dataset.TargetConflict:
 		return fmt.Sprintf("dataset exists but is not owned by OSRMDeployment: %s", name)
 	case dataset.TargetFailed:
-		return failedTargetMessage(name, target.Ready)
+		return failedTargetMessage(name, target.ReadyCondition)
 	}
-	if target.Ready != nil {
+	if target.ReadyCondition != nil {
 		return fmt.Sprintf("Waiting for dataset %q to be built (dataset: %s: %s)",
-			name, target.Ready.Reason, target.Ready.Message)
+			name, target.ReadyCondition.Reason, target.ReadyCondition.Message)
 	}
 	return fmt.Sprintf("Waiting for dataset %q to be built", name)
 }
@@ -388,7 +387,7 @@ func initialDeployMessage(deploy *appsv1.Deployment) string {
 	return fmt.Sprintf("The serving Deployment is not progressing (%s: %s)", reason, message)
 }
 
-// classifyServingReady sets Ready while something is served. Only zero available
+// classifyServingReady is the value for Ready while something is served. Only zero available
 // replicas counts as not ready; a partial shortfall still reports Ready=True with the
 // replica counts in the message. The served name falls back to the resolved dataset
 // only when status was never recorded.
@@ -503,18 +502,18 @@ func requeueFor(target dataset.TargetOutcome, outcome serving.ServingOutcome, wa
 // removes or renames it. Only this poll re-checks.
 func blockerPoll(target dataset.TargetOutcome, outcome serving.ServingOutcome) time.Duration {
 	if outcome.AutoscalerConflict || outcome.DisruptionBudgetConflict {
-		return terminalRequeueAfter
+		return blockedPollInterval
 	}
 	switch target.Phase {
 	case dataset.TargetBuilding:
 		return 0
 	case dataset.TargetReady:
 		if outcome.Phase == serving.SwapFailed {
-			return terminalRequeueAfter
+			return blockedPollInterval
 		}
 		return 0
 	}
-	return terminalRequeueAfter
+	return blockedPollInterval
 }
 
 // recordTracking writes what step 1 decided: the bookkeeping the dataset step reads
@@ -567,9 +566,9 @@ func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDep
 
 // collectDatasetGarbage deletes the owned datasets this deployment no longer needs
 // (see dataset.SupersededDatasets for the rules). Finished datasets are only released
-// once DatasetUpToDate is True: recordServed sets it on a completed rollout, which
-// means no pod can still restore from any other dataset. A failure is reported as a
-// warning event and returned so the pass backs off and retries.
+// once DatasetUpToDate is True, which setDatasetUpToDate writes in step 4 for a served
+// target, because that means no pod can still restore from any other dataset. A
+// failure is reported as a warning event and returned so the pass backs off and retries.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment) error {
 	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
@@ -590,10 +589,10 @@ func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
 	return err
 }
 
-// failTerminal records a terminal-until-corrected failure: Ready=False with the named
-// reason plus a warning event. The caller returns terminalRequeueAfter so the state is
+// failBlocked records a terminal-until-corrected failure: Ready=False with the named
+// reason plus a warning event. The caller returns blockedPollInterval so the state is
 // re-checked once the operator's user fixes the cause.
-func (r *OSRMDeploymentReconciler) failTerminal(dep *osrmv1alpha1.OSRMDeployment,
+func (r *OSRMDeploymentReconciler) failBlocked(dep *osrmv1alpha1.OSRMDeployment,
 	reason osrmv1alpha1.OSRMDeploymentConditionReason, event OSRMDeploymentEvent, msg string) {
 	r.setReady(dep, deployCondition{metav1.ConditionFalse, reason, msg})
 	r.triggerWarningEvent(dep, event, msg)
@@ -629,10 +628,12 @@ func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDepl
 	})
 }
 
+// One deployment's upstream check can hold a worker for the whole check budget
+// (upgrade.checkBudget); four workers keep the others moving.
+const deploymentWorkers = 4
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *OSRMDeploymentReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	// Four workers, so one deployment's upstream check (up to a minute) does not
-	// stall the others; controller-runtime never reconciles one key concurrently.
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&osrmv1alpha1.OSRMDeployment{}).
 		Owns(&appsv1.Deployment{}).
@@ -654,7 +655,7 @@ func (r *OSRMDeploymentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// passes cost API calls and never feed themselves.
 		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
-		WithOptions(runtimecontroller.Options{MaxConcurrentReconciles: 4}).
+		WithOptions(runtimecontroller.Options{MaxConcurrentReconciles: deploymentWorkers}).
 		Named("osrmdeployment").
 		Complete(r)
 }

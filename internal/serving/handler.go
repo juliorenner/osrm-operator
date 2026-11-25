@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/juliorenner/osrm-operator/api/v1alpha1"
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	appsv1 "k8s.io/api/apps/v1"
@@ -39,14 +39,15 @@ func New(c client.Client) *ServingHandler {
 // may swap to this pass, or nil when there is none; why is the controller's concern,
 // and it is the one input serving cannot derive from the CR (the storage
 // prerequisite is not a property of the dataset). The Deployment and Service are
-// server-side applied toward the built spec on every pass (ADR-0011); the autoscaler
-// is applied or deleted to match spec.serving.autoscaling and the disruption budget
-// to match spec.serving.disruptionBudget. Same-named resources not owned by the
+// server-side applied toward the built spec on every pass that has a dataset to apply,
+// and the autoscaler and disruption budget are applied or deleted to match their spec
+// fields (ADR-0011); with nothing to apply, no serving object is written or deleted.
+// Same-named resources not owned by the
 // OSRMDeployment are never adopted: the Deployment and the Service abort the pass
 // (ErrDeploymentConflict / ErrServiceConflict), the autoscaler and the budget are
 // reported on the outcome instead.
-func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeployment,
-	target *v1alpha1.OSRMDataset) (ServingOutcome, error) {
+func (h *ServingHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	target *osrmv1alpha1.OSRMDataset) (ServingOutcome, error) {
 	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
 	live, _, err := h.k8s.getDeployment(ctx, key)
 	if err != nil {
@@ -81,8 +82,8 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *v1alpha1.OSRMDeploy
 // status.served.dataset is the fallback (e.g. after the Deployment was deleted).
 // Either way the dataset must be ours and built (see getBuiltDataset), so a dataset
 // that is gone, foreign, or recreated by hand and not built yet is never served.
-func (h *ServingHandler) resolveServed(ctx context.Context, dep *v1alpha1.OSRMDeployment,
-	live *appsv1.Deployment) (*v1alpha1.OSRMDataset, error) {
+func (h *ServingHandler) resolveServed(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	live *appsv1.Deployment) (*osrmv1alpha1.OSRMDataset, error) {
 	ds, err := h.datasetServedByDeployment(ctx, dep, live)
 	if err != nil || ds != nil {
 		return ds, err
@@ -96,7 +97,7 @@ func (h *ServingHandler) resolveServed(ctx context.Context, dep *v1alpha1.OSRMDe
 // its dataset, so the reference names the dataset; checking the name back through
 // snapshot.GetSnapshotName keeps this reader and the snapshot writer agreeing.
 func (h *ServingHandler) datasetServedByDeployment(ctx context.Context,
-	dep *v1alpha1.OSRMDeployment, live *appsv1.Deployment) (*v1alpha1.OSRMDataset, error) {
+	dep *osrmv1alpha1.OSRMDeployment, live *appsv1.Deployment) (*osrmv1alpha1.OSRMDataset, error) {
 	if live == nil || !metav1.IsControlledBy(live, dep) {
 		return nil, nil
 	}
@@ -120,13 +121,13 @@ func (h *ServingHandler) datasetServedByDeployment(ctx context.Context,
 
 // getBuiltDataset returns the dataset called name if it exists, is ours, and its
 // build succeeded (so its VolumeSnapshot exists); nil otherwise.
-func (h *ServingHandler) getBuiltDataset(ctx context.Context, dep *v1alpha1.OSRMDeployment,
-	name string) (*v1alpha1.OSRMDataset, error) {
+func (h *ServingHandler) getBuiltDataset(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	name string) (*osrmv1alpha1.OSRMDataset, error) {
 	ds, err := h.k8s.getOwnedDataset(ctx, dep, name)
 	if err != nil || ds == nil {
 		return nil, err
 	}
-	if phase, _ := dataset.BuildPhaseOf(ds); phase != dataset.BuildSucceeded {
+	if dataset.BuildPhaseOf(ds) != dataset.BuildSucceeded {
 		return nil, nil
 	}
 	return ds, nil
@@ -137,16 +138,17 @@ func (h *ServingHandler) getBuiltDataset(ctx context.Context, dep *v1alpha1.OSRM
 // rollout counters, so the caller needs no second, possibly stale, read. live is the
 // serving Deployment as read at the start of the pass, so the ownership guard judges
 // the same object every other step saw.
-func (h *ServingHandler) apply(ctx context.Context, dep *v1alpha1.OSRMDeployment,
-	ds *v1alpha1.OSRMDataset, live *appsv1.Deployment) (*appsv1.Deployment, error) {
+func (h *ServingHandler) apply(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	ds *osrmv1alpha1.OSRMDataset, live *appsv1.Deployment) (*appsv1.Deployment, error) {
 	// Force ownership only over an object verified as ours: with no object an
 	// unforced apply still creates it, and a foreign same-named object that raced in
 	// between the read and the apply fails with an apply conflict instead of being
 	// silently adopted (ADR-0011).
-	if live != nil && !metav1.IsControlledBy(live, dep) {
+	deployOwned := live != nil && metav1.IsControlledBy(live, dep)
+	if live != nil && !deployOwned {
 		return nil, ErrDeploymentConflict
 	}
-	deploy, err := h.k8s.applyDeployment(ctx, dep, ds, live != nil)
+	deploy, err := h.k8s.applyDeployment(ctx, dep, ds, deployOwned)
 	if err != nil {
 		return nil, fmt.Errorf("applying deployment: %w", err)
 	}
@@ -156,10 +158,11 @@ func (h *ServingHandler) apply(ctx context.Context, dep *v1alpha1.OSRMDeployment
 	if err != nil {
 		return nil, fmt.Errorf("retrieving service: %w", err)
 	}
-	if exists && !metav1.IsControlledBy(svc, dep) {
+	svcOwned := exists && metav1.IsControlledBy(svc, dep)
+	if exists && !svcOwned {
 		return nil, ErrServiceConflict
 	}
-	if err := h.k8s.applyService(ctx, dep, exists); err != nil {
+	if err := h.k8s.applyService(ctx, dep, svcOwned); err != nil {
 		return nil, fmt.Errorf("applying service: %w", err)
 	}
 

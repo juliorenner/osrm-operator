@@ -99,7 +99,6 @@ func unitDataset() *osrmv1alpha1.OSRMDataset {
 func newFakeReconciler(c client.Client, s *runtime.Scheme, rec events.EventRecorder) *OSRMDatasetReconciler {
 	return &OSRMDatasetReconciler{
 		Client:          c,
-		Scheme:          s,
 		StorageHandler:  storage.New(c, s),
 		CompilerHandler: compiler.New(c, c, s),
 		SnapshotHandler: snapshot.New(c, s),
@@ -606,8 +605,8 @@ func TestReconcileSnapshotClassNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	if cond := readyCondition(t, c, ds); cond.Reason != string(osrmv1alpha1.ReasonSnapshotClassNotFound) {
 		t.Errorf("Ready reason = %q, want %q", cond.Reason, osrmv1alpha1.ReasonSnapshotClassNotFound)
@@ -638,8 +637,8 @@ func TestReconcileCompileJobConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonCompileJobConflict) {
 		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonCompileJobConflict)
@@ -685,8 +684,8 @@ func TestReconcileGateStorageClassNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v (polling gate)", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v (polling gate)", result.RequeueAfter, blockedPollInterval)
 	}
 	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonStorageClassNotFound) {
 		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonStorageClassNotFound)
@@ -735,8 +734,8 @@ func TestReconcileGateSnapshotAPIMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonSnapshotAPIMissing) {
 		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonSnapshotAPIMissing)
@@ -762,8 +761,8 @@ func TestReconcileGateNoDefaultSnapshotClass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonSnapshotClassNotFound) {
 		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonSnapshotClassNotFound)
@@ -840,8 +839,8 @@ func TestReconcileStep3SnapshotClassNotFoundPastGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	cond := readyCondition(t, c, ds)
 	if cond.Reason != string(osrmv1alpha1.ReasonSnapshotClassNotFound) {
@@ -905,8 +904,8 @@ func TestReconcileSnapshotConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonSnapshotConflict) {
 		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonSnapshotConflict)

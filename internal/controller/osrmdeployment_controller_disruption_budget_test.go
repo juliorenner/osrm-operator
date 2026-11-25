@@ -111,8 +111,8 @@ func TestDeployDisruptionBudgetConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDisruptionBudgetConflict)
 	// The message has to name the object the user must remove or rename.
@@ -231,8 +231,8 @@ func TestDeployAutoscalerConflictLeadsTheDisruptionBudgetConflict(t *testing.T) 
 	}
 
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonAutoscalerConflict)
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	e := drainEvent(rec)
 	if !strings.Contains(e, string(EventAutoscalerConflict)) {
@@ -290,8 +290,8 @@ func TestDeployDisruptionBudgetConflictLeadsAnUnavailableRollout(t *testing.T) {
 	}
 
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDisruptionBudgetConflict)
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	if got := getDisruptionBudget(t, c, dep); budgetBound(got.Spec.MinAvailable) != foreignBudgetBound {
 		t.Errorf("foreign budget was written to: %+v", got.Spec)

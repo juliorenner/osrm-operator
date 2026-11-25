@@ -33,19 +33,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-type Handler struct {
+type DatasetHandler struct {
 	k8s     *k8sHandler
 	storage *storage.StorageHandler
 }
 
-func New(c client.Client, s *runtime.Scheme) *Handler {
-	return &Handler{newK8sHandler(c, s), storage.New(c, s)}
+func New(c client.Client, s *runtime.Scheme) *DatasetHandler {
+	return &DatasetHandler{newK8sHandler(c, s), storage.New(c, s)}
 }
 
 // ListOwned finds this OSRMDeployment's datasets by label, then re-checks each with
 // IsControlledBy. A label can be faked by any client, so only that check may make
 // a dataset eligible for serving or garbage collection (ADR-0008).
-func (h *Handler) ListOwned(ctx context.Context,
+func (h *DatasetHandler) ListOwned(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment) ([]osrmv1alpha1.OSRMDataset, error) {
 	list, err := h.k8s.listDatasets(ctx, dep.Namespace, osrmv1alpha1.DeploymentLabels(dep.Name))
 	if err != nil {
@@ -67,7 +67,7 @@ func (h *Handler) ListOwned(ctx context.Context,
 // after that check cannot be deleted by mistake. An already-gone dataset counts as
 // success, so retries are safe. The compile Job and VolumeSnapshot cascade with it
 // through owner references (ADR-0009).
-func (h *Handler) Delete(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+func (h *DatasetHandler) Delete(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) error {
 	if !metav1.IsControlledBy(ds, dep) {
 		return fmt.Errorf("refusing to delete dataset %q: not controlled by OSRMDeployment %q",
@@ -109,9 +109,9 @@ type TargetOutcome struct {
 	// Dataset is the target when it exists and is ours (Building, Failed, Ready);
 	// nil for the other phases.
 	Dataset *osrmv1alpha1.OSRMDataset
-	// Ready is the dataset's own Ready condition, so a caller can relay its reason
-	// and message; nil until the dataset controller first writes it.
-	Ready *metav1.Condition
+	// ReadyCondition is the dataset's own Ready condition, so a caller can relay its
+	// reason and message; nil until the dataset controller first writes it.
+	ReadyCondition *metav1.Condition
 }
 
 // Servable returns the target when it can be served this pass, and nil otherwise.
@@ -127,7 +127,7 @@ func (o TargetOutcome) Servable() *osrmv1alpha1.OSRMDataset {
 // package, ADR-0002). Then it gets or creates the target dataset under its
 // deterministic name. A same-named dataset we do not own is a conflict, never an
 // adoption.
-func (h *Handler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment) (TargetOutcome, error) {
+func (h *DatasetHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment) (TargetOutcome, error) {
 	if EffectiveSourceDate(dep) == "" {
 		return TargetOutcome{}, fmt.Errorf("dataset for %q: no effective source date", dep.Name)
 	}
@@ -168,9 +168,9 @@ func (h *Handler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDeploymen
 
 // targetOutcomeOf classifies an existing, owned target by its build phase.
 func targetOutcomeOf(ds *osrmv1alpha1.OSRMDataset) TargetOutcome {
-	phase, ready := BuildPhaseOf(ds)
-	out := TargetOutcome{Phase: TargetBuilding, Dataset: ds, Ready: ready}
-	switch phase {
+	ready := meta.FindStatusCondition(ds.Status.Conditions, string(osrmv1alpha1.ConditionReady))
+	out := TargetOutcome{Phase: TargetBuilding, Dataset: ds, ReadyCondition: ready}
+	switch BuildPhaseOf(ds) {
 	case BuildSucceeded:
 		out.Phase = TargetReady
 	case BuildFailed:
@@ -184,9 +184,9 @@ func targetOutcomeOf(ds *osrmv1alpha1.OSRMDataset) TargetOutcome {
 type BuildPhase string
 
 const (
-	// Building means the compile pipeline is still running: neither built nor
+	// BuildRunning means the compile pipeline is still running: neither built nor
 	// terminally failed.
-	Building BuildPhase = "Building"
+	BuildRunning BuildPhase = "Building"
 	// BuildSucceeded means Ready=True: the dataset's VolumeSnapshot is durable and
 	// the dataset can be served.
 	BuildSucceeded BuildPhase = "Succeeded"
@@ -195,18 +195,15 @@ const (
 	BuildFailed BuildPhase = "Failed"
 )
 
-// BuildPhaseOf classifies ds by its conditions. It also returns the dataset's Ready
-// condition (nil until the dataset controller first writes it) so a caller can relay
-// the dataset's own reason and message instead of inventing one.
-func BuildPhaseOf(ds *osrmv1alpha1.OSRMDataset) (BuildPhase, *metav1.Condition) {
-	ready := meta.FindStatusCondition(ds.Status.Conditions, string(osrmv1alpha1.ConditionReady))
+// BuildPhaseOf classifies ds by its conditions.
+func BuildPhaseOf(ds *osrmv1alpha1.OSRMDataset) BuildPhase {
 	switch {
-	case ready != nil && ready.Status == metav1.ConditionTrue:
-		return BuildSucceeded, ready
+	case meta.IsStatusConditionTrue(ds.Status.Conditions, string(osrmv1alpha1.ConditionReady)):
+		return BuildSucceeded
 	case meta.IsStatusConditionTrue(ds.Status.Conditions, string(osrmv1alpha1.ConditionFinished)):
-		return BuildFailed, ready
+		return BuildFailed
 	default:
-		return Building, ready
+		return BuildRunning
 	}
 }
 
@@ -231,8 +228,7 @@ func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, targetName string,
 		if ds.Name == targetName {
 			continue
 		}
-		phase, _ := BuildPhaseOf(ds)
-		if phase == BuildSucceeded && !targetServed {
+		if BuildPhaseOf(ds) == BuildSucceeded && !targetServed {
 			continue
 		}
 		superseded = append(superseded, ds)
@@ -246,7 +242,7 @@ func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, targetName string,
 // returned. Each delete cascades the dataset's compile Job and VolumeSnapshot through
 // owner references (ADR-0009). Like the other domain handlers it does not log; the
 // controller narrates.
-func (h *Handler) CollectGarbage(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+func (h *DatasetHandler) CollectGarbage(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	targetServed bool) (deleted []*osrmv1alpha1.OSRMDataset, err error) {
 	owned, err := h.ListOwned(ctx, dep)
 	if err != nil {
