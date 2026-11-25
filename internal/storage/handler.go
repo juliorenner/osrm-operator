@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -32,7 +33,7 @@ var (
 func (s *StorageHandler) Reconcile(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
 	pvc, exists, err := s.getBuildPVC(ctx, ds)
 	if err != nil {
-		return fmt.Errorf("checking if PVC exists: %w", err)
+		return fmt.Errorf("retrieving build PVC: %w", err)
 	}
 
 	if exists {
@@ -45,7 +46,7 @@ func (s *StorageHandler) Reconcile(ctx context.Context, ds *osrmv1alpha1.OSRMDat
 		return nil
 	}
 
-	if _, err := s.k8s.createBuildPVC(ctx, ds); err != nil {
+	if err := s.k8s.createBuildPVC(ctx, ds); err != nil {
 		return fmt.Errorf("creating build PVC: %w", err)
 	}
 
@@ -59,7 +60,7 @@ func (s *StorageHandler) Reconcile(ctx context.Context, ds *osrmv1alpha1.OSRMDat
 func (s *StorageHandler) HasBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) (bool, error) {
 	_, exists, err := s.getBuildPVC(ctx, ds)
 	if err != nil {
-		return false, fmt.Errorf("checking if PVC exists: %w", err)
+		return false, fmt.Errorf("retrieving build PVC: %w", err)
 	}
 	return exists, nil
 }
@@ -83,18 +84,13 @@ func (s *StorageHandler) DeleteBuildPVC(ctx context.Context, ds *osrmv1alpha1.OS
 	return nil
 }
 
+// validateBuildPVC reports the first way an existing PVC cannot serve this dataset's
+// build (ADR-0008: drift is reported, never patched).
 func validateBuildPVC(pvc *corev1.PersistentVolumeClaim, ds *osrmv1alpha1.OSRMDataset) error {
-	// 1. StorageClassName — PVC field is *string, spec field is string
-	if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName != ds.Spec.Storage.StorageClassName {
-		got := "<nil>"
-		if pvc.Spec.StorageClassName != nil {
-			got = *pvc.Spec.StorageClassName
-		}
-		return fmt.Errorf("storageClassName mismatch: got %q, want %q", got,
-			ds.Spec.Storage.StorageClassName)
+	if got := ptr.Deref(pvc.Spec.StorageClassName, ""); got != ds.Spec.Storage.StorageClassName {
+		return fmt.Errorf("storageClassName mismatch: got %q, want %q", got, ds.Spec.Storage.StorageClassName)
 	}
 
-	// 2. Size — Requests is a map[ResourceName]Quantity; compare with Cmp
 	got := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
 	want := ds.Spec.Storage.Size
 	if got.Cmp(want) < 0 {
@@ -102,12 +98,8 @@ func validateBuildPVC(pvc *corev1.PersistentVolumeClaim, ds *osrmv1alpha1.OSRMDa
 			got.String(), want.String())
 	}
 
-	// 3. AccessModes must contain ReadWriteOnce
 	if slices.Contains(pvc.Spec.AccessModes, corev1.ReadWriteOnce) {
 		return nil
 	}
 	return fmt.Errorf("missing ReadWriteOnce access mode; got %v", pvc.Spec.AccessModes)
 }
-
-// block storage handler -- start with
-// file storage handler
