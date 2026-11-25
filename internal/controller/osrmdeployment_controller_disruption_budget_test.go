@@ -24,6 +24,7 @@ import (
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/serving"
 
+	appsv1 "k8s.io/api/apps/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -250,5 +251,106 @@ func TestDeployAutoscalerConflictLeadsTheDisruptionBudgetConflict(t *testing.T) 
 	}
 	if got := getDisruptionBudget(t, c, dep); budgetBound(got.Spec.MinAvailable) != foreignBudgetBound {
 		t.Errorf("foreign disruption budget was written to: %+v", got.Spec)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Precedence, and the message that names the right object. The autoscaler has the
+// same two rows; these are their budget twins, and they are the only budget rows
+// whose fixture is not already healthy.
+// ---------------------------------------------------------------------------
+
+// The precedence the other rows do not reach: a foreign budget while the rollout is
+// genuinely down. Every other budget fixture has a healthy rollout, so they would
+// still pass with the conflict checked after the serving verdict — this one would not.
+func TestDeployDisruptionBudgetConflictLeadsAnUnavailableRollout(t *testing.T) {
+	dep := unitOSRMDeployment()
+	enableDisruptionBudget(dep)
+	ds := builtDataset(dep)
+	markServed(dep, ds)
+	// Serving, but no replica is available: on its own this is Ready=False
+	// Unavailable.
+	live := liveServingDeployment(dep, ds, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           1,
+		UpdatedReplicas:    1,
+		AvailableReplicas:  0,
+	})
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), ds, live,
+			foreignDisruptionBudget(dep)).
+		Build()
+
+	result, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDisruptionBudgetConflict)
+	if result.RequeueAfter != terminalRequeueAfter {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	}
+	if got := getDisruptionBudget(t, c, dep); budgetBound(got.Spec.MinAvailable) != foreignBudgetBound {
+		t.Errorf("foreign budget was written to: %+v", got.Spec)
+	}
+}
+
+// The same precedence against a failed target: Ready names the conflict, and the one
+// warning the pass emits is the conflict's, not the target's.
+func TestDeployDisruptionBudgetConflictLeadsTheTargetWarning(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	enableDisruptionBudget(dep)
+	// The spec now targets a new dataset identity, whose build failed terminally.
+	retargetDatasetSpec(dep)
+	failed := failedDataset(dep)
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, failed, live,
+			foreignDisruptionBudget(dep)).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDisruptionBudgetConflict)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonTargetDatasetFailed)
+	e := drainEvent(rec)
+	if !strings.Contains(e, string(EventDisruptionBudgetConflict)) {
+		t.Errorf("event %q should be the %q warning", e, EventDisruptionBudgetConflict)
+	}
+	if strings.Contains(e, string(EventDatasetFailed)) {
+		t.Errorf("event %q names the target failure while Ready names the conflict", e)
+	}
+}
+
+// The conflict must name the budget, not just the object's name. The generated name
+// equals the deployment's, and the autoscaler's message carries it too, so asserting
+// the name alone cannot tell the two conflicts apart.
+func TestDeployDisruptionBudgetConflictMessageNamesTheBudget(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	enableDisruptionBudget(dep)
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, live,
+			foreignDisruptionBudget(dep)).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if msg := deployReadyCondition(t, c, dep).Message; !strings.Contains(msg, "disruption budget") {
+		t.Errorf("Ready message = %q, want it to name the disruption budget", msg)
+	}
+	if e := drainEvent(rec); !strings.Contains(e, "disruption budget") {
+		t.Errorf("event %q should carry the same message naming the budget", e)
 	}
 }
