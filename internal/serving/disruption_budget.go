@@ -120,7 +120,7 @@ func (k *k8sHandler) deleteDisruptionBudget(ctx context.Context,
 // that exactly one is present, so this reflects the spec rather than re-validating it.
 //
 // Exported for the manifest renderer (hack/render), which the static scans read the
-// generated serving resources from; it does not emit this one yet.
+// generated serving resources from.
 func BuildServingDisruptionBudget(
 	dep *v1alpha1.OSRMDeployment) *policyv1ac.PodDisruptionBudgetApplyConfiguration {
 	budget := dep.Spec.Serving.DisruptionBudget

@@ -124,7 +124,7 @@ func (k *k8sHandler) deleteAutoscaler(ctx context.Context,
 // same large footprint without reducing any one pod's.
 //
 // Exported for the manifest renderer (hack/render), which the static scans read the
-// generated serving resources from; it does not emit this one yet.
+// generated serving resources from.
 func BuildServingAutoscaler(
 	dep *v1alpha1.OSRMDeployment) *autoscalingv2ac.HorizontalPodAutoscalerApplyConfiguration {
 	autoscaling := dep.Spec.Serving.Autoscaling
