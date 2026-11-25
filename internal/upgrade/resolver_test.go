@@ -21,12 +21,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/juliorenner/osrm-operator/internal/compiler"
 	clocktesting "k8s.io/utils/clock/testing"
 )
 
@@ -93,10 +93,11 @@ func (u *upstream) recorded() []probeRequest {
 	return append([]probeRequest(nil), u.requests...)
 }
 
-// extractPath is the canonical path the resolver asks for: the dated file inside the
-// region's own directory.
+// extractPath is the canonical path the resolver asks for. It comes from the URL
+// builder itself, with an empty base, so a change to the upstream path shape moves this
+// expectation with it instead of leaving the test pinning the old one.
 func extractPath(sourceDate string) string {
-	return "/" + region + "/" + path.Base(region) + "-" + sourceDate + ".osm.pbf"
+	return compiler.SourceExtractURL("", region, sourceDate)
 }
 
 func newResolver(u *upstream, now time.Time) *GeofabrikResolver {

@@ -1,9 +1,6 @@
 package serving
 
 import (
-	"fmt"
-	"strings"
-
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -171,13 +168,4 @@ func GetAutoscalerName(dep *osrmv1alpha1.OSRMDeployment) string {
 // PodDisruptionBudget.
 func GetDisruptionBudgetName(dep *osrmv1alpha1.OSRMDeployment) string {
 	return dep.Name
-}
-
-// DatasetBasename returns the on-disk basename of a compiled dataset:
-// "<region-leaf>-<sourceDate>". The Geofabrik prefix is stripped (e.g.
-// "europe/croatia" -> "croatia"), mirroring the compile script's ${REGION##*/}
-// so the serving command opens exactly the file the compile Job produced.
-func DatasetBasename(region, sourceDate string) string {
-	leaf := region[strings.LastIndex(region, "/")+1:]
-	return fmt.Sprintf("%s-%s", leaf, sourceDate)
 }

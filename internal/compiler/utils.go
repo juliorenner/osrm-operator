@@ -18,9 +18,6 @@ const (
 	// one at runtime (apt-get) would require running the container as root.
 	curlImage = "curlimages/curl:8.11.1"
 
-	// GeofabrikBaseURL is the host serving the immutable dated PBF extracts.
-	GeofabrikBaseURL = "https://download.geofabrik.de"
-
 	// dataMountPath is where the build PVC is mounted inside the compile Job.
 	dataMountPath = "/data"
 
@@ -108,11 +105,10 @@ func GetOSRMImage(version string) string {
 
 // buildDownloadScript returns the POSIX-sh script run by the download initContainer
 // (curlImage). It reads REGION and SOURCE_DATE from the environment, downloads the
-// immutable dated Geofabrik snapshot ({region}/{name}-YYMMDD.osm.pbf, where {name} is
-// the region's last path segment) and its .md5 into /data, and verifies the checksum.
-// Geofabrik serves each region's extracts from the region's own directory; the flat
-// path beside it only redirects there, and that redirect answers 503 or hangs often
-// enough to fail a build, so the canonical path is the one fetched.
+// immutable dated Geofabrik extract and its .md5 into /data, and verifies the checksum.
+// The URL it assembles in shell is SourceExtractURL's — that function owns the shape
+// and the reason for it, and TestScriptsDeriveTheSameBasename holds the two sides
+// together.
 //
 // It distinguishes a definitive HTTP 404 (missing/wrong dated extract — exit
 // sourceNotFoundExitCode so the Job fails fast and terminally) from any other failure

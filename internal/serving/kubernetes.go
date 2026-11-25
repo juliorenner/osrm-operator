@@ -359,7 +359,8 @@ func servingContainer(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.Serving
 // "--algorithm" cannot. A command edit is the only thing these fields move in the
 // pod template, so they roll in place.
 func servingCommand(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.ServingSpec) []string {
-	datasetPath := dataMountPath + "/" + DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + osrmFileExtension
+	datasetPath := dataMountPath + "/" +
+		compiler.DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + osrmFileExtension
 
 	command := append([]string{servingBinary}, serving.ExtraArgs...)
 	command = append(command, algorithmFlag, ds.Spec.AlgorithmOrDefault())
