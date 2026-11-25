@@ -11,8 +11,9 @@ import (
 const (
 	// fieldManager identifies the operator's server-side-apply field ownership on
 	// the serving resources — every write to them is an apply under this manager
-	// (see applyDeployment/applyService/applyAutoscaler). The value is frozen:
-	// renaming it would strand the fields owned by the old manager on live objects.
+	// (see applyDeployment/applyService/applyAutoscaler/applyDisruptionBudget). The
+	// value is frozen: renaming it would strand the fields owned by the old manager
+	// on live objects.
 	fieldManager = "osrm-operator-serving"
 
 	// dataVolumeName is the pod volume holding the compiled dataset, restored per-pod
@@ -161,6 +162,12 @@ func GetServiceName(dep *v1alpha1.OSRMDeployment) string {
 
 // GetAutoscalerName returns the name of the OSRMDeployment's HorizontalPodAutoscaler.
 func GetAutoscalerName(dep *v1alpha1.OSRMDeployment) string {
+	return dep.Name
+}
+
+// GetDisruptionBudgetName returns the name of the OSRMDeployment's
+// PodDisruptionBudget.
+func GetDisruptionBudgetName(dep *v1alpha1.OSRMDeployment) string {
 	return dep.Name
 }
 
