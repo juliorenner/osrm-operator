@@ -83,8 +83,11 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 func (h *ServingHandler) resolveServed(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	live *appsv1.Deployment) (*osrmv1alpha1.OSRMDataset, error) {
 	ds, err := h.datasetServedByDeployment(ctx, dep, live)
-	if err != nil || ds != nil {
-		return ds, err
+	if err != nil {
+		return nil, err
+	}
+	if ds != nil {
+		return ds, nil
 	}
 	return h.getBuiltDataset(ctx, dep, dep.Status.Served.Dataset)
 }
@@ -104,14 +107,13 @@ func (h *ServingHandler) datasetServedByDeployment(ctx context.Context,
 		return nil, nil
 	}
 	ds, err := h.getBuiltDataset(ctx, dep, snapshotName)
-	if err != nil || ds == nil || snapshot.GetSnapshotName(ds.Name) != snapshotName {
+	if err != nil {
 		return nil, err
 	}
-	// The pod template repoints to the target at apply time, before any target pod
-	// runs; with maxUnavailable 0 the old ReplicaSet keeps serving the previous
-	// dataset until the rollout completes. Only a completed rollout makes the
-	// template's dataset the served one — until then the recorded one is.
-	if ds.Name == dataset.GetTargetDatasetName(dep) && !RolloutComplete(live) {
+	if ds == nil || snapshot.GetSnapshotName(ds.Name) != snapshotName {
+		return nil, nil
+	}
+	if rollingTowardTarget(dep, ds, live) {
 		return nil, nil
 	}
 	return ds, nil
@@ -122,8 +124,11 @@ func (h *ServingHandler) datasetServedByDeployment(ctx context.Context,
 func (h *ServingHandler) getBuiltDataset(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	name string) (*osrmv1alpha1.OSRMDataset, error) {
 	ds, err := h.k8s.getOwnedDataset(ctx, dep, name)
-	if err != nil || ds == nil {
+	if err != nil {
 		return nil, err
+	}
+	if ds == nil {
+		return nil, nil
 	}
 	if dataset.BuildPhaseOf(ds) != dataset.BuildSucceeded {
 		return nil, nil

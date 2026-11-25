@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
+	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -135,4 +136,18 @@ func templateRestoresFrom(deploy *appsv1.Deployment, ds *osrmv1alpha1.OSRMDatase
 	}
 	name, ok := ServedSnapshotName(deploy)
 	return ok && name == snapshot.GetSnapshotName(ds.Name)
+}
+
+// rollingTowardTarget reports whether ds, the dataset live's pod template restores
+// from, is the target of a rollout still under way — the resolver's side of the
+// question templateRestoresFrom asks for the swap decision, and swap policy either
+// way, so it lives here rather than in the resolver.
+//
+// The pod template repoints to the target at apply time, before any target pod
+// runs; with maxUnavailable 0 the old ReplicaSet keeps serving the previous
+// dataset until the rollout completes. Only a completed rollout makes the
+// template's dataset the served one — until then the recorded one is.
+func rollingTowardTarget(dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset,
+	live *appsv1.Deployment) bool {
+	return ds.Name == dataset.GetTargetDatasetName(dep) && !RolloutComplete(live)
 }
