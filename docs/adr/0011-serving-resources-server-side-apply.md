@@ -81,6 +81,39 @@ boundary ADR-0008 reserved, it does not supersede it.
   `controller: true` and `blockOwnerDeletion: true` remain load-bearing — GC per ADR-0009 and the `Owns()`
   watches depend on the controller ref.
 
+## Amendment (2026-11-17): the optional serving resources, and the one write that is a delete
+
+Proposal 0006 adds two serving resources that exist only while their `spec.serving` block is set:
+a HorizontalPodAutoscaler and a PodDisruptionBudget. The scope above says "the Deployment and the
+Service". It now covers all four.
+
+Three rules keep this inside the ADR:
+
+- **Each is one guard-then-apply path** under the same frozen field manager. The
+  `metav1.IsControlledBy` guard still runs before any forced write.
+- **Removing the block is the one serving write that is not an apply.** The operator deletes the
+  object it read and verified it controls, preconditioned on that object's UID, and counts both
+  NotFound and Conflict as success. It never deletes by name alone: a foreign object that took the
+  name between the read and the delete would otherwise be destroyed.
+- **A foreign object holding the name is reported, not fought over.** A conflict the step *sees*
+  becomes an outcome field, so the pass still finishes and a dataset swap is never blocked; `Ready`
+  turns False with the matching reason. One that races in after the cached read is a different
+  case: the unforced apply is rejected and the pass fails like any failed write, which is the same
+  window the Decision above already accepts for the Deployment and the Service.
+
+Both are watched (`Owns`), because a pinned deployment that is already serving requeues after
+nothing — so without a watch a deleted object would never be repaired.
+
+**Known gap, and it is closable.** Ownership is verified on a cached read. If a foreign object takes
+the name between that read and the apply, the forced apply claims it. This is open for all four
+serving resources today, because the apply payloads do not assert the verified object's UID.
+
+They could. An apply that carries `metadata.uid` is a UID precondition with the same semantics the
+delete path already uses: a mismatched uid is rejected with `metadata.uid: field is immutable` and
+the object is left untouched, while the live uid applies normally (verified against a 1.36 API
+server). The uid has to be omitted on the create path, where there is no object to match. Closing
+the window therefore means asserting `live.UID` on the force path only.
+
 ## References
 
 - Related: [ADR-0008](./0008-build-artifacts-write-once.md) (reserved this scope boundary),

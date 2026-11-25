@@ -1,6 +1,7 @@
 // Command render emits the Kubernetes objects the controller generates at runtime (the
-// compile Job, the build PVC, the VolumeSnapshot, and the serving Deployment/Service)
-// as YAML into a directory, so they can be statically scanned by kube-linter. These
+// compile Job, the build PVC, the VolumeSnapshot, and the serving Deployment, Service,
+// HorizontalPodAutoscaler and PodDisruptionBudget) as YAML into a directory, so they
+// can be statically scanned by kube-linter. These
 // resources never exist as manifests on disk — they're built in Go — so this renderer
 // is how the security scan "sees" them.
 //

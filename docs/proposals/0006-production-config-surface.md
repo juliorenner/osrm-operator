@@ -876,7 +876,7 @@ Placement and sizing rows, which turn on the pod template rather than on the con
 | Q6 | `affinity` removed after being set | back to the soft anti-affinity default |
 | Q7 | `autoscaling` set | an HPA carrying rule 6's `behavior` in both directions |
 | Q8 | `disruptionBudget` set | a PDB with `unhealthyPodEvictionPolicy: AlwaysAllow` |
-| Q9 | `behavior` edited by hand on the owned HPA | reverted, but only on the next pass some other trigger causes — there is no HPA watch; see [Open questions](#open-questions-and-future-work) |
+| Q9 | `behavior` edited by hand on the owned HPA | reverted on the next pass, which the HPA's own watch wakes (see the implementation record; open question 7 is resolved) |
 
 ## Compatibility and rollout
 
@@ -1162,12 +1162,14 @@ trade (see open question 7).
    The coefficient itself still wants confirming on one operator-built region. The ratio's spread
    (0.42–0.57) also differs by region in a way nothing yet explains; `europe` is consistently the
    leanest.
-7. **A watch on the owned HPA and PDB.** There is none today — the controller owns the Deployment,
-   the Service and the OSRMDataset, and there is no periodic resync — so drift on either object
-   (row Q9) converges only when some unrelated trigger causes a pass. A naive `Owns()` would
-   re-reconcile on every HPA status write, which is the hot loop ADR-0011 exists to avoid; avoiding
-   *that* needs a generation predicate, which ADR-0001 forbids. So this is a real choice between an
-   ADR-0001 amendment and accepting slow drift correction, and the proposal takes neither yet.
+7. **A watch on the owned HPA and PDB.** ~~There is none today.~~ **Resolved: both are watched.**
+   The original reasoning assumed drift would converge on a later pass. It would not: a pinned
+   deployment that is already serving requeues after nothing, so a deleted HPA or PDB was never
+   repaired at all, and the deployment silently lost autoscaling or disruption protection for good.
+   Both objects are now in `Owns(...)`, without a generation predicate — the extra no-op passes an
+   HPA status write causes were accepted as much cheaper than the failure they prevent, so no
+   ADR-0001 amendment was needed. Each watch is pinned by a spec that was run 20 times with its
+   `Owns(...)` removed and failed 20/20.
 8. **How a stalled *serving-config* rollout is reported.** 0006 adds the two fields most likely to
    stall one — `affinity` and `priorityClassName` — and the existing machinery reports neither shape
    well. A pod that is never admitted is invisible, because the stall detector requires an updated
@@ -1243,3 +1245,53 @@ ratio by under 3%, but the filter is what the figures above are taken from.
 | HPA writes Scale only when desired ≠ current | reasoned from the controller's write condition | **Source-confirmed, cluster-unverified.** It is the third of the three reasons Alternative 1 fails |
 | A real HPA claims `.spec.replicas` the way the probe's `kubectl scale` did | inferred from the scale-subresource probe | **Partly unverified.** The probe used `kubectl scale`, not a live HPA |
 | 7-day peak CPU understates bursts | 5m rate sampled at 10m over 7d | **Known limitation.** Sub-minute spikes are smoothed away, so the true instantaneous peak is higher than the figures above |
+
+## Verification record — implementation (2026-11-17)
+
+Implemented across six stacked PRs (#69–#74), with the documentation in #75. Every check green on each. What was verified beyond
+unit and envtest coverage:
+
+**On a live API server** (Kind, Kubernetes 1.36.1). The whole validation surface was exercised by
+POSTing objects against the generated CRD: the pod-count floor in both directions (a budget is
+rejected when measured against `autoscaling.minReplicas`, and accepted where a `replicas`-based
+check would have wrongly refused it), percentage rounding up at floors 2, 3 and 4, `maxUnavailable`
+zero caught by value rather than spelling (`0`, `"0%"`, `"00%"`), exactly-one-of enforced both ways,
+malformed percentages, the 32-bit bound, and the CPU-request rule including `"0m"`. The
+`targetCPUUtilizationPercentage` default resolves to 60.
+
+**The scale subresource.** `kubectl scale` writes the custom resource and moves
+`metadata.generation`, which is the accepted cost recorded above. `--replicas=0` is rejected by the
+field's minimum. A CR whose YAML omits `spec.serving` entirely once returned HTTP 500 from
+`GET /scale`, because structural defaulting does not descend into an absent object; `spec.serving`
+now defaults to `{}` so the nested default applies.
+
+**An autoscaler can drive it.** This closes the open question. The HPA controller reads
+`scale.spec.replicas` for its current count, not `status.replicas`, and for CPU metrics never reads
+`status.replicas` at all. A resource reporting zero `status.replicas` with no selector was still
+scaled to `minReplicas`, then reported `InvalidSelector` until a selector appeared, then recovered
+on its own. "Scaled to zero" is unreachable here, so `ScalingDisabled` cannot occur. The field an
+autoscaler strictly needs is `status.selector`.
+
+**RBAC (ADR-0006).** The operator was deployed to Kind and its log carried no `forbidden` line. Both
+new informers started, and all six verbs on each of the two new kinds were confirmed against the
+manager's own ServiceAccount with `kubectl auth can-i`. The `list` and `watch` verbs are load-bearing:
+both objects are watched, so their informers start with the manager.
+
+**The watches.** A pinned deployment that is already serving requeues after nothing, so a deleted
+HPA or PDB would never be repaired without a watch. Both are watched, and each watch spec was run 20
+times with its `Owns(...)` removed and failed 20/20.
+
+### Not verified, and open
+
+- End-to-end scaling with a metrics source present. Kind ships none; the runbook now has the step.
+- One design question is still open and recorded on the tracking issue: an owned object can outlive
+  the removal of its field while nothing is servable.
+- One is open but closable, not structural: ownership verified on a cached read can be force-claimed
+  if a foreign object takes the name before the apply. Asserting the verified object's UID on the
+  force path closes it — an apply carrying a mismatched `metadata.uid` is rejected as immutable
+  (verified against a 1.36 API server). See ADR-0011's amendment.
+- No Kubernetes version floor is declared anywhere in this repo. The serving pod's preStop `sleep`
+  action already requires 1.30, which covers `unhealthyPodEvictionPolicy` (1.27) — so that field is
+  not the binding constraint, and the floor is worth declaring explicitly rather than inferring.
+
+Status stays **Provisional** until the stack merges and those questions are settled.

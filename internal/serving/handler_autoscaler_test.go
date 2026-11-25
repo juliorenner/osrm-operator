@@ -669,9 +669,10 @@ func TestReconcileAutoscalerErrors(t *testing.T) {
 	}{
 		{"wraps Get failure", failOnAutoscalerGet, true},
 		{"wraps Apply failure", failOnAutoscalerApply, true},
-		// A delete that fails for any reason other than NotFound or a UID-precondition
-		// Conflict is a real failure: only those two mean the object the step wanted
-		// gone is already gone.
+		// A delete that fails for any reason other than the two "already gone"
+		// signals is a real failure:
+		// only NotFound, or the Conflict a UID precondition raises when a different
+		// object now holds the name, mean the object the step wanted gone is already gone.
 		{"wraps Delete failure", failOnAutoscalerDelete, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -308,6 +308,175 @@ Other cases worth one apply each:
 > (`UpstreamCheckFailed`) with a Warning event; retries run every five minutes for one hour after
 > the slot, then at the next slot. A region with no dated file waits for the next slot at once.
 
+## 4e. Exercise it — production config surface (autoscaling, budget, affinity)
+
+Checks the knobs proposal 0006 adds. The admission rules and the scale subresource need no built
+dataset; the HPA and PDB objects themselves are only created once something is served, so do the
+last part after section 3 or 4b has produced a serving deployment.
+
+**Check your context first.** Every `make deploy` target uses the *current* kubectl context, and a
+Kind cluster does not always have a context in your default kubeconfig. Confirm before deploying:
+
+```sh
+kubectl config current-context          # must be a kind-* context
+```
+
+If it is not, point `KUBECONFIG` at the Kind cluster for the whole session rather than switching
+your global context, which would affect your other terminals:
+
+```sh
+( umask 077 && kind get kubeconfig --name desktop > /tmp/kind.kubeconfig )
+chmod 600 /tmp/kind.kubeconfig
+export KUBECONFIG=/tmp/kind.kubeconfig
+make kind-deploy DEV_KIND_CLUSTER=desktop
+```
+
+That file holds cluster credentials, so create it under a restrictive umask rather than whatever
+yours happens to be.
+
+### RBAC for the two new owned kinds (ADR-0006)
+
+The operator watches the HorizontalPodAutoscaler and PodDisruptionBudget it owns, so both informers
+start with the manager. Missing `list`/`watch` therefore fails immediately and loudly:
+
+```sh
+kubectl logs -n osrm-operator-system deployment/osrm-operator-controller-manager \
+  -c manager --tail=400 | grep -i forbidden          # expect no output
+```
+
+```sh
+SA=system:serviceaccount:osrm-operator-system:osrm-operator-controller-manager
+for res in horizontalpodautoscalers.autoscaling poddisruptionbudgets.policy; do
+  for verb in get list watch create patch delete; do
+    echo "$res $verb $(kubectl auth can-i $verb $res --as=$SA)"
+  done
+done                                                   # expect every line to end in "yes"
+```
+
+### The scale subresource and the printer column
+
+```sh
+kubectl -n <ns> get osrmdeployment                     # a REPLICAS column, from spec.serving.replicas
+kubectl -n <ns> scale osrmdeployment/<name> --replicas=3
+kubectl -n <ns> get osrmdeployment <name> \
+  -o jsonpath='{.spec.serving.replicas} {.metadata.generation}{"\n"}'
+```
+
+`kubectl scale` writes the CR, not the Deployment, and the write moves `metadata.generation`. That
+bump is expected: it is the accepted cost of putting the autoscaler on the custom resource, and it
+can re-arm an abandoned swap. `--replicas=0` is rejected, because the field has a minimum of 1.
+
+### The admission rules
+
+A budget has to leave at least one pod evictable. The floor is `autoscaling.minReplicas` when
+autoscaling is set, and `replicas` otherwise — so this is rejected when `minReplicas` is 2:
+
+```sh
+kubectl -n <ns> patch osrmdeployment <name> --type=merge \
+  -p '{"spec":{"serving":{"disruptionBudget":{"minAvailable":2}}}}'
+# must be below the pod count floor (autoscaling.minReplicas when autoscaling is set, ...)
+```
+
+Also rejected: `autoscaling` without a CPU request above zero, `maxUnavailable` resolving to zero
+pods (`0`, `"0%"`, `"00%"`), both budget fields at once, neither of them, and a whole number outside
+0–2147483647 (the field decodes into a 32-bit integer).
+
+### The owned objects, once something is served
+
+```sh
+kubectl -n <ns> get hpa,pdb -l osrm.juliorenner/deployment=<name>
+kubectl -n <ns> get hpa <name> -o jsonpath='{.spec.scaleTargetRef.kind}{"\n"}'   # OSRMDeployment
+kubectl -n <ns> get pdb <name> -o jsonpath='{.spec.unhealthyPodEvictionPolicy}{"\n"}'  # AlwaysAllow
+```
+
+The HPA targets the OSRMDeployment, not the serving Deployment. Removing `autoscaling` or
+`disruptionBudget` deletes the matching object on the next pass; deleting one by hand gets it
+recreated, because both are watched.
+
+**Do not point your own autoscaler at the serving Deployment.** It runs the same pods this HPA
+scales and shares the deployment's name, so two autoscalers would select one set of pods: both stop
+with `ScalingActive=False` / `AmbiguousSelector`, and neither recovers until one is removed. Remove
+any pre-existing HPA on `Deployment/<name>` before enabling `autoscaling`.
+
+### Affinity and priorityClassName
+
+Both are serving config: an edit rolls the same Deployment's pod template in place. With no
+`affinity` declared, the operator still adds a soft anti-affinity that spreads this deployment's
+pods across hosts:
+
+```sh
+kubectl -n <ns> get deploy <name> \
+  -o jsonpath='{.spec.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm.topologyKey}{"\n"}'
+# kubernetes.io/hostname
+```
+
+Declaring your own `podAntiAffinity` replaces that default rather than adding to it — including an
+empty block, which is how you ask for no spreading. Declaring only `nodeAffinity` keeps the default.
+
+```sh
+kubectl -n <ns> patch osrmdeployment <name> --type=merge \
+  -p '{"spec":{"serving":{"priorityClassName":"osrm-serving"}}}'
+kubectl -n <ns> get deploy <name> -o jsonpath='{.spec.template.spec.priorityClassName}{"\n"}'
+```
+
+Clearing `priorityClassName` removes the key from the template rather than setting it empty.
+
+On hand edits to the Deployment: the operator asserts only the *preferred* anti-affinity list, so a
+hand edit to that list is reverted on the next pass. Any other affinity block you add by hand — a
+`requiredDuringScheduling...` rule, or `nodeAffinity` — is owned by your own field manager and
+survives, because the operator never asserts it. Either way, move hand edits into
+`spec.serving.affinity` so they are not split across two managers.
+
+### If a GitOps tool manages the deployment, exclude the replica field
+
+This is the one that bites. Once `autoscaling` is set, the autoscaler owns
+`spec.serving.replicas`, so a GitOps tool that keeps re-applying the value from Git fights it: the
+count is pushed back, the autoscaler corrects it through the one-pod-per-600s policy, and the
+round trip costs roughly an hour and several snapshot restores — repeated on every sync.
+
+Exclude the field from reconciliation. In Argo CD that is `ignoreDifferences` on
+`/spec/serving/replicas` **together with** the `RespectIgnoreDifferences=true` sync option, so the
+field is neither diffed nor re-applied:
+
+```yaml
+# Application spec. Note the two live at different levels: ignoreDifferences is
+# spec.ignoreDifferences, the sync option is spec.syncPolicy.syncOptions. Put the
+# option anywhere else and it is ignored, which looks like the exclusion working.
+spec:
+  ignoreDifferences:
+    - group: osrm.juliorenner
+      kind: OSRMDeployment
+      jsonPointers: ["/spec/serving/replicas"]
+  syncPolicy:
+    syncOptions: ["RespectIgnoreDifferences=true"]
+```
+
+**Do not reach for `argocd.argoproj.io/compare-options: IgnoreExtraneous`.** It is a
+resource-level annotation and does not exclude a field, so it looks like it works and does not.
+Flux's equivalent is its `ignore` paths.
+
+### Raise minReplicas in steps
+
+When the live count falls outside `[minReplicas, maxReplicas]` the autoscaler corrects it directly,
+before the behaviour policies apply. So raising `minReplicas` from 2 to 8 adds six pods **at once** —
+six simultaneous restores of one snapshot in one zone, against the very cap the one-pod-per-600s
+policy exists to respect. Step it up instead.
+
+### Scaling for real needs a metrics source
+
+Kind ships none, so `kubectl get hpa` shows `<unknown>` targets until one is installed:
+
+```sh
+kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+kubectl patch -n kube-system deployment metrics-server --type=json \
+  -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+```
+
+A zero `status.replicas` does not stop an HPA: it reads `spec.replicas` for its current count, so a
+fresh deployment is scaled to `minReplicas` before any metric exists. An empty `status.selector`
+does block it, with `ScalingActive=False` / `InvalidSelector`, and that clears itself on the first
+pass that applies the Deployment.
+
 ## 5. Check for RBAC gaps
 
 ```bash

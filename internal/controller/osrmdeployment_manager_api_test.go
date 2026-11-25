@@ -131,7 +131,9 @@ func seedServableDeployment(dep *osrmv1alpha1.OSRMDeployment, owned ...client.Ob
 // enqueues a pass for the owner key without touching the deployment, so a queued pass
 // is invisible here. The watch specs were therefore measured, not assumed — each was
 // run 20 times with its Owns(...) removed and failed 20/20, so in practice nothing
-// else wakes a pass once this returns.
+// else wakes a pass once this returns. To re-measure: drop the Owns(...) line for the
+// kind under test and run
+// `go test ./internal/controller/ -run TestControllers -count=1 -args -ginkgo.focus=recreate`.
 func quiesceDeployment(dep *osrmv1alpha1.OSRMDeployment) {
 	resourceVersion := func() string {
 		fetched := &osrmv1alpha1.OSRMDeployment{}
