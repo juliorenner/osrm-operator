@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
@@ -61,6 +62,55 @@ func (k *k8sHandler) applyDeployment(ctx context.Context,
 		return nil, err
 	}
 	return fromApply[appsv1.Deployment](desired)
+}
+
+// getIfExists reads the object at key into obj and reports whether it is there, a
+// missing object being the absence it is and not an error. One reader for the optional
+// serving objects, so the steps that reconcile them cannot drift apart on what
+// "exists" means.
+func (k *k8sHandler) getIfExists(ctx context.Context, key client.ObjectKey, obj client.Object) (bool, error) {
+	err := k.client.Get(ctx, key, obj)
+
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	return true, nil
+}
+
+// applyOwned reconciles an optional serving object toward the desired payload via
+// server-side apply under the operator's field manager, creating it if absent, so a
+// hand edit to the fields the operator asserts is corrected on the next pass
+// (ADR-0011). owned has the same ownership-verdict semantics as in applyDeployment.
+func (k *k8sHandler) applyOwned(ctx context.Context, kind string,
+	desired runtime.ApplyConfiguration, owned bool) error {
+	if err := k.client.Apply(ctx, desired, applyOpts(owned)...); err != nil {
+		return fmt.Errorf("applying %s: %w", kind, err)
+	}
+	return nil
+}
+
+// deleteVerified removes an object the operator no longer wants, preconditioned on the
+// UID of the object whose ownership the caller verified. That closes the
+// verify-then-delete race: the ownership check ran against the object read at the top
+// of the step, and an object created under that name afterwards carries a different
+// UID, so the API server refuses the delete with Conflict instead of letting the
+// operator remove an object it never owned. Conflict and NotFound both mean the
+// verified object is already gone, which is the state the caller wanted, so both count
+// as success and the step stays idempotent across retries (the dataset delete idiom).
+func (k *k8sHandler) deleteVerified(ctx context.Context, kind string, obj client.Object) error {
+	uid := obj.GetUID()
+	err := k.client.Delete(ctx, obj, client.Preconditions{UID: &uid})
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("deleting %s %q: %w", kind, obj.GetName(), err)
+	}
+	return nil
 }
 
 // applyOpts builds the server-side-apply options for the operator's field manager,

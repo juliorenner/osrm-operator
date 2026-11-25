@@ -2,104 +2,28 @@ package serving
 
 import (
 	"context"
-	"fmt"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	autoscalingv2ac "k8s.io/client-go/applyconfigurations/autoscaling/v2"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // reconcileAutoscaler brings the owned HorizontalPodAutoscaler in line with
-// spec.serving.autoscaling: applied while the block is set, deleted once it is gone.
-// It reports a conflict instead of writing when an autoscaler of the generated name
-// exists that this OSRMDeployment does not control.
-//
-// A conflict this read SEES is reported, not returned as an error: the Deployment and
-// the Service are already reconciled by the time it runs, so a foreign object holding
-// this name must not hold up a dataset swap or the status that follows (ADR-0011).
-// One case escapes that, and is accepted: a foreign object created after the cached
-// read is not seen, the unforced apply is rejected as an apply conflict, and the pass
-// fails like any other failed write. It self-corrects once the cache catches up, and
-// it is the window ADR-0011 already accepts for the Deployment and the Service.
-//
-// With the block unset there is nothing to contend over, so a foreign autoscaler is
-// left alone and reported as nothing. Only the delete is guarded, so an autoscaler the
-// operator never created is never removed either.
-//
-// A user-made autoscaler on the serving Deployment is a hazard this step cannot see —
-// it reads only by this object's name — which is why spec.serving.autoscaling's own
-// field documentation warns about it.
+// spec.serving.autoscaling. The mechanics — the ownership guard, the conflict report,
+// the guarded delete — are reconcileOptionalResource's, which the disruption budget
+// step shares.
 func (h *ServingHandler) reconcileAutoscaler(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment) (conflict bool, err error) {
-	key := client.ObjectKey{Name: GetAutoscalerName(dep), Namespace: dep.Namespace}
-	hpa, exists, err := h.k8s.getAutoscaler(ctx, key)
-	if err != nil {
-		return false, fmt.Errorf("retrieving autoscaler: %w", err)
-	}
-	owned := exists && metav1.IsControlledBy(hpa, dep)
-
-	if dep.Spec.Serving.Autoscaling == nil {
-		if !owned {
-			return false, nil
-		}
-		if err := h.k8s.deleteAutoscaler(ctx, hpa); err != nil {
-			return false, fmt.Errorf("deleting autoscaler: %w", err)
-		}
-		return false, nil
-	}
-
-	if exists && !owned {
-		return true, nil
-	}
-	if err := h.k8s.applyAutoscaler(ctx, dep, owned); err != nil {
-		return false, fmt.Errorf("applying autoscaler: %w", err)
-	}
-	return false, nil
-}
-
-func (k *k8sHandler) getAutoscaler(ctx context.Context,
-	key client.ObjectKey) (*autoscalingv2.HorizontalPodAutoscaler, bool, error) {
-	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
-	err := k.client.Get(ctx, key, hpa)
-
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-
-	return hpa, true, nil
-}
-
-// applyAutoscaler reconciles the owned autoscaler toward the desired spec via
-// server-side apply under the operator's field manager, creating it if absent, so a
-// hand edit to the fields the operator asserts is corrected on the next pass
-// (ADR-0011). force has the same ownership-verdict semantics as applyDeployment.
-func (k *k8sHandler) applyAutoscaler(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment, force bool) error {
-	return k.client.Apply(ctx, BuildServingAutoscaler(dep), applyOpts(force)...)
-}
-
-// deleteAutoscaler removes the autoscaler the operator no longer wants, preconditioned
-// on the UID of the object whose ownership the caller verified. That closes the
-// verify-then-delete race: the ownership check ran against the object read at the top
-// of the step, and an autoscaler created under that name afterwards carries a different
-// UID, so the API server refuses the delete with Conflict instead of letting the
-// operator remove an object it never owned. Conflict and NotFound both mean the
-// verified object is already gone, which is the state the caller wanted, so both count
-// as success and the step stays idempotent across retries (the dataset delete idiom).
-func (k *k8sHandler) deleteAutoscaler(ctx context.Context,
-	hpa *autoscalingv2.HorizontalPodAutoscaler) error {
-	err := k.client.Delete(ctx, hpa, client.Preconditions{UID: &hpa.UID})
-	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
-		return nil
-	}
-	return err
+	return h.reconcileOptionalResource(ctx, dep, optionalResource{
+		kind:   "autoscaler",
+		name:   GetAutoscalerName(dep),
+		live:   &autoscalingv2.HorizontalPodAutoscaler{},
+		wanted: dep.Spec.Serving.Autoscaling != nil,
+		build:  func() runtime.ApplyConfiguration { return BuildServingAutoscaler(dep) },
+	})
 }
 
 // BuildServingAutoscaler constructs the apply configuration for the OSRMDeployment's
