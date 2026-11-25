@@ -1,0 +1,217 @@
+name: Go Gates
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.claude/**'
+  # No paths-ignore here, deliberately. This workflow's jobs are required status
+  # checks on main, and a required check that never reports is not skipped — it stays
+  # pending, so a documentation-only pull request can never go green. The filter
+  # above still applies to pushes, where these runs are post-merge verification
+  # rather than a gate.
+  pull_request:
+
+permissions: {}
+
+# Cancel a run this one supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Supersede a pull request's own earlier run, but never cancel a run for main:
+  # on main this is the only automatic verification the commit gets.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # GitHub bills every job it starts a whole minute, however short the job is, so all
+  # the Go gates share the single job below. This one exists only to keep that job off
+  # a documentation-only change: it cannot be a `paths-ignore` on `pull_request` (see
+  # above), but a job skipped by an `if` still reports, and a reported skip satisfies a
+  # required status check.
+  changed:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # The commit the change is measured against has to be in the clone.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify the changed paths
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          # The base branch tip for a pull request, the previous tip of the pushed
+          # branch for a push. Either can be missing or unreachable.
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request) base="$PR_BASE_SHA" ;;
+            push)         base="$PUSH_BEFORE_SHA" ;;
+            *)            base="" ;;
+          esac
+
+          # A change we cannot measure counts as a code change: a new branch's all-zero
+          # sha, a commit a force-push took away, an event we do not recognise. Erring
+          # this way costs one job; erring the other way runs no gates at all.
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "Base commit unavailable, treating the change as code"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # HEAD is the pull request's merge commit or the pushed commit, so a two-dot
+          # diff against the base is exactly what this event introduced.
+          changed=$(git diff --name-only "$base" HEAD)
+          echo "Changed paths:"
+          echo "$changed"
+
+          # The same set the push filter above ignores. Everything else is code,
+          # .github/** included — a change to CI has to be run by CI.
+          code=false
+          while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            case "$path" in
+              docs/*|.claude/*|*.md) continue ;;
+            esac
+            echo "Code path, running the gates: $path"
+            code=true
+            break
+          done <<< "$changed"
+
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  # One job for every Go gate. The five jobs this replaces billed a five-minute floor
+  # on every push before any of them did a second of work, each re-cloned the repo and
+  # re-installed the whole toolchain into bin/, and two of them ran `manifests generate`
+  # over again. The steps run cheapest-first, so a failure stops the job while it is
+  # still cheap.
+  go-gates:
+    name: Go gates and manifest scans
+    needs: changed
+    if: needs.changed.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      # The Makefile go-installs every tool into bin/, which is most of this job's
+      # runtime. The key covers the tool versions (Makefile), the custom linter
+      # definition, and go.mod, from which the envtest version is derived. On a key
+      # miss the restore-key brings back the most recent bin/, so only the tools whose
+      # version actually moved are reinstalled.
+      - name: Cache tool binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: ${{ runner.os }}-tools-${{ hashFiles('Makefile', '.custom-gcl.yml', 'go.mod') }}
+          restore-keys: |
+            ${{ runner.os }}-tools-
+
+      # golangci-lint keeps its own analysis cache, separate from the Go build cache
+      # that setup-go restores. Without it every run re-analyses the whole module.
+      - name: Cache golangci-lint analysis
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: ${{ runner.os }}-golangci-${{ hashFiles('go.sum', '.golangci.yml', '.custom-gcl.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-golangci-
+
+      - name: Check linter configuration
+        run: make lint-config
+
+      # Stale generated files are the most common CI failure in this repo, and the
+      # cheapest one to catch: controller-gen runs in seconds, and running it here
+      # fails the job before the linter and the test suite spend their minutes.
+      - name: Check generated files are up to date
+        run: |
+          make manifests generate
+          git diff --exit-code || {
+            echo "::error::Generated files are out of date. Run 'make manifests generate' and commit the result."
+            exit 1
+          }
+
+      - name: Run linter
+        run: make lint
+
+      # `go mod tidy` ran here before every test run and its result was thrown away
+      # with the runner, so a tidy-induced change to the module files was invisible.
+      # Now it fails the job and names the fix instead.
+      - name: Check go.mod and go.sum are tidy
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum || {
+            echo "::error::go.mod/go.sum are not tidy. Run 'go mod tidy' and commit the result."
+            exit 1
+          }
+
+      - name: Running Tests
+        run: make test
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@015f24e6818733317a2da2edd6290ab26238649a # v5.0.7
+        with:
+          files: ./cover.out
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+      # After the upload, so a run that trips the floor has still reported its
+      # coverage: a failing step skips the rest of the job, and the PRs that need the
+      # report most are exactly the ones that would lose it. Reads the profile the test
+      # step wrote.
+      - name: Check coverage floor
+        run: make cover-check
+
+      # Lints the rendered install bundle plus the resources the controller generates at
+      # runtime (Job/PVC/Snapshot), which are built in Go and have no manifest on disk.
+      - name: Run kube-linter
+        run: make kube-linter
+
+      # Complements trivy rather than duplicating it: trivy scans the module graph,
+      # govulncheck scans the toolchain's standard library too, and reports only
+      # vulnerabilities the code actually reaches. Local runs use `make govulncheck`.
+      - name: Run govulncheck
+        run: make govulncheck
+
+      # Scans Go dependencies for known vulnerabilities (and for leaked secrets). Fails
+      # only on vulnerabilities that have a fix available (ignore-unfixed). The action is
+      # SHA-pinned; `version: latest` keeps the Trivy binary (engine + checks) auto-upgraded.
+      # Local runs use `make trivy-scan` with the same flags; the action is used here
+      # because trivy is not on the runner image and this keeps the install off the
+      # Makefile's hands.
+      #
+      # skip-dirs keeps the scanned tree the same as it was when this ran in a job of
+      # its own, on a fresh checkout: by this point in the shared job bin/ holds the
+      # installed toolchain and dist/ holds the rendered manifests, and trivy reads
+      # compiled Go binaries as dependency graphs. Neither directory ships, and neither
+      # is ours to fix.
+      - name: Run Trivy
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          ignore-unfixed: true
+          exit-code: '1'
+          skip-dirs: bin,dist
+          version: latest
