@@ -386,8 +386,10 @@ kubectl -n <ns> patch osrmdeployment <name> --type=merge \
 ```
 
 The autoscaler scales the count straight back down to that ceiling, and every pod above it restores
-a dataset volume only to have it deleted again. Writing `maxReplicas` itself through
-`kubectl scale` is still fine — that is the count the autoscaler writes.
+a dataset volume only to have it deleted again. Scaling *up to* the ceiling stays valid —
+`replicas` equal to `maxReplicas` is the highest count the autoscaler itself writes, so
+`kubectl scale --replicas=<maxReplicas>` is accepted. Lowering the ceiling under the live count is
+rejected by the same rule, so shrink `maxReplicas` and `replicas` in one edit.
 
 Also rejected: `autoscaling` without a CPU request above zero, `maxUnavailable` resolving to zero
 pods (`0`, `"0%"`, `"00%"`), both budget fields at once, neither of them, and a whole number outside
