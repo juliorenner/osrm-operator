@@ -51,7 +51,7 @@ func (s *SnapshotHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 		}
 	}
 
-	key := client.ObjectKey{Name: ds.Name, Namespace: ds.Namespace}
+	key := client.ObjectKey{Name: GetSnapshotName(ds.Name), Namespace: ds.Namespace}
 	snap, exists, err := s.k8s.getSnapshot(ctx, key)
 	if err != nil {
 		return "", fmt.Errorf("retrieving snapshot: %w", err)
