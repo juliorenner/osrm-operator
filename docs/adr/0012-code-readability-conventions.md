@@ -67,3 +67,27 @@ principles each time.
 - The conventions apply to code the repo *writes*, not code it generates (`zz_generated.*`,
   `config/crd/bases/*` stay machine-owned per AGENTS.md).
 - Existing code is not bulk-rewritten to comply; each touch brings the touched unit closer.
+
+## Amendment (2026-11-25): a controller's size is ADR-0013's call, not §1's
+
+§1 asks for functions short enough to read in one pass and files under ~500 lines. ADR-0013 §1 asks
+for one file per controller and one linear `Reconcile` with numbered steps. The two pull against each
+other, and for a controller ADR-0013 wins.
+
+The shipped controllers are over §1's numbers by that design:
+
+| File                                               | Lines | `Reconcile` |
+| -------------------------------------------------- | ----- | ----------- |
+| `internal/controller/osrmdeployment_controller.go` | 660   | 100 lines   |
+| `internal/controller/osrmdataset_controller.go`    | 446   | 142 lines   |
+
+Three rules settle it:
+
+- A controller file and its `Reconcile` are sized by the steps of the pass. §1's line counts do not
+  apply to them.
+- A controller is kept small by moving a helper into the package that owns the concept
+  (ADR-0013 §10), never by splitting the controller into a second file or into per-mode functions.
+- **A reviewer does not file a file-size or function-length finding against a controller file.** The
+  finding worth filing is "this helper belongs in `internal/<domain>`".
+
+§1 holds everywhere else, the domain packages included.

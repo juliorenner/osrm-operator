@@ -80,6 +80,53 @@ The shape the August amendment describes is unchanged, which is the point: both 
 (`BuildServingAutoscaler`, `BuildServingDisruptionBudget`), and both take their names from
 `Get*Name` helpers in the same package. Nothing about the decomposition had to bend to fit them.
 
+## Amendment (2026-11-25): the handler type is named `<Domain>Handler`
+
+The Decision above says each package "exposes a `Handler`" with a `New(client, scheme)` constructor.
+The shipped code names the type after its domain, and each constructor takes what that domain needs:
+
+| Package             | Exported type     | Constructor                                   |
+| ------------------- | ----------------- | --------------------------------------------- |
+| `internal/storage`  | `StorageHandler`  | `New(client, scheme)`                         |
+| `internal/compiler` | `CompilerHandler` | `New(client, uncached client.Reader, scheme)` |
+| `internal/snapshot` | `SnapshotHandler` | `New(client, scheme)`                         |
+| `internal/serving`  | `ServingHandler`  | `New(client)`                                 |
+| `internal/upgrade`  | `UpgradeHandler`  | `New(resolver, clock)`                        |
+| `internal/dataset`  | `Handler`         | `New(client, scheme)`                         |
+
+The rule is the domain-qualified name. Six packages all exporting `Handler` would make the name
+answer nothing when searched, and ADR-0012 §2 asks for names a project-wide search answers. The
+constructor keeps the name `New`; its arguments are that package's own dependencies, injected at
+construction (ADR-0012 §7), not a fixed pair.
+
+`internal/dataset` still exports the bare `Handler`. It is the one outlier, and a later code PR
+renames it to `DatasetHandler`.
+
+The "copy-pasteable" consequence above has one exception: a derivation two packages both need lives
+in one place instead of being copied into each. Two are copied today — the on-disk dataset basename
+`<region-leaf>-<sourceDate>` (the compile scripts in `internal/compiler`, `DatasetBasename` in
+`internal/serving`, and `path.Base(region)` inside the resolver in `internal/upgrade`) and the dated
+Geofabrik extract URL (`internal/compiler`'s download script and `internal/upgrade`'s resolver) —
+and a later code PR gives each one owner.
+
+## Amendment (2026-11-25): one file per owned object
+
+This ADR fixes the handler shape and says nothing about file layout. That was enough while a package
+owned one object. `internal/serving` owns four, and it is organised two ways at once:
+
+| Objects                 | Layout    | Files                                     |
+| ----------------------- | --------- | ----------------------------------------- |
+| Deployment, Service     | by layer  | `handler.go`, `kubernetes.go`, `utils.go` |
+| HorizontalPodAutoscaler | by object | `autoscaler.go`                           |
+| PodDisruptionBudget     | by object | `disruption_budget.go`                    |
+
+The rule for the next object is **one file per owned object**. That file holds the object's handler
+method, its `k8sHandler` reads and writes, and its pure `Build*` func, with its tests beside it under
+the same basename. Reading or changing one object then means reading one file.
+
+The by-layer files are the older shape, not a second allowed one. A later code PR brings the
+Deployment and the Service into the same layout.
+
 ## References
 
 - `internal/storage/`, `internal/compiler/`, `internal/snapshot/` (`handler.go`, `kubernetes.go`).

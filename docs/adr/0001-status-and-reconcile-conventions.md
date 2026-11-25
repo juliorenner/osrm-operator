@@ -115,6 +115,13 @@ names the fix (`CompileOOMKilled` says to raise `limits.memory`), and it is pers
 pod is deleted. A cluster with no log collector gets one hour; that was accepted knowingly in
 exchange for not holding a region-sized disk for a week.
 
+## Amendment (2026-11-25): `terminalRequeueAfter` is renamed `blockedPollInterval`
+
+A later code PR renames the constant this ADR calls `terminalRequeueAfter` (also named in ADR-0008)
+to `blockedPollInterval`: `isTerminal` means "Finished, never retried", while the constant only ever
+paces the human-fixable states `isTerminal` returns false for. The interval and its use do not
+change.
+
 ## References
 
 - `internal/controller/osrmdataset_controller.go` (`Reconcile`, `setReady`, `isTerminal`, the deferred patch).
