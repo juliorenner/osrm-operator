@@ -9,9 +9,7 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -167,74 +165,4 @@ func (h *ServingHandler) apply(ctx context.Context, dep *osrmv1alpha1.OSRMDeploy
 	}
 
 	return deploy, nil
-}
-
-// RolloutComplete checks the same conditions `kubectl rollout status` waits for.
-// Availability alone is not enough: with maxUnavailable 0, old pods keep
-// AvailableReplicas at the desired count for the whole rollout, so a dataset swap
-// can look done while pods still serve the old dataset. So every replica must be
-// on the new template (UpdatedReplicas) and no old pod may be left (Replicas ==
-// desired). Nil-safe: no Deployment means nothing has rolled out.
-func RolloutComplete(deploy *appsv1.Deployment) bool {
-	if deploy == nil {
-		return false
-	}
-	desired := DesiredReplicas(deploy)
-	return deploy.Status.ObservedGeneration >= deploy.Generation &&
-		deploy.Status.UpdatedReplicas >= desired &&
-		deploy.Status.Replicas == desired &&
-		deploy.Status.AvailableReplicas >= desired
-}
-
-// RolloutStalled reports whether the current rollout was given up on. A stale
-// "timed out" condition from an earlier rollout can survive until new pods appear,
-// so it only counts once the Deployment has seen the new template and at least one
-// of its pods exists. Available replicas are ignored on purpose: a stalled rollout
-// still has old pods available, which is exactly why the deployment stays Ready
-// while stuck. Nil-safe: the serving Deployment is absent until the first apply.
-func RolloutStalled(deploy *appsv1.Deployment) bool {
-	if deploy == nil {
-		return false
-	}
-	if deploy.Status.ObservedGeneration < deploy.Generation || deploy.Status.UpdatedReplicas == 0 {
-		return false
-	}
-	cond := progressingCondition(deploy)
-	return cond != nil &&
-		cond.Status == corev1.ConditionFalse &&
-		cond.Reason == progressDeadlineExceededReason
-}
-
-// progressingCondition returns the Deployment's Progressing condition, or nil. One
-// owner for the lookup, so the stall predicate and the message explaining it can never
-// end up matching different conditions.
-func progressingCondition(deploy *appsv1.Deployment) *appsv1.DeploymentCondition {
-	for i := range deploy.Status.Conditions {
-		if deploy.Status.Conditions[i].Type == appsv1.DeploymentProgressing {
-			return &deploy.Status.Conditions[i]
-		}
-	}
-	return nil
-}
-
-// RolloutProgress returns the Deployment's own Progressing reason and message, so a
-// caller can relay why a rollout is not advancing instead of inventing a cause. Both
-// are empty when the Deployment or the condition is absent. The Deployment controller
-// only ever reports a timeout notice here (e.g. `ReplicaSet "x" has timed out
-// progressing.`), never a root cause — the pod events carry that.
-func RolloutProgress(deploy *appsv1.Deployment) (reason, message string) {
-	if deploy == nil {
-		return "", ""
-	}
-	if cond := progressingCondition(deploy); cond != nil {
-		return cond.Reason, cond.Message
-	}
-	return "", ""
-}
-
-// DesiredReplicas returns the Deployment's desired replica count, defaulting a nil
-// spec.replicas exactly as the API server would. Single owner of that default so
-// rollout completion and availability messages can never disagree on "desired".
-func DesiredReplicas(deploy *appsv1.Deployment) int32 {
-	return ptr.Deref(deploy.Spec.Replicas, defaultReplicas)
 }
