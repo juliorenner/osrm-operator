@@ -13,8 +13,7 @@ import (
 )
 
 // ErrSnapshotClassNotFound means the dataset names a VolumeSnapshotClass that does not
-// exist. It is terminal and human-fixable — the controller surfaces it as a condition
-// and requeues to recover once the class is created.
+// exist. Not terminal: the controller reports it and polls until the class exists.
 var ErrSnapshotClassNotFound = errors.New("volume snapshot class not found")
 
 // ErrSnapshotConflict means a VolumeSnapshot with the dataset's name already exists but is
