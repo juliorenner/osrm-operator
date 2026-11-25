@@ -32,6 +32,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	runtimeconfig "sigs.k8s.io/controller-runtime/pkg/config"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -135,12 +136,72 @@ func seedServableDeployment(dep *osrmv1alpha1.OSRMDeployment, owned ...client.Ob
 // kind under test and run
 // `go test ./internal/controller/ -run TestControllers -count=1 -args -ginkgo.focus=recreate`.
 func quiesceDeployment(dep *osrmv1alpha1.OSRMDeployment) {
-	resourceVersion := func() string {
+	// Wait until the object exists and has been through a pass at all.
+	Eventually(func() string {
 		fetched := &osrmv1alpha1.OSRMDeployment{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(dep), fetched)).To(Succeed())
 		return fetched.ResourceVersion
+	}, 30*time.Second, 200*time.Millisecond).ShouldNot(BeEmpty())
+
+	// Then wait for the controller itself to go idle. A settled resourceVersion is not
+	// enough: an event on an owned object enqueues a pass that writes nothing to the CR,
+	// so the CR can look still while work is queued — and a pass landing after the
+	// delete below would recreate the object and let a watch spec pass with no watch at
+	// all.
+	//
+	// Three readings, because no one of them is sufficient. The reconcile counter only
+	// moves when a pass RETURNS, so a pass already running is invisible to it for its
+	// whole duration; active workers catch exactly that. Queue depth catches work that
+	// has been enqueued but not yet picked up. And the counter has to hold still for a
+	// window wide enough that a pass starting right after the readings would have been
+	// seen. All three come from controller-runtime's own registry, and the manager under
+	// test shares this process, so these are its live numbers rather than a proxy.
+	Eventually(func(g Gomega) {
+		g.Expect(deploymentActiveWorkers()).To(BeZero(), "a reconcile is still running")
+		g.Expect(deploymentQueueDepth()).To(BeZero(), "work is still queued")
+		before := deploymentReconcileCount()
+		g.Consistently(func() float64 {
+			return deploymentReconcileCount() + deploymentActiveWorkers() + deploymentQueueDepth()
+		}, 3*time.Second, 200*time.Millisecond).Should(Equal(before))
+	}, 60*time.Second, time.Second).Should(Succeed())
+}
+
+// deploymentReconcileCount is how many passes the OSRMDeployment controller has
+// finished, summed over result labels.
+func deploymentReconcileCount() float64 {
+	return deploymentMetric("controller_runtime_reconcile_total")
+}
+
+// deploymentActiveWorkers is how many passes are running right now. The reconcile
+// counter cannot see these: it only moves when a pass returns.
+func deploymentActiveWorkers() float64 {
+	return deploymentMetric("controller_runtime_active_workers")
+}
+
+// deploymentQueueDepth is how many items are waiting to be picked up, summed over the
+// queue's priority bands.
+func deploymentQueueDepth() float64 {
+	return deploymentMetric("workqueue_depth")
+}
+
+// deploymentMetric sums every sample of name that carries controller=osrmdeployment,
+// whether it is a counter or a gauge.
+func deploymentMetric(name string) float64 {
+	families, err := ctrlmetrics.Registry.Gather()
+	Expect(err).NotTo(HaveOccurred())
+	total := 0.0
+	for _, family := range families {
+		if family.GetName() != name {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() != "controller" || label.GetValue() != "osrmdeployment" {
+					continue
+				}
+				total += metric.GetCounter().GetValue() + metric.GetGauge().GetValue()
+			}
+		}
 	}
-	Eventually(resourceVersion, 30*time.Second, 200*time.Millisecond).ShouldNot(BeEmpty())
-	settled := resourceVersion()
-	Consistently(resourceVersion, 3*time.Second, 300*time.Millisecond).Should(Equal(settled))
+	return total
 }
