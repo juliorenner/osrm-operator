@@ -32,6 +32,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	runtimeconfig "sigs.k8s.io/controller-runtime/pkg/config"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -135,12 +136,43 @@ func seedServableDeployment(dep *osrmv1alpha1.OSRMDeployment, owned ...client.Ob
 // kind under test and run
 // `go test ./internal/controller/ -run TestControllers -count=1 -args -ginkgo.focus=recreate`.
 func quiesceDeployment(dep *osrmv1alpha1.OSRMDeployment) {
-	resourceVersion := func() string {
+	// Wait until the object exists and has been through a pass at all.
+	Eventually(func() string {
 		fetched := &osrmv1alpha1.OSRMDeployment{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(dep), fetched)).To(Succeed())
 		return fetched.ResourceVersion
+	}, 30*time.Second, 200*time.Millisecond).ShouldNot(BeEmpty())
+
+	// Then wait for the controller itself to go idle. A settled resourceVersion is not
+	// enough: an event on an owned object enqueues a pass that writes nothing to the CR,
+	// so the CR can look still while work is queued — and a pass landing after the
+	// delete below would recreate the object and let a watch spec pass with no watch at
+	// all. The reconcile counter is the controller's own work, not a proxy for it; the
+	// manager under test shares this process, so the registry is the live one.
+	Eventually(func(g Gomega) {
+		before := deploymentReconcileCount()
+		g.Consistently(deploymentReconcileCount, time.Second, 200*time.Millisecond).
+			Should(Equal(before))
+	}, 30*time.Second, time.Second).Should(Succeed())
+}
+
+// deploymentReconcileCount is how many passes the OSRMDeployment controller has run,
+// summed over result labels, read from controller-runtime's own registry.
+func deploymentReconcileCount() float64 {
+	families, err := ctrlmetrics.Registry.Gather()
+	Expect(err).NotTo(HaveOccurred())
+	total := 0.0
+	for _, family := range families {
+		if family.GetName() != "controller_runtime_reconcile_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "controller" && label.GetValue() == "osrmdeployment" {
+					total += metric.GetCounter().GetValue()
+				}
+			}
+		}
 	}
-	Eventually(resourceVersion, 30*time.Second, 200*time.Millisecond).ShouldNot(BeEmpty())
-	settled := resourceVersion()
-	Consistently(resourceVersion, 3*time.Second, 300*time.Millisecond).Should(Equal(settled))
+	return total
 }

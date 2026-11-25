@@ -187,6 +187,25 @@ func TestLatestSourceDate_AcceptsARedirectThatKeepsTheDatedFile(t *testing.T) {
 	}
 }
 
+// A 3xx that is not a redirect says nothing about the file, even when it carries a
+// Location naming it: 304 answers a conditional request and 300 offers a choice.
+func TestLatestSourceDate_RejectsANonRedirect3xxNamingTheDatedFile(t *testing.T) {
+	for _, status := range []int{http.StatusNotModified, http.StatusMultipleChoices} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			u := newUpstream(t, status)
+			u.redirectTo = func(reqPath string) string { return u.URL + "/mirror" + reqPath }
+
+			_, err := newResolver(u, frozenNow).LatestSourceDate(context.Background(), region)
+			if err == nil {
+				t.Fatal("a non-redirect 3xx must not count as a hit")
+			}
+			if badURL := u.URL + extractPath(today); !strings.Contains(err.Error(), badURL) {
+				t.Errorf("err = %q, want it to name %s", err, badURL)
+			}
+		})
+	}
+}
+
 // A relative Location is resolved against the request before the file names are
 // compared, because RFC 7231 permits one and Geofabrik is free to send it.
 func TestLatestSourceDate_AcceptsARelativeRedirectToTheDatedFile(t *testing.T) {

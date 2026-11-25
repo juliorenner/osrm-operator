@@ -137,7 +137,12 @@ func (r *GeofabrikResolver) probe(ctx context.Context, url string) (bool, error)
 // immutable extract, while a bounce to a rolling "-latest" file fails to match and
 // stays an error.
 func redirectsToSameFile(resp *http.Response) bool {
-	if resp.StatusCode/100 != 3 {
+	// A redirect, not merely a 3xx: 304 and 300 can both carry a Location, and neither
+	// says the file is there.
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
 		return false
 	}
 	target, err := resp.Location()
