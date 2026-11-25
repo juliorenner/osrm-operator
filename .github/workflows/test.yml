@@ -8,11 +8,12 @@ on:
       - 'docs/**'
       - '**/*.md'
       - '.claude/**'
+  # No paths-ignore here, deliberately. This workflow's job is a required status
+  # check on main, and a required check that never reports is not skipped — it stays
+  # pending, so a documentation-only pull request can never go green. The filter
+  # above still applies to pushes, where these runs are post-merge verification
+  # rather than a gate.
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - '.claude/**'
 
 permissions: {}
 
