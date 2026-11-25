@@ -133,8 +133,8 @@ func TestLatestSourceDate_ReportsNoSnapshotAfterTheWholeWindow(t *testing.T) {
 	r.ProbeDays = probeDays
 
 	_, err := r.LatestSourceDate(context.Background(), region)
-	if !errors.Is(err, ErrNoSnapshotFound) {
-		t.Fatalf("err = %v, want ErrNoSnapshotFound", err)
+	if !errors.Is(err, ErrNoExtractFound) {
+		t.Fatalf("err = %v, want ErrNoExtractFound", err)
 	}
 	if n := len(u.recorded()); n != probeDays {
 		t.Fatalf("requests = %d, want %d", n, probeDays)

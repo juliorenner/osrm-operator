@@ -49,7 +49,6 @@ const (
 
 const (
 	// RetryInterval is how often a failed check is retried inside its retry window.
-	// It equals the controller's terminal poll so both cadences read the same.
 	RetryInterval = 5 * time.Minute
 
 	// retryWindow bounds the retries after a slot; then the check waits for the
@@ -59,10 +58,10 @@ const (
 	// wakeSlack keeps a requeue from waking a hair before the slot it targets.
 	wakeSlack = 100 * time.Millisecond
 
-	// checkBudget bounds one whole check, all probes included: ten probes at ten
-	// seconds each fit, so a slow but reachable upstream still reaches an older
-	// date that exists.
-	checkBudget = 2 * time.Minute
+	// checkBudget bounds one whole check: every probe of the window fits, so a
+	// slow but reachable upstream still reaches an older date that exists. The
+	// slack covers the dialling and bookkeeping between probes.
+	checkBudget = DefaultProbeDays*ProbeTimeout + 20*time.Second
 )
 
 var errNoSlot = errors.New("schedule has no slot within the next five years")
@@ -81,13 +80,13 @@ type UpgradeOutcome struct {
 // UpgradeHandler owns the tracking step: which date to build and when to ask
 // upstream again.
 type UpgradeHandler struct {
-	Resolver Resolver
-	Clock    clock.Clock
+	resolver Resolver
+	clock    clock.Clock
 }
 
 // New returns a handler that resolves dates with resolver and reads time from c.
 func New(resolver Resolver, c clock.Clock) *UpgradeHandler {
-	return &UpgradeHandler{Resolver: resolver, Clock: c}
+	return &UpgradeHandler{resolver: resolver, clock: c}
 }
 
 // Reconcile decides the effective date for this pass and runs a check when one
@@ -96,7 +95,7 @@ func (h *UpgradeHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 	if dep.Spec.Dataset.SourceDate != "" {
 		return UpgradeOutcome{Phase: UpgradePinned}, nil
 	}
-	now := h.Clock.Now()
+	now := h.clock.Now()
 	upgrade := dep.Status.Upgrade
 	upgrade.SourceDate = max(upgrade.SourceDate, dep.Status.Served.SourceDate)
 
@@ -260,7 +259,7 @@ func (h *UpgradeHandler) check(ctx context.Context, dep *osrmv1alpha1.OSRMDeploy
 func (h *UpgradeHandler) resolve(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkBudget)
 	defer cancel()
-	return h.Resolver.LatestSourceDate(ctx, dep.Spec.Dataset.Region)
+	return h.resolver.LatestSourceDate(ctx, dep.Spec.Dataset.Region)
 }
 
 // phaseWhileWaiting is the phase of a pass that runs no check: the last verdict
@@ -299,7 +298,7 @@ func retryPending(upgrade osrmv1alpha1.UpgradeStatus, now time.Time) (time.Time,
 // retryable is true for a transport or status failure still inside the retry
 // window of its slot. A missing file is never retried before the next slot.
 func retryable(err error, slot, now time.Time) bool {
-	return !errors.Is(err, ErrNoSnapshotFound) && now.Before(slot.Add(retryWindow))
+	return !errors.Is(err, ErrNoExtractFound) && now.Before(slot.Add(retryWindow))
 }
 
 func scheduledSlot(dep *osrmv1alpha1.OSRMDeployment, now time.Time) (time.Time, bool) {
