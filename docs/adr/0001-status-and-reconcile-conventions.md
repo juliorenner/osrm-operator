@@ -118,9 +118,10 @@ exchange for not holding a region-sized disk for a week.
 ## Amendment (2026-11-25): `terminalRequeueAfter` is renamed `blockedPollInterval`
 
 A later code PR renames the constant this ADR calls `terminalRequeueAfter` (also named in ADR-0008)
-to `blockedPollInterval`: `isTerminal` means "Finished, never retried", while the constant only ever
-paces the human-fixable states `isTerminal` returns false for. The interval and its use do not
-change.
+to `blockedPollInterval`: `isTerminal` means "Finished, never retried", and the constant paces no
+such state. Both controllers share it — the human-fixable `OSRMDataset` states `isTerminal` returns
+false for, and the `OSRMDeployment` blocker states that `isTerminal`, an `OSRMDataset`-only
+classifier, never sees. The interval and its use do not change.
 
 ## References
 
