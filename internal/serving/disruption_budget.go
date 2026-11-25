@@ -106,9 +106,12 @@ func (k *k8sHandler) deleteDisruptionBudget(ctx context.Context,
 // the pods of this deployment and no OSRM pods of another region.
 //
 // AlwaysAllow, because a serving pod is deliberately unready for as long as the
-// startup probe allows while it restores its snapshot: under the API default a drain
-// would block for that whole window, per pod, for pods carrying no traffic. Pods that
-// ARE serving stay protected under either policy.
+// startup probe allows while it restores its snapshot: under the API default,
+// IfHealthyBudget, a drain would block for that whole window, per pod, for pods
+// carrying no traffic — but only while the budget is already unmet, so a first
+// deploy, a multi-pod scale-up, or any moment a pod is already down. A routine
+// rollout is not one of those. Pods that ARE serving stay protected under either
+// policy.
 //
 // Exactly one of minAvailable and maxUnavailable is emitted, whichever the spec
 // carries: the API rejects a budget that sets both, and admission already enforces

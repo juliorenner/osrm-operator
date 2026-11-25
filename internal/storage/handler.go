@@ -87,8 +87,11 @@ func (s *StorageHandler) DeleteBuildPVC(ctx context.Context, ds *osrmv1alpha1.OS
 // validateBuildPVC reports the first way an existing PVC cannot serve this dataset's
 // build (ADR-0008: drift is reported, never patched).
 func validateBuildPVC(pvc *corev1.PersistentVolumeClaim, ds *osrmv1alpha1.OSRMDataset) error {
-	if got := ptr.Deref(pvc.Spec.StorageClassName, ""); got != ds.Spec.Storage.StorageClassName {
-		return fmt.Errorf("storageClassName mismatch: got %q, want %q", got, ds.Spec.Storage.StorageClassName)
+	// An unset class is never a match, not even against an empty requested class: nil
+	// means "the cluster's default class", an empty string means "no class at all".
+	gotClass := ptr.Deref(pvc.Spec.StorageClassName, "")
+	if pvc.Spec.StorageClassName == nil || gotClass != ds.Spec.Storage.StorageClassName {
+		return fmt.Errorf("storageClassName mismatch: got %q, want %q", gotClass, ds.Spec.Storage.StorageClassName)
 	}
 
 	got := pvc.Spec.Resources.Requests[corev1.ResourceStorage]

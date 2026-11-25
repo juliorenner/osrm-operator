@@ -19,9 +19,13 @@ import (
 // It reports a conflict instead of writing when an autoscaler of the generated name
 // exists that this OSRMDeployment does not control.
 //
-// A conflict this step sees is reported, not returned as an error: the Deployment and
+// A conflict this read SEES is reported, not returned as an error: the Deployment and
 // the Service are already reconciled by the time it runs, so a foreign object holding
 // this name must not hold up a dataset swap or the status that follows (ADR-0011).
+// One case escapes that, and is accepted: a foreign object created after the cached
+// read is not seen, the unforced apply is rejected as an apply conflict, and the pass
+// fails like any other failed write. It self-corrects once the cache catches up, and
+// it is the window ADR-0011 already accepts for the Deployment and the Service.
 //
 // With the block unset there is nothing to contend over, so a foreign autoscaler is
 // left alone and reported as nothing. Only the delete is guarded, so an autoscaler the

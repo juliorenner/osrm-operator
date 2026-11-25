@@ -23,6 +23,9 @@ const (
 	testUID          = "test-uid"
 	defaultNamespace = "default"
 	testStorageClass = "standard"
+
+	// storageClassErrMatch is the substring every storage-class drift error carries.
+	storageClassErrMatch = "storageClassName"
 )
 
 func testScheme(t *testing.T) *runtime.Scheme {
@@ -313,14 +316,27 @@ func TestValidateBuildPVC(t *testing.T) {
 			pvc:      newTestPVCNoStorageClass("10Gi", corev1.ReadWriteOnce),
 			ds:       newOSRMDataset(),
 			wantErr:  true,
-			errMatch: "storageClassName",
+			errMatch: storageClassErrMatch,
+		},
+		{
+			name:     "storageClassName nil on PVC, dataset requests the empty class",
+			pvc:      newTestPVCNoStorageClass("10Gi", corev1.ReadWriteOnce),
+			ds:       datasetRequestingStorageClass(""),
+			wantErr:  true,
+			errMatch: storageClassErrMatch,
 		},
 		{
 			name:     "storageClassName mismatch",
 			pvc:      newTestPVC("premium", "10Gi", corev1.ReadWriteOnce),
 			ds:       newOSRMDataset(),
 			wantErr:  true,
-			errMatch: "storageClassName",
+			errMatch: storageClassErrMatch,
+		},
+		{
+			name:    "storageClassName set to the empty class on both sides - success",
+			pvc:     newTestPVC("", "10Gi", corev1.ReadWriteOnce),
+			ds:      datasetRequestingStorageClass(""),
+			wantErr: false,
 		},
 		{
 			name:     "size too small",
@@ -419,6 +435,15 @@ func ownedPVC(ds *osrmv1alpha1.OSRMDataset, size string, accessModes ...corev1.P
 		Controller: new(true),
 	}}
 	return pvc
+}
+
+// datasetRequestingStorageClass builds a dataset asking for the named storage class.
+// The empty string is a legal request — storageClassName is required but carries no
+// minLength — and it means "no class at all", which no nil-class PVC satisfies.
+func datasetRequestingStorageClass(storageClassName string) *osrmv1alpha1.OSRMDataset {
+	ds := newOSRMDataset()
+	ds.Spec.Storage.StorageClassName = storageClassName
+	return ds
 }
 
 func newOSRMDataset() *osrmv1alpha1.OSRMDataset {

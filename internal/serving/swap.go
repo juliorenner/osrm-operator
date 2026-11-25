@@ -95,8 +95,9 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 //
 // A replica count written through the scale subresource moves the generation too, so
 // an autoscaler re-arms an abandoned swap with no human behind it. That is an accepted
-// cost of putting the autoscaler on the CR (ADR-0011): the retried swap stalls and
-// reverts once per progress deadline, and traffic stays up throughout.
+// cost of putting the autoscaler on the CR rather than on the Deployment
+// (Proposal 0006): the retried swap stalls and reverts once per progress deadline,
+// and traffic stays up throughout.
 //
 // Single owner of that encoding: the controller writes the condition and reads this
 // for the message it keeps.

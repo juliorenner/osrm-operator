@@ -83,15 +83,16 @@ const (
 	// against backoffLimit and is retried as transient.
 	sourceNotFoundExitCode int32 = 44
 
-	// oomKilledExitCode is the exit code of a container killed with SIGKILL
-	// (128+9). Either signal means a memory-limit kill: see
-	// oomKilledTerminationReason.
+	// oomKilledExitCode is 128+9: a container killed with SIGKILL. It names the
+	// signal, not what sent it, so it is a fallback rather than proof of an OOM
+	// kill — it is treated as one for the runtimes that stamp reason "Error"
+	// instead of oomKilledTerminationReason.
 	oomKilledExitCode int32 = 137
 
 	// oomKilledTerminationReason is the container termination reason the kubelet
-	// stamps for a memory-limit kill. Failure attribution accepts either this
-	// reason or a bare oomKilledExitCode: cgroup-v1 nodes and some runtimes
-	// report reason "Error" with exit code 137 for the same kill.
+	// stamps for a memory-limit kill, and the one reliable sign of one. Failure
+	// attribution accepts this reason or a bare oomKilledExitCode: cgroup-v1 nodes
+	// and some runtimes report reason "Error" with exit code 137 for the same kill.
 	oomKilledTerminationReason = "OOMKilled"
 )
 

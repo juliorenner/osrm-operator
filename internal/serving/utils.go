@@ -40,8 +40,9 @@ const (
 	mmapFlag      = "--mmap=true"
 
 	// servingPort is the port osrm-routed listens on; servicePort is the
-	// stable port the Service exposes in front of it. servingPortName names both
-	// ends, so the Service's targetPort and the container port agree.
+	// stable port the Service exposes in front of it. The Service's targetPort
+	// and the container port agree because both are set from servingPort;
+	// servingPortName only labels the two port entries.
 	servingPort     int32 = 5000
 	servicePort     int32 = 80
 	servingPortName       = "http"

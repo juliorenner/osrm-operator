@@ -214,8 +214,9 @@ type ServingSpec struct {
 	// Tolerations lets the serving pods schedule onto matching tainted nodes,
 	// with standard pod toleration semantics. Serving config, like
 	// nodeSelector: an edit rolls in place, never a rebuild or dataset swap.
-	// At most 16 entries, each with an operator of Exists or Equal and an
-	// effect of NoSchedule, PreferNoSchedule or NoExecute.
+	// At most 16 entries. Both operator and effect may be omitted; when an
+	// entry sets operator it must be Exists or Equal, and when it sets effect
+	// it must be NoSchedule, PreferNoSchedule or NoExecute.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.operator) || t.operator in ['Exists', 'Equal'])",message="toleration operator must be Exists or Equal"
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"

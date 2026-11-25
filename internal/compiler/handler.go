@@ -206,7 +206,8 @@ func classifyFailedPod(pod *corev1.Pod) JobPhase {
 		term.ExitCode == sourceNotFoundExitCode {
 		return JobSourceNotFound
 	}
-	// Either signal means a memory-limit kill: see oomKilledTerminationReason.
+	// The OOMKilled reason, or exit 137 as the fallback for the runtimes that
+	// report reason "Error" for the same kill: see oomKilledExitCode.
 	if term := containerTermination(pod.Status.ContainerStatuses, compileContainerName); term != nil &&
 		(term.Reason == oomKilledTerminationReason || term.ExitCode == oomKilledExitCode) {
 		return JobCompileOOMKilled

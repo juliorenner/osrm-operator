@@ -39,8 +39,9 @@ type BuildJobSpec struct {
 	// markers of its own.
 
 	// Tolerations lets the compile Job's pod schedule onto matching tainted
-	// nodes, with standard pod toleration semantics. At most 16 entries, each
-	// with an operator of Exists or Equal and an effect of NoSchedule,
+	// nodes, with standard pod toleration semantics. At most 16 entries. Both
+	// operator and effect may be omitted; when an entry sets operator it must
+	// be Exists or Equal, and when it sets effect it must be NoSchedule,
 	// PreferNoSchedule or NoExecute.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.operator) || t.operator in ['Exists', 'Equal'])",message="toleration operator must be Exists or Equal"

@@ -200,8 +200,9 @@ spec:
                       tolerations:
                         description: |-
                           Tolerations lets the compile Job's pod schedule onto matching tainted
-                          nodes, with standard pod toleration semantics. At most 16 entries, each
-                          with an operator of Exists or Equal and an effect of NoSchedule,
+                          nodes, with standard pod toleration semantics. At most 16 entries. Both
+                          operator and effect may be omitted; when an entry sets operator it must
+                          be Exists or Equal, and when it sets effect it must be NoSchedule,
                           PreferNoSchedule or NoExecute.
                         items:
                           description: |-
@@ -1461,8 +1462,9 @@ spec:
                       Tolerations lets the serving pods schedule onto matching tainted nodes,
                       with standard pod toleration semantics. Serving config, like
                       nodeSelector: an edit rolls in place, never a rebuild or dataset swap.
-                      At most 16 entries, each with an operator of Exists or Equal and an
-                      effect of NoSchedule, PreferNoSchedule or NoExecute.
+                      At most 16 entries. Both operator and effect may be omitted; when an
+                      entry sets operator it must be Exists or Equal, and when it sets effect
+                      it must be NoSchedule, PreferNoSchedule or NoExecute.
                     items:
                       description: |-
                         The pod this Toleration is attached to tolerates any taint that matches
