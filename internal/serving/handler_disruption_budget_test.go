@@ -531,3 +531,231 @@ func TestReconcileDisruptionBudgetErrors(t *testing.T) {
 		})
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Gaps a mutation pass found: the guard's strength, the step's place in the pass,
+// and its independence from the autoscaler. The autoscaler has the same three
+// tables; these are their budget twins.
+// ---------------------------------------------------------------------------
+
+// foreignDisruptionBudgetControlledBy holds the generated name under a controller
+// reference carrying uid: the same kind and name as this deployment, a different
+// identity. It is what an OSRMDeployment deleted with an orphan cascade and then
+// recreated leaves behind, and the shape a guard that asked only "does this have a
+// controller" would wrongly read as the operator's own.
+func foreignDisruptionBudgetControlledBy(dep *osrmv1alpha1.OSRMDeployment,
+	uid types.UID) *policyv1.PodDisruptionBudget {
+	pdb := foreignDisruptionBudget(dep)
+	pdb.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: osrmv1alpha1.GroupVersion.String(),
+		Kind:       ownerKind,
+		Name:       dep.Name,
+		UID:        uid,
+		Controller: ptr.To(true),
+	}}
+	return pdb
+}
+
+// foreignDisruptionBudgetMerelyOwned carries this deployment's own UID, but on a
+// plain owner reference rather than a controller one. Ownership means the controller
+// reference, so this object is still not the operator's to write or remove.
+func foreignDisruptionBudgetMerelyOwned(dep *osrmv1alpha1.OSRMDeployment) *policyv1.PodDisruptionBudget {
+	pdb := foreignDisruptionBudgetControlledBy(dep, dep.UID)
+	pdb.OwnerReferences[0].Controller = ptr.To(false)
+	return pdb
+}
+
+// Ownership is the controller reference and nothing weaker. Each shape below holds
+// the generated name without being the operator's, so with the block set the pass
+// must refuse to write it, and with the block unset it must refuse to remove it. The
+// middle shape matters most: it carries a controller reference of this very kind and
+// name, so a guard that stopped at "has a controller" would adopt it, and would
+// delete someone else's object when the block went away.
+func TestReconcileDisruptionBudgetOwnershipIsTheControllerReference(t *testing.T) {
+	for _, shape := range []struct {
+		name string
+		pdb  func(*osrmv1alpha1.OSRMDeployment) *policyv1.PodDisruptionBudget
+	}{
+		{"no owner at all", foreignDisruptionBudget},
+		{"controller reference of another incarnation", func(
+			dep *osrmv1alpha1.OSRMDeployment) *policyv1.PodDisruptionBudget {
+			return foreignDisruptionBudgetControlledBy(dep, "a-previous-incarnation")
+		}},
+		{"our UID, but not as controller", foreignDisruptionBudgetMerelyOwned},
+	} {
+		for _, blockSet := range []bool{true, false} {
+			name := shape.name + "/block unset"
+			if blockSet {
+				name = shape.name + "/block set"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx := context.Background()
+				dep, ds, live := servingDep(t)
+				if blockSet {
+					enableDisruptionBudget(dep)
+				}
+				foreign := shape.pdb(dep)
+
+				h := setup(t, dep, ds, live, foreign)
+
+				outcome := reconcileOutcome(t, h, dep, ds)
+
+				// A conflict is reported only while the operator actually wants a
+				// budget; with the block unset, whose object holds the name is not
+				// this deployment's concern.
+				if outcome.DisruptionBudgetConflict != blockSet {
+					t.Errorf("DisruptionBudgetConflict = %v, want %v",
+						outcome.DisruptionBudgetConflict, blockSet)
+				}
+
+				// Present and as seeded: neither written over nor deleted, never adopted.
+				got := requireDisruptionBudget(ctx, t, h, dep)
+				if budgetBound(got.Spec.MinAvailable) != foreignBudgetBound {
+					t.Errorf("foreign budget was written to: %+v", got.Spec)
+				}
+				if metav1.IsControlledBy(got, dep) {
+					t.Error("foreign budget must not be adopted")
+				}
+			})
+		}
+	}
+}
+
+// A swap rollout is the window the budget exists for, so the step runs on every pass
+// that writes anything, whatever the swap is doing.
+func TestReconcileDisruptionBudgetRunsThroughEverySwapState(t *testing.T) {
+	for _, swapState := range []struct {
+		name  string
+		build func(*testing.T, *osrmv1alpha1.OSRMDeployment) (
+			objs []client.Object, target *osrmv1alpha1.OSRMDataset)
+	}{
+		{"rolling out a new target over a served one", func(t *testing.T,
+			dep *osrmv1alpha1.OSRMDeployment) ([]client.Object, *osrmv1alpha1.OSRMDataset) {
+			served := builtDatasetNamed(dep, "served-before-the-swap")
+			target := builtDatasetNamed(dep, dataset.GetTargetDatasetName(dep))
+			dep.Status.Served.Dataset = served.Name
+			return []client.Object{served, target,
+				liveDeployment(t, dep, served, incompleteRollout)}, target
+		}},
+		{"reverting after a given-up swap", func(t *testing.T,
+			dep *osrmv1alpha1.OSRMDeployment) ([]client.Object, *osrmv1alpha1.OSRMDataset) {
+			served := builtDatasetNamed(dep, "served-before-the-swap")
+			target := builtDatasetNamed(dep, dataset.GetTargetDatasetName(dep))
+			withSwapFailed(dep)
+			dep.Status.Served.Dataset = served.Name
+			return []client.Object{served, target,
+				liveDeployment(t, dep, served, stalledRollout)}, target
+		}},
+		{"no target, holding the served dataset", func(t *testing.T,
+			dep *osrmv1alpha1.OSRMDeployment) ([]client.Object, *osrmv1alpha1.OSRMDataset) {
+			served := builtDatasetNamed(dep, "served-before-the-swap")
+			dep.Status.Served.Dataset = served.Name
+			return []client.Object{served,
+				liveDeployment(t, dep, served, completeRollout)}, nil
+		}},
+	} {
+		t.Run(swapState.name+"/block set creates it", func(t *testing.T) {
+			ctx := context.Background()
+			dep := newDeployment()
+			enableDisruptionBudget(dep)
+			objs, target := swapState.build(t, dep)
+
+			h := setup(t, append(objs, dep)...)
+			reconcileOutcome(t, h, dep, target)
+
+			pdb := requireDisruptionBudget(ctx, t, h, dep)
+			if !metav1.IsControlledBy(pdb, dep) {
+				t.Errorf("budget = %+v, want the operator's own", pdb.Spec)
+			}
+		})
+
+		t.Run(swapState.name+"/block unset removes it", func(t *testing.T) {
+			ctx := context.Background()
+			dep := newDeployment()
+			enableDisruptionBudget(dep)
+			objs, target := swapState.build(t, dep)
+			// Seeded as the previous pass left it, then the block is taken away.
+			existing := ownedDisruptionBudget(t, dep)
+			dep.Spec.Serving.DisruptionBudget = nil
+
+			h := setup(t, append(objs, dep, existing)...)
+			reconcileOutcome(t, h, dep, target)
+
+			if pdb := liveDisruptionBudget(ctx, t, h, dep); pdb != nil {
+				t.Error("the operator's own budget must be removed once the block is gone")
+			}
+		})
+	}
+}
+
+// The budget step runs last for a reason: its failure must not cost the pass its
+// serving write. With the budget read broken the pass still fails, but the Deployment
+// it had already applied stays applied — which only holds while the step order does.
+func TestReconcileAppliesTheServingPathBeforeTheDisruptionBudgetStep(t *testing.T) {
+	ctx := context.Background()
+	dep := newDeployment()
+	enableDisruptionBudget(dep)
+	target := builtDatasetNamed(dep, dataset.GetTargetDatasetName(dep))
+
+	// Nothing is live yet, so the serving apply is observable: if it never ran,
+	// there is no Deployment to find.
+	h := setupWithInterceptor(t, interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
+			obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*policyv1.PodDisruptionBudget); ok {
+				return errors.New("budget read is broken")
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	}, dep, target)
+
+	if _, err := h.Reconcile(ctx, dep, target); err == nil {
+		t.Fatal("a broken budget read must fail the pass")
+	}
+
+	if live := appliedDeployment(ctx, t, h, dep); DesiredReplicas(live) != fixtureMinAvailable+1 {
+		t.Errorf("deployment replicas = %d, want %d — the serving apply must have run first",
+			DesiredReplicas(live), fixtureMinAvailable+1)
+	}
+}
+
+// The two conflicts are independent: a contended autoscaler must not stop the budget
+// being reconciled, and both can stand at once.
+func TestReconcileDisruptionBudgetIsIndependentOfTheAutoscalerConflict(t *testing.T) {
+	t.Run("a foreign autoscaler does not skip the budget", func(t *testing.T) {
+		ctx := context.Background()
+		dep, ds, live := servingDep(t)
+		enableAutoscaling(dep, 2, 10)
+		enableDisruptionBudget(dep)
+
+		h := setup(t, dep, ds, live, foreignAutoscaler(dep))
+
+		outcome := reconcileOutcome(t, h, dep, ds)
+
+		if !outcome.AutoscalerConflict {
+			t.Error("the foreign autoscaler must be reported")
+		}
+		if outcome.DisruptionBudgetConflict {
+			t.Error("the budget is the operator's own, so it must not be reported as contended")
+		}
+		pdb := requireDisruptionBudget(ctx, t, h, dep)
+		if !metav1.IsControlledBy(pdb, dep) {
+			t.Error("the owned budget must still be created through an autoscaler conflict")
+		}
+	})
+
+	t.Run("both contended are both reported", func(t *testing.T) {
+		dep, ds, live := servingDep(t)
+		enableAutoscaling(dep, 2, 10)
+		enableDisruptionBudget(dep)
+
+		h := setup(t, dep, ds, live, foreignAutoscaler(dep), foreignDisruptionBudget(dep))
+
+		outcome := reconcileOutcome(t, h, dep, ds)
+
+		if !outcome.AutoscalerConflict || !outcome.DisruptionBudgetConflict {
+			t.Errorf("flags = autoscaler %v, budget %v — both must be reported",
+				outcome.AutoscalerConflict, outcome.DisruptionBudgetConflict)
+		}
+	})
+}
