@@ -149,7 +149,7 @@ kube-linter: kube-linter-bin kustomize manifests generate render-manifests ## St
 	"$(KUBE_LINTER)" lint --config .kube-linter.yaml dist/install.yaml dist/generated
 
 .PHONY: trivy-scan
-trivy-scan: ## Scan Go dependencies (and for leaked secrets) with Trivy; fails on fixable vulns. Expects trivy on PATH (CI uses trivy-action; see security.yml).
+trivy-scan: ## Scan Go dependencies (and for leaked secrets) with Trivy; fails on fixable vulns. Expects trivy on PATH (CI uses trivy-action; see go-gates.yml).
 	"$(TRIVY)" fs --scanners vuln,secret --exit-code 1 --ignore-unfixed .
 
 .PHONY: security
@@ -303,7 +303,7 @@ GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 CUSTOM_GCL_CONFIG := .custom-gcl.yml
 KUBE_LINTER ?= $(LOCALBIN)/kube-linter
 GOVULNCHECK ?= $(LOCALBIN)/govulncheck
-# Trivy is expected on PATH (like kubectl/kind); CI installs a pinned version (see security.yml).
+# Trivy is expected on PATH (like kubectl/kind); CI installs a pinned version (see go-gates.yml).
 TRIVY ?= trivy
 
 ## Tool Versions

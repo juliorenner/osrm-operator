@@ -67,3 +67,39 @@ principles each time.
 - The conventions apply to code the repo *writes*, not code it generates (`zz_generated.*`,
   `config/crd/bases/*` stay machine-owned per AGENTS.md).
 - Existing code is not bulk-rewritten to comply; each touch brings the touched unit closer.
+
+## Amendment (2026-11-25): a controller's size is ADR-0013's call, not §1's
+
+§1 asks for functions short enough to read in one pass and files under ~500 lines. ADR-0013 §1 asks
+for one file per controller and one linear `Reconcile` with numbered steps. The two pull against each
+other, and for a controller ADR-0013 wins.
+
+The shipped controllers are over §1's numbers by that design:
+
+| File                                               | Lines | `Reconcile` |
+| -------------------------------------------------- | ----- | ----------- |
+| `internal/controller/osrmdeployment_controller.go` | 660   | 100 lines   |
+| `internal/controller/osrmdataset_controller.go`    | 446   | 142 lines   |
+
+Three rules settle it:
+
+- A controller file and its `Reconcile` are sized by the steps of the pass. §1's line counts do not
+  apply to them.
+- A controller is kept small by moving a helper into the package that owns the concept
+  (ADR-0013 §10), never by splitting the controller into a second file or into per-mode functions.
+- **A reviewer does not file a file-size or function-length finding against a controller file.** The
+  finding worth filing is "this helper belongs in `internal/<domain>`".
+
+§1 holds everywhere else, the domain packages included.
+
+## Amendment (2026-11-25): §1 points at ADR-0002 for the handler type name
+
+§1 ends by quoting ADR-0002's package rule as "`Handler` + thin `k8sHandler` + pure `Build*`
+functions". The quote has gone stale: ADR-0002's amendment of the same date names the exported type
+`<Domain>Handler`, because six packages all exporting `Handler` would make the name answer nothing
+when searched — which is §2's own rule.
+
+§1 asks for the package *shape*. The type's name is ADR-0002's call, so read that clause as "the
+domain handler + thin `k8sHandler` + pure `Build*` functions" and take the name from ADR-0002.
+`k8sHandler` keeps its name: it is unexported, one per package, and a search for it is meant to
+return every package's client seam.

@@ -1,6 +1,6 @@
 # osrm-operator
 
-[![Tests](https://github.com/juliorenner/osrm-operator/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/juliorenner/osrm-operator/actions/workflows/test.yml)
+[![Go Gates](https://github.com/juliorenner/osrm-operator/actions/workflows/go-gates.yml/badge.svg?branch=main)](https://github.com/juliorenner/osrm-operator/actions/workflows/go-gates.yml)
 [![codecov](https://codecov.io/gh/juliorenner/osrm-operator/branch/main/graph/badge.svg)](https://codecov.io/gh/juliorenner/osrm-operator)
 
 A Kubernetes operator that manages the full lifecycle of [OSRM](https://github.com/Project-OSRM/osrm-backend)
