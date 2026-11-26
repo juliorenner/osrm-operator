@@ -19,11 +19,8 @@ package snapshot
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
-	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 )
 
 // DefaultSnapshotClassAnnotation marks the cluster's default VolumeSnapshotClass,
@@ -40,30 +37,7 @@ var ErrSnapshotAPIMissing = errors.New("snapshot API not installed")
 // snapshot API at all yields ErrSnapshotAPIMissing.
 func (s *SnapshotHandler) CheckSnapshotPrereqs(ctx context.Context, spec v1alpha1.StorageSpec) error {
 	if name := spec.SnapshotClassName; name != nil {
-		exists, err := s.k8s.snapshotClassExists(ctx, *name)
-		switch {
-		case err == nil && exists:
-			return nil
-		case err == nil:
-			return ErrSnapshotClassNotFound
-		case meta.IsNoMatchError(err):
-			return ErrSnapshotAPIMissing
-		default:
-			return fmt.Errorf("retrieving volume snapshot class: %w", err)
-		}
+		return s.k8s.requireSnapshotClass(ctx, *name)
 	}
-
-	classes := &snapshotv1.VolumeSnapshotClassList{}
-	if err := s.k8s.client.List(ctx, classes); err != nil {
-		if meta.IsNoMatchError(err) {
-			return ErrSnapshotAPIMissing
-		}
-		return fmt.Errorf("listing volume snapshot classes: %w", err)
-	}
-	for i := range classes.Items {
-		if classes.Items[i].Annotations[DefaultSnapshotClassAnnotation] == "true" {
-			return nil
-		}
-	}
-	return ErrSnapshotClassNotFound
+	return s.k8s.requireDefaultSnapshotClass(ctx)
 }

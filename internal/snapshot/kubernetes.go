@@ -2,11 +2,13 @@ package snapshot
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/storage"
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -75,17 +77,43 @@ func BuildSnapshot(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*snapshotv
 	return snap, nil
 }
 
-// snapshotClassExists reports whether the named cluster-scoped VolumeSnapshotClass exists.
-func (k *k8sHandler) snapshotClassExists(ctx context.Context, name string) (bool, error) {
+// requireSnapshotClass resolves the named cluster-scoped VolumeSnapshotClass, mapping
+// its absence to ErrSnapshotClassNotFound and a cluster without the snapshot API to
+// ErrSnapshotAPIMissing. One owner of that mapping, so every step that asks "does this
+// class resolve?" reports the same sentinel for the same cluster.
+func (k *k8sHandler) requireSnapshotClass(ctx context.Context, name string) error {
 	vsc := &snapshotv1.VolumeSnapshotClass{}
 	err := k.client.Get(ctx, client.ObjectKey{Name: name}, vsc)
 
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
+	switch {
+	case err == nil:
+		return nil
+	case apierrors.IsNotFound(err):
+		return ErrSnapshotClassNotFound
+	case meta.IsNoMatchError(err):
+		return ErrSnapshotAPIMissing
+	default:
+		return fmt.Errorf("retrieving volume snapshot class %q: %w", name, err)
+	}
+}
+
+// requireDefaultSnapshotClass resolves the cluster's default VolumeSnapshotClass — the
+// one annotated with DefaultSnapshotClassAnnotation — used when the dataset names none.
+// It maps the same two cluster states to the same two sentinels as requireSnapshotClass.
+func (k *k8sHandler) requireDefaultSnapshotClass(ctx context.Context) error {
+	classes := &snapshotv1.VolumeSnapshotClassList{}
+	if err := k.client.List(ctx, classes); err != nil {
+		if meta.IsNoMatchError(err) {
+			return ErrSnapshotAPIMissing
 		}
-		return false, err
+		return fmt.Errorf("listing volume snapshot classes: %w", err)
 	}
 
-	return true, nil
+	for i := range classes.Items {
+		if classes.Items[i].Annotations[DefaultSnapshotClassAnnotation] == "true" {
+			return nil
+		}
+	}
+
+	return ErrSnapshotClassNotFound
 }

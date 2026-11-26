@@ -129,27 +129,6 @@ func servingContainerOf(t *testing.T, obj *appsv1.Deployment) *corev1.Container 
 	return &containers[0]
 }
 
-func TestDatasetBasename(t *testing.T) {
-	tests := []struct {
-		name       string
-		region     string
-		sourceDate string
-		want       string
-	}{
-		{"strips continent prefix", testRegion, "260711", "croatia-260711"},
-		{"no prefix", "monaco", "260711", "monaco-260711"},
-		{"nested prefix keeps only the leaf", "north-america/us/california", "260801", "california-260801"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := DatasetBasename(tt.region, tt.sourceDate); got != tt.want {
-				t.Errorf("DatasetBasename(%q, %q) = %q, want %q", tt.region, tt.sourceDate, got, tt.want)
-			}
-		})
-	}
-}
-
 // The serving image must be the version the dataset was BUILT with, never the
 // deployment's desired build version — compiled OSRM data only loads with the
 // engine that produced it.

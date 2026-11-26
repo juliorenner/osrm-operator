@@ -24,6 +24,7 @@ import (
 	"path"
 	"time"
 
+	"github.com/juliorenner/osrm-operator/internal/compiler"
 	"k8s.io/utils/clock"
 )
 
@@ -92,7 +93,7 @@ func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string)
 	today := r.clock.Now().UTC()
 	for daysAgo := range r.ProbeDays {
 		sourceDate := today.AddDate(0, 0, -daysAgo).Format(sourceDateLayout)
-		exists, err := r.probe(ctx, r.extractURL(region, sourceDate))
+		exists, err := r.probe(ctx, compiler.SourceExtractURL(r.baseURL, region, sourceDate))
 		if err != nil {
 			return "", fmt.Errorf("resolving the newest extract for %s: %w", region, err)
 		}
@@ -102,16 +103,6 @@ func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string)
 	}
 	return "", fmt.Errorf("%w: region %s, %d days back from %s",
 		ErrNoExtractFound, region, r.ProbeDays, today.Format(sourceDateLayout))
-}
-
-// extractURL addresses the extract inside the per-region directory Geofabrik serves
-// it from: europe/monaco becomes europe/monaco/monaco-261124.osm.pbf. The flat path
-// beside that directory now only redirects into it, and that redirect answers 503 or
-// hangs often enough to exhaust the probe window, so the canonical path is the one to
-// ask for. The rule holds at any depth: europe/germany/bayern becomes
-// europe/germany/bayern/bayern-261124.osm.pbf.
-func (r *GeofabrikResolver) extractURL(region, sourceDate string) string {
-	return fmt.Sprintf("%s/%s/%s-%s.osm.pbf", r.baseURL, region, path.Base(region), sourceDate)
 }
 
 // probe reports whether the extract at url exists: 200 does, 404 does not, a

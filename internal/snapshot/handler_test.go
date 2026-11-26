@@ -60,7 +60,7 @@ func newDataset() *osrmv1alpha1.OSRMDataset {
 func existingSnapshot(ds *osrmv1alpha1.OSRMDataset, status *snapshotv1.VolumeSnapshotStatus) *snapshotv1.VolumeSnapshot {
 	return &snapshotv1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            ds.Name,
+			Name:            GetSnapshotName(ds.Name),
 			Namespace:       ds.Namespace,
 			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
 		},
@@ -90,7 +90,7 @@ func TestReconcileSnapshotConflict(t *testing.T) {
 	ds := newDataset()
 	// A same-named VolumeSnapshot the dataset does NOT own must not be adopted.
 	foreign := &snapshotv1.VolumeSnapshot{
-		ObjectMeta: metav1.ObjectMeta{Name: ds.Name, Namespace: ds.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: GetSnapshotName(ds.Name), Namespace: ds.Namespace},
 	}
 
 	h := setup(t, ds, foreign)
@@ -115,7 +115,7 @@ func TestReconcileCreates(t *testing.T) {
 	}
 
 	snap := &snapshotv1.VolumeSnapshot{}
-	key := client.ObjectKey{Name: ds.Name, Namespace: ds.Namespace}
+	key := client.ObjectKey{Name: GetSnapshotName(ds.Name), Namespace: ds.Namespace}
 	if err := h.k8s.client.Get(ctx, key, snap); err != nil {
 		t.Fatalf("snapshot not found: %v", err)
 	}
@@ -129,6 +129,32 @@ func TestReconcileCreates(t *testing.T) {
 		*snap.Spec.Source.PersistentVolumeClaimName != storage.GetBuildStorageName(ds.Name) {
 		t.Errorf("source PVC = %v, want %q", snap.Spec.Source.PersistentVolumeClaimName,
 			storage.GetBuildStorageName(ds.Name))
+	}
+}
+
+// The lookup and the builder must agree on the snapshot's name. The snapshot seeded
+// here is the one BuildSnapshot renders, so a lookup that derived the name itself would
+// miss it, report Pending, and call Create on every pass until the API server refused
+// it with AlreadyExists for good.
+func TestReconcileFindsTheSnapshotTheBuilderNamed(t *testing.T) {
+	ctx := context.Background()
+	ds := newDataset()
+	scheme := testScheme(t)
+	built, err := BuildSnapshot(ds, scheme)
+	if err != nil {
+		t.Fatalf("building the snapshot: %v", err)
+	}
+	built.Status = &snapshotv1.VolumeSnapshotStatus{ReadyToUse: new(true)}
+
+	h := New(fake.NewClientBuilder().WithScheme(scheme).WithObjects(ds, built).Build(), scheme)
+
+	phase, err := h.Reconcile(ctx, ds)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if phase != SnapshotReady {
+		t.Errorf("phase = %q, want %q — the lookup must find the snapshot BuildSnapshot named %q",
+			phase, SnapshotReady, built.Name)
 	}
 }
 

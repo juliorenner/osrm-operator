@@ -38,20 +38,17 @@ func New(c client.Client, s *runtime.Scheme) *SnapshotHandler {
 }
 
 // Reconcile ensures the VolumeSnapshot exists and reports its phase. When the dataset
-// names a VolumeSnapshotClass that is absent it returns ErrSnapshotClassNotFound; a missing
-// snapshot is created and SnapshotPending is returned.
+// names a VolumeSnapshotClass the cluster does not have it returns one of
+// requireSnapshotClass's sentinels; a missing snapshot is created and SnapshotPending
+// is returned.
 func (s *SnapshotHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDataset) (SnapshotPhase, error) {
 	if name := ds.Spec.Storage.SnapshotClassName; name != nil {
-		exists, err := s.k8s.snapshotClassExists(ctx, *name)
-		if err != nil {
-			return "", fmt.Errorf("checking snapshot class: %w", err)
-		}
-		if !exists {
-			return "", ErrSnapshotClassNotFound
+		if err := s.k8s.requireSnapshotClass(ctx, *name); err != nil {
+			return "", err
 		}
 	}
 
-	key := client.ObjectKey{Name: ds.Name, Namespace: ds.Namespace}
+	key := client.ObjectKey{Name: GetSnapshotName(ds.Name), Namespace: ds.Namespace}
 	snap, exists, err := s.k8s.getSnapshot(ctx, key)
 	if err != nil {
 		return "", fmt.Errorf("retrieving snapshot: %w", err)

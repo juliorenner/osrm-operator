@@ -58,7 +58,7 @@ func newOSRMDataset() *osrmv1alpha1.OSRMDataset {
 			UID:       "test-uid",
 		},
 		Spec: osrmv1alpha1.OSRMDatasetSpec{
-			Region:         "europe/croatia",
+			Region:         prefixedRegion,
 			Profile:        "car",
 			SourceDate:     "260711",
 			BackendVersion: "latest",
@@ -231,25 +231,6 @@ func assertDownloadInitContainer(t *testing.T, pod corev1.PodSpec, ds *osrmv1alp
 	}
 	if env := envMap(dl.Env); env[envRegion] != ds.Spec.Region || env[envSourceDate] != ds.Spec.SourceDate {
 		t.Errorf("download env = %v, want REGION/SOURCE_DATE from spec", env)
-	}
-	assertFetchesTheCanonicalExtractURL(t, dl.Command[2])
-}
-
-// assertFetchesTheCanonicalExtractURL pins the upstream path: the dated file inside the
-// region's own directory. The flat path beside that directory only redirects there, and
-// the redirect answers 503 or hangs often enough to fail a build.
-func assertFetchesTheCanonicalExtractURL(t *testing.T, script string) {
-	t.Helper()
-	for _, want := range []string{
-		`fetch "` + GeofabrikBaseURL + `/${REGION}/${BASENAME}.osm.pbf"`,
-		`fetch "` + GeofabrikBaseURL + `/${REGION}/${BASENAME}.osm.pbf.md5"`,
-	} {
-		if !strings.Contains(script, want) {
-			t.Errorf("download script missing %s\nscript:\n%s", want, script)
-		}
-	}
-	if strings.Contains(script, `/${REGION}-${SOURCE_DATE}.osm.pbf`) {
-		t.Error("download script still fetches the flat path, which only redirects")
 	}
 }
 
