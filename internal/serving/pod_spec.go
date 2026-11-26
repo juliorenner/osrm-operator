@@ -42,9 +42,9 @@ const (
 )
 
 const (
-	// servingPort is the port osrm-routed listens on. servingPortName names both ends
-	// of the hop in front of it, so the Service's targetPort and the container port
-	// agree (see servicePort).
+	// servingPort is the port osrm-routed listens on. The Service's targetPort and
+	// the container port agree because both are set from it (see servicePort);
+	// servingPortName only labels the two port entries.
 	servingPort     int32 = 5000
 	servingPortName       = "http"
 

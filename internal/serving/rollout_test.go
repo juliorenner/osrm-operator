@@ -97,8 +97,14 @@ func TestRolloutStalled(t *testing.T) {
 			deployment(2, 1, progressing(corev1.ConditionFalse, progressDeadlineExceededReason)),
 			true,
 		},
+		// All this pins is that zero updated replicas is read as "the timeout may be
+		// latched from a previous rollout". It swallows a genuine timeout on the
+		// current rollout too: a new ReplicaSet that creates no pods exceeds the
+		// progress deadline with UpdatedReplicas still 0, and the swap is left
+		// unreverted. Telling the two apart is a design change on the swap path,
+		// filed as its own issue; the predicate itself is unchanged by this move.
 		{
-			"not stalled: zero updated replicas, so a latched timeout may predate this rollout",
+			"not stalled: zero updated replicas, a latched and a current timeout alike",
 			deployment(2, 0, progressing(corev1.ConditionFalse, progressDeadlineExceededReason)),
 			false,
 		},
