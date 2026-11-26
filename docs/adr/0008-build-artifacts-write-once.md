@@ -26,7 +26,7 @@ Scope: the **`OSRMDataset`-generated build artifacts**. (This ADR does *not* set
   **no `Update` / `Patch` / server-side-apply**. (The one thing patched is the *CR's own status*, ADR-0001.)
 - **Drift is reported, not reconciled away.** An existing owned resource that doesn't match requirements
   yields a **sentinel error** (`ErrBuildVolumeInvalid`, `ErrBuildVolumeConflict`) → a `Ready=False` reason +
-  `terminalRequeueAfter` poll, not a silent overwrite. Ownership is confirmed with `metav1.IsControlledBy`
+  `blockedPollInterval` poll, not a silent overwrite. Ownership is confirmed with `metav1.IsControlledBy`
   before trusting an existing resource.
 - **Recovery is delete + recreate**, consistent with the immutable-build model (ADR-0003) — never an
   in-place mutation.

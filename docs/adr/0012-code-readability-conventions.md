@@ -91,3 +91,15 @@ Three rules settle it:
   finding worth filing is "this helper belongs in `internal/<domain>`".
 
 §1 holds everywhere else, the domain packages included.
+
+## Amendment (2026-11-25): §1 points at ADR-0002 for the handler type name
+
+§1 ends by quoting ADR-0002's package rule as "`Handler` + thin `k8sHandler` + pure `Build*`
+functions". The quote has gone stale: ADR-0002's amendment of the same date names the exported type
+`<Domain>Handler`, because six packages all exporting `Handler` would make the name answer nothing
+when searched — which is §2's own rule.
+
+§1 asks for the package *shape*. The type's name is ADR-0002's call, so read that clause as "the
+domain handler + thin `k8sHandler` + pure `Build*` functions" and take the name from ADR-0002.
+`k8sHandler` keeps its name: it is unexported, one per package, and a search for it is meant to
+return every package's client seam.

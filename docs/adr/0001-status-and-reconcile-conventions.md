@@ -30,13 +30,13 @@ stop reconciling entirely, and status writes to be diff-based rather than full o
   Patches are diffs, so concurrent spec changes aren't clobbered.
 - **`observedGeneration`.** Set `status.observedGeneration = obj.Generation` on each reconcile so clients can
   tell whether status reflects the latest spec.
-- **Sentinel errors + `terminalRequeueAfter` for human-fixable states.** Config problems that only a user can
+- **Sentinel errors + `blockedPollInterval` for human-fixable states.** Config problems that only a user can
   fix (missing snapshot class, conflicting build PVC) are surfaced via sentinel errors, set a `Ready=False`
   reason, and `RequeueAfter` a fixed interval to re-check — rather than hot-looping with backoff.
 - **Watch topology: `Owns`-only, event-driven.** `SetupWithManager` uses `For(&OSRMDataset{})` +
   `Owns(Job/PVC/VolumeSnapshot)` — no custom predicates, no `Watches` on unrelated types. The controller
   wakes on its CR and on its owned children (so a Job/snapshot status change drives reconcile, not polling);
-  the only time-based requeue is `terminalRequeueAfter` for the human-fixable states above.
+  the only time-based requeue is `blockedPollInterval` for the human-fixable states above.
 - **Events: warning-only, via one helper.** Events use the newer `events.k8s.io` recorder
   (`events.EventRecorder`, see ADR-0006 for the RBAC), and the controller emits **only `Warning` events**
   (failures worth surfacing) through a single `triggerWarningEvent` helper — no `Normal` event spam for
@@ -117,11 +117,15 @@ exchange for not holding a region-sized disk for a week.
 
 ## Amendment (2026-11-25): `terminalRequeueAfter` is renamed `blockedPollInterval`
 
-A later code PR renames the constant this ADR calls `terminalRequeueAfter` (also named in ADR-0008)
+A later code PR renames the constant this ADR originally called `terminalRequeueAfter`
 to `blockedPollInterval`: `isTerminal` means "Finished, never retried", and the constant paces no
 such state. Both controllers share it — the human-fixable `OSRMDataset` states `isTerminal` returns
 false for, and the `OSRMDeployment` blocker states that `isTerminal`, an `OSRMDataset`-only
 classifier, never sees. The interval and its use do not change.
+
+The Decision above and ADR-0008 are written with the new name, so the old one survives only in
+this heading and in the proposals under `docs/proposals/`, which record each design as it was
+agreed and are not rewritten.
 
 ## References
 

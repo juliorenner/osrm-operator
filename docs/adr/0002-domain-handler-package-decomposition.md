@@ -92,15 +92,15 @@ The shipped code names the type after its domain, and each constructor takes wha
 | `internal/snapshot` | `SnapshotHandler` | `New(client, scheme)`                         |
 | `internal/serving`  | `ServingHandler`  | `New(client)`                                 |
 | `internal/upgrade`  | `UpgradeHandler`  | `New(resolver, clock)`                        |
-| `internal/dataset`  | `Handler`         | `New(client, scheme)`                         |
+| `internal/dataset`  | `DatasetHandler`  | `New(client, scheme)`                         |
 
 The rule is the domain-qualified name. Six packages all exporting `Handler` would make the name
 answer nothing when searched, and ADR-0012 §2 asks for names a project-wide search answers. The
 constructor keeps the name `New`; its arguments are that package's own dependencies, injected at
 construction (ADR-0012 §7), not a fixed pair.
 
-`internal/dataset` still exports the bare `Handler`. It is the one outlier, and a later code PR
-renames it to `DatasetHandler`.
+`internal/dataset` was the one outlier, exporting a bare `Handler`; the code PR that carries this
+slice renames it, so all six packages now read the same way.
 
 The "copy-pasteable" consequence above has one exception: a derivation two packages both need lives
 in one place instead of being copied into each. Two are copied today — the on-disk dataset basename
