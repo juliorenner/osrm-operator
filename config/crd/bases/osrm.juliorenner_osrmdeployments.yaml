@@ -1382,8 +1382,11 @@ spec:
                     type: string
                   replicas:
                     default: 1
-                    description: Replicas is the number of OSRM server pods. Defaults
-                      to 1.
+                    description: |-
+                      Replicas is the number of OSRM server pods. Defaults to 1. When
+                      autoscaling is set it has to stay at or below autoscaling.maxReplicas,
+                      because the autoscaler scales any higher count straight back down to that
+                      ceiling, and each pod above it restores a dataset volume only to lose it.
                     format: int32
                     minimum: 1
                     type: integer
@@ -1518,6 +1521,11 @@ spec:
                     above zero: the CPU target is a percentage of that request'
                   rule: '!has(self.autoscaling) || (has(self.resources) && has(self.resources.requests)
                     && has(self.resources.requests.cpu) && quantity(''0'').isLessThan(quantity(string(self.resources.requests.cpu))))'
+                - message: spec.serving.replicas must not be above the pod count ceiling
+                    (autoscaling.maxReplicas when autoscaling is set), because the
+                    autoscaler scales back down to that ceiling and the pods above
+                    it only restore a dataset volume each to have it deleted again
+                  rule: '!has(self.autoscaling) || self.replicas <= self.autoscaling.maxReplicas'
                 - message: spec.serving.disruptionBudget.minAvailable must be below
                     the pod count floor (autoscaling.minReplicas when autoscaling
                     is set, otherwise replicas), so a pod can still be evicted

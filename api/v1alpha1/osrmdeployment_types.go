@@ -159,18 +159,25 @@ type DisruptionBudgetSpec struct {
 //
 // The rules below write out the pod count floor — "autoscaling.minReplicas when
 // autoscaling is set, otherwise replicas" — at each use, because the rule
-// language cannot name it once. replicas needs no presence guard there: it
-// always has a value, since its default is applied before the rules run. The
+// language cannot name it once. replicas needs no presence guard in any of
+// them: it always has a value, since its default is applied before the rules
+// run. The ceiling rule bounds replicas from above only — raising
+// autoscaling.minReplicas past the live count is a legitimate edit that the
+// autoscaler resolves by scaling up, so a floor on replicas would reject it. The
 // percentage rules check the shape before converting, so a malformed percentage
 // reports only that rather than a conversion failure as well. An empty string
 // in a rule is written with double quotes because gofmt turns a pair of single
 // quotes in a comment into a typographic one, which the rule compiler rejects.
 // +kubebuilder:validation:XValidation:rule="!has(self.autoscaling) || (has(self.resources) && has(self.resources.requests) && has(self.resources.requests.cpu) && quantity('0').isLessThan(quantity(string(self.resources.requests.cpu))))",message="spec.serving.autoscaling needs spec.serving.resources.requests.cpu above zero: the CPU target is a percentage of that request"
+// +kubebuilder:validation:XValidation:rule="!has(self.autoscaling) || self.replicas <= self.autoscaling.maxReplicas",message="spec.serving.replicas must not be above the pod count ceiling (autoscaling.maxReplicas when autoscaling is set), because the autoscaler scales back down to that ceiling and the pods above it only restore a dataset volume each to have it deleted again"
 // +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || type(self.disruptionBudget.minAvailable) != int || self.disruptionBudget.minAvailable < (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas)",message="spec.serving.disruptionBudget.minAvailable must be below the pod count floor (autoscaling.minReplicas when autoscaling is set, otherwise replicas), so a pod can still be evicted"
 // +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || type(self.disruptionBudget.minAvailable) != string || !self.disruptionBudget.minAvailable.matches('^([0-9]{1,2}|100)%$') || int(self.disruptionBudget.minAvailable.replace('%',\"\")) * (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) <= 100 * ((has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) - 1)",message="spec.serving.disruptionBudget.minAvailable percentage must round up to fewer pods than the pod count floor (autoscaling.minReplicas when autoscaling is set, otherwise replicas), so a pod can still be evicted"
 // +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.maxUnavailable) || (type(self.disruptionBudget.maxUnavailable) == int ? self.disruptionBudget.maxUnavailable > 0 : (!self.disruptionBudget.maxUnavailable.matches('^([0-9]{1,2}|100)%$') || int(self.disruptionBudget.maxUnavailable.replace('%',\"\")) > 0))",message="spec.serving.disruptionBudget.maxUnavailable must not resolve to zero pods, so a pod can still be evicted"
 type ServingSpec struct {
-	// Replicas is the number of OSRM server pods. Defaults to 1.
+	// Replicas is the number of OSRM server pods. Defaults to 1. When
+	// autoscaling is set it has to stay at or below autoscaling.maxReplicas,
+	// because the autoscaler scales any higher count straight back down to that
+	// ceiling, and each pod above it restores a dataset volume only to lose it.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=1
 	// +optional
