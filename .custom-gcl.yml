@@ -6,6 +6,8 @@
 version: v2.12.2
 plugins:
   # logcheck validates structured logging calls and parameters (e.g., balanced key-value pairs)
+  # Pinned, not `latest`: `latest` makes the custom linter build irreproducible and
+  # lets a new logtools release fail a run with no change in this repo.
   - module: "sigs.k8s.io/logtools"
     import: "sigs.k8s.io/logtools/logcheck/gclplugin"
-    version: latest
+    version: v0.11.0

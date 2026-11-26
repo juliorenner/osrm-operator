@@ -42,12 +42,12 @@ Three complementary layers, each catching what the others can't:
 
 - New generated resources should be added to `hack/render` so the linter sees them; new security/best-practice
   regressions fail CI instead of shipping.
-- `make kube-linter` / `make trivy-scan` (and the `security.yml` workflow) are part of the definition of done,
+- `make kube-linter` / `make trivy-scan` (and the `go-gates.yml` workflow) are part of the definition of done,
   alongside `make manifests generate fmt vet lint test`.
 - The concrete, copy-pasteable steps live in [../local-testing.md](../local-testing.md).
 
 ## References
 
-- `.github/workflows/security.yml`, `.kube-linter.yaml`, `hack/render/`.
+- `.github/workflows/go-gates.yml`, `.kube-linter.yaml`, `hack/render/`.
 - `internal/*/*_test.go` (unit tests); [../local-testing.md](../local-testing.md) (Kind e2e runbook).
 - PR #11 (kube-linter + trivy).
