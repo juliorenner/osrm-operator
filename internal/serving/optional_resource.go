@@ -33,9 +33,14 @@ type optionalResource struct {
 // A conflict this step SEES is reported, not returned as an error: the Deployment and
 // the Service are already reconciled by the time it runs, so a foreign object holding
 // one of these names must not hold up a dataset swap or the status that follows
-// (ADR-0011). A foreign object that races in between the read and the apply is a
-// different case — the apply is unforced over an object the guard did not verify, so
-// its field ownership fails the pass rather than being force-adopted.
+// (ADR-0011).
+//
+// A foreign object that races in between the read and the apply is refused only when
+// the read found nothing: the apply is then unforced, so its field ownership fails the
+// pass instead of claiming the object. When the read found an object this deployment
+// controls, the apply forces ownership — a foreign object that took the same name in
+// between is adopted. That window is open for all four serving resources, and
+// ADR-0011 records it as a known gap.
 //
 // With the block unset there is nothing to contend over, so a foreign object is left
 // alone and reported as nothing: the operator wants no object, and whose object holds

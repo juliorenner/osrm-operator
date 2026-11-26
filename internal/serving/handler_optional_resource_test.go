@@ -3,6 +3,7 @@ package serving
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -59,7 +60,10 @@ type optionalResourceKind struct {
 	copyInto func(t *testing.T, cached, into client.Object)
 	resource func() schema.GroupResource
 
-	// assertUntouched fails when got is not want as it was seeded.
+	// assertUntouched fails when got's whole Spec is not want's as it was seeded.
+	// The whole Spec, because a partial comparison lets a write the operator should
+	// never have made — the autoscaler's bounds or behavior, the budget's selector —
+	// pass as untouched.
 	assertUntouched func(t *testing.T, got, want client.Object)
 }
 
@@ -129,9 +133,8 @@ func autoscalerKind() optionalResourceKind {
 			if !ok || !alsoOk {
 				t.Fatalf("assertUntouched wants autoscalers, got %T and %T", got, want)
 			}
-			if g.Spec.MaxReplicas != w.Spec.MaxReplicas ||
-				g.Spec.ScaleTargetRef != w.Spec.ScaleTargetRef {
-				t.Errorf("foreign autoscaler was written to: %+v", g.Spec)
+			if !reflect.DeepEqual(g.Spec, w.Spec) {
+				t.Errorf("foreign autoscaler was written to:\n got %+v\nwant %+v", g.Spec, w.Spec)
 			}
 		},
 	}
@@ -190,8 +193,8 @@ func disruptionBudgetKind() optionalResourceKind {
 			if !ok || !alsoOk {
 				t.Fatalf("assertUntouched wants disruption budgets, got %T and %T", got, want)
 			}
-			if budgetBound(g.Spec.MinAvailable) != budgetBound(w.Spec.MinAvailable) {
-				t.Errorf("foreign disruption budget was written to: %+v", g.Spec)
+			if !reflect.DeepEqual(g.Spec, w.Spec) {
+				t.Errorf("foreign disruption budget was written to:\n got %+v\nwant %+v", g.Spec, w.Spec)
 			}
 		},
 	}
