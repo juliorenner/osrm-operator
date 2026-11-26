@@ -157,22 +157,21 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("resolving the tracked source date: %w", err)
 	}
+	if event, message := upstreamWarningFor(dep, tracked); event != "" {
+		r.triggerWarningEvent(dep, event, message)
+	}
 	if tracked.Phase == upgrade.UpgradeUnresolved {
 		r.setReady(dep, deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonUpstreamCheckFailed,
 			upgrade.FailureMessage(dep, tracked)})
-		if tracked.FailureDetail != "" {
-			r.triggerWarningEvent(dep, EventUpstreamCheckFailed, tracked.FailureDetail)
-		}
 		r.recordTracking(dep, tracked)
+		dep.Status.ObservedGeneration = dep.Generation
 		return ctrl.Result{RequeueAfter: tracked.WakeAfter}, nil
-	}
-	if event, message := upstreamWarningFor(dep, tracked); event != "" {
-		r.triggerWarningEvent(dep, event, message)
 	}
 	if tracked.Upgrade.SourceDate != dep.Status.Upgrade.SourceDate {
 		r.releaseSwapVerdict(dep)
 	}
 	r.recordTracking(dep, tracked)
+	dep.Status.ObservedGeneration = dep.Generation
 
 	// Step 2 — the target dataset: storage prerequisite, get-or-create under the
 	// deterministic name, build phase. A target that is not ready never interrupts
@@ -328,7 +327,7 @@ func targetMessage(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcom
 			"StorageClass %q must set volumeBindingMode: WaitForFirstConsumer for per-pod snapshot restores",
 			dep.Spec.Storage.StorageClassName)
 	case dataset.TargetConflict:
-		return fmt.Sprintf("dataset exists but is not owned by OSRMDeployment: %s", name)
+		return notOwnedMessage("Dataset", name)
 	case dataset.TargetFailed:
 		return failedTargetMessage(name, target.ReadyCondition)
 	}
@@ -393,7 +392,7 @@ func initialDeployMessage(deploy *appsv1.Deployment) string {
 // only when status was never recorded.
 func classifyServingReady(deploy *appsv1.Deployment, served *osrmv1alpha1.OSRMDataset,
 	recorded string) deployCondition {
-	available := deploy.Status.AvailableReplicas
+	available, desired := serving.Availability(deploy)
 	if available == 0 {
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonUnavailable,
 			"No serving replicas are available"}
@@ -403,7 +402,6 @@ func classifyServingReady(deploy *appsv1.Deployment, served *osrmv1alpha1.OSRMDa
 	if servedName == "" {
 		servedName = served.Name
 	}
-	desired := serving.DesiredReplicas(deploy)
 	if available < desired {
 		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
 			fmt.Sprintf("Serving dataset %q with %d/%d desired replicas available",
@@ -437,17 +435,21 @@ func (r *OSRMDeploymentReconciler) recordScale(dep *osrmv1alpha1.OSRMDeployment,
 	dep.Status.Selector = osrmv1alpha1.DeploymentSelector(dep.Name)
 }
 
-// autoscalerConflictMessage names the object the operator could not own, in the same
-// shape as the dataset conflict's message.
+// notOwnedMessage reports an object found under a name this OSRMDeployment generates
+// but does not control. One wording for every kind: the operator adopts none of them,
+// and the remedy is the same — remove or rename the foreign object.
+func notOwnedMessage(kind, name string) string {
+	return fmt.Sprintf("%s %q exists but is not owned by this OSRMDeployment", kind, name)
+}
+
+// autoscalerConflictMessage names the autoscaler the operator could not own.
 func autoscalerConflictMessage(dep *osrmv1alpha1.OSRMDeployment) string {
-	return fmt.Sprintf("autoscaler exists but is not owned by OSRMDeployment: %s",
-		serving.GetAutoscalerName(dep))
+	return notOwnedMessage("Autoscaler", serving.GetAutoscalerName(dep))
 }
 
 // disruptionBudgetConflictMessage is the same, for the budget.
 func disruptionBudgetConflictMessage(dep *osrmv1alpha1.OSRMDeployment) string {
-	return fmt.Sprintf("disruption budget exists but is not owned by OSRMDeployment: %s",
-		serving.GetDisruptionBudgetName(dep))
+	return notOwnedMessage("Disruption budget", serving.GetDisruptionBudgetName(dep))
 }
 
 // warningFor is the warning event of this pass and its message, or "" when there is
@@ -517,11 +519,10 @@ func blockerPoll(target dataset.TargetOutcome, outcome serving.ServingOutcome) t
 }
 
 // recordTracking writes what step 1 decided: the bookkeeping the dataset step reads
-// the tracked date from, the condition, and the generation this pass observed.
+// the tracked date from, and the condition.
 func (r *OSRMDeploymentReconciler) recordTracking(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) {
 	dep.Status.Upgrade = tracked.Upgrade
 	r.setUpstreamTracking(dep, tracked)
-	dep.Status.ObservedGeneration = dep.Generation
 }
 
 // releaseSwapVerdict forgets a persisted SwapFailed when a tick moves the target:
@@ -532,10 +533,11 @@ func (r *OSRMDeploymentReconciler) releaseSwapVerdict(dep *osrmv1alpha1.OSRMDepl
 }
 
 // upstreamWarningFor is the warning for a tracking failure. A failed check warns on
-// the pass that checked; an invalid schedule warns once, when it first appears.
+// the pass that checked, whether or not a known date keeps serving; an invalid
+// schedule warns once, when it first appears.
 func upstreamWarningFor(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) (OSRMDeploymentEvent, string) {
 	switch tracked.Phase {
-	case upgrade.UpgradeCheckFailed:
+	case upgrade.UpgradeCheckFailed, upgrade.UpgradeUnresolved:
 		if tracked.FailureDetail != "" {
 			return EventUpstreamCheckFailed, tracked.FailureDetail
 		}

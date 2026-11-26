@@ -11,11 +11,13 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // ---------------------------------------------------------------------------
@@ -364,6 +366,28 @@ func TestReconcileResolvesServedFromRecordedStatus(t *testing.T) {
 	gone := setup(t, dep, served, ownedDatasetNamed(dep, dataset.GetTargetDatasetName(dep)))
 	if got := reconcileOutcome(t, gone, dep, nil).Served; got != nil {
 		t.Errorf("a recorded dataset that no longer exists must resolve to nothing, got %q", got.Name)
+	}
+}
+
+// A read failure while resolving the served dataset must fail the pass, not read as
+// "nothing is served": that verdict would let decideSwap treat a live deployment as a
+// first deploy and apply the target with nothing to revert to.
+func TestReconcileServedDatasetReadFailureFailsThePass(t *testing.T) {
+	dep := newDeployment()
+	served := builtDatasetNamed(dep, servedDatasetName)
+	h := setupWithInterceptor(t, interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
+			obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*osrmv1alpha1.OSRMDataset); ok {
+				return apierrors.NewInternalError(errors.New("boom"))
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	}, dep, served, liveDeployment(t, dep, served, completeRollout))
+
+	_, err := h.Reconcile(context.Background(), dep, nil)
+	if err == nil || !apierrors.IsInternalError(err) {
+		t.Errorf("expected a wrapped InternalError, got %T: %v", err, err)
 	}
 }
 

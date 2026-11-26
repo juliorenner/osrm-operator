@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
+	"k8s.io/utils/ptr"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 )
@@ -115,31 +116,39 @@ func (h *UpgradeHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 	// An engine bump is a due slot of its own. Persisting it keeps the check
 	// alive through a deferral or a failed attempt.
 	if engineBumped(dep) {
-		upgrade.NextCheckTime = &metav1.Time{Time: now}
+		upgrade.NextCheckTime = ptr.To(metav1.NewTime(now))
 	}
 	if dep.Spec.Upgrade == nil {
 		return h.frozen(ctx, dep, upgrade, now), nil
 	}
+	return h.scheduled(ctx, dep, upgrade, now), nil
+}
 
+// scheduled is the pass with a live schedule: arm the slot the schedule names,
+// wait for it, or run the check it is now due for. The slot only ever moves
+// EARLIER here — a due anchor an engine bump or an earlier pass left behind is
+// kept, so its check still runs.
+func (h *UpgradeHandler) scheduled(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	upgrade osrmv1alpha1.UpgradeStatus, now time.Time) UpgradeOutcome {
 	schedule, err := ParseSchedule(*dep.Spec.Upgrade)
 	if err != nil {
-		return invalidSchedule(upgrade, err), nil
+		return invalidSchedule(upgrade, err)
 	}
 	next := schedule.Next(now)
 	if next.IsZero() {
-		return invalidSchedule(upgrade, errNoSlot), nil
+		return invalidSchedule(upgrade, errNoSlot)
 	}
 	if upgrade.NextCheckTime == nil || next.Before(upgrade.NextCheckTime.Time) {
-		upgrade.NextCheckTime = &metav1.Time{Time: next}
+		upgrade.NextCheckTime = ptr.To(metav1.NewTime(next))
 	}
 	if now.Before(upgrade.NextCheckTime.Time) {
 		return UpgradeOutcome{Phase: phaseWhileWaiting(upgrade), Upgrade: upgrade,
-			WakeAfter: wakeAfter(now, upgrade.NextCheckTime.Time)}, nil
+			WakeAfter: wakeAfter(now, upgrade.NextCheckTime.Time)}
 	}
 	if UpgradeInFlight(dep) {
-		return UpgradeOutcome{Phase: phaseWhileWaiting(upgrade), Upgrade: upgrade}, nil
+		return UpgradeOutcome{Phase: phaseWhileWaiting(upgrade), Upgrade: upgrade}
 	}
-	return h.check(ctx, dep, upgrade, now, next), nil
+	return h.check(ctx, dep, upgrade, now, next, UpgradeTracking)
 }
 
 // frozen is the no-schedule pass. A due anchor here is an engine bump still owed
@@ -158,24 +167,20 @@ func (h *UpgradeHandler) frozen(ctx context.Context, dep *osrmv1alpha1.OSRMDeplo
 	if UpgradeInFlight(dep) {
 		return UpgradeOutcome{Phase: UpgradeFrozen, Upgrade: upgrade}
 	}
-	out := h.check(ctx, dep, upgrade, now, time.Time{})
-	if out.Phase == UpgradeTracking {
-		out.Phase = UpgradeFrozen
-	}
-	return out
+	return h.check(ctx, dep, upgrade, now, time.Time{}, UpgradeFrozen)
 }
 
 // bootstrap resolves the first date for a deployment that has nothing served
 // and nothing known. It runs regardless of the schedule.
 func (h *UpgradeHandler) bootstrap(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	upgrade *osrmv1alpha1.UpgradeStatus, now time.Time) error {
-	upgrade.LastCheckTime = &metav1.Time{Time: now}
+	upgrade.LastCheckTime = ptr.To(metav1.NewTime(now))
 	date, err := h.resolve(ctx, dep)
 	if err != nil {
 		return err
 	}
 	upgrade.SourceDate = date
-	upgrade.LastSuccessfulCheckTime = &metav1.Time{Time: now}
+	upgrade.LastSuccessfulCheckTime = ptr.To(metav1.NewTime(now))
 	upgrade.NextCheckTime = nil
 	return nil
 }
@@ -202,58 +207,58 @@ func bootstrapWaiting(dep *osrmv1alpha1.OSRMDeployment, upgrade osrmv1alpha1.Upg
 func (h *UpgradeHandler) unresolved(dep *osrmv1alpha1.OSRMDeployment, upgrade osrmv1alpha1.UpgradeStatus,
 	now time.Time, err error) UpgradeOutcome {
 	if upgrade.NextCheckTime == nil {
-		upgrade.NextCheckTime = &metav1.Time{Time: now}
+		upgrade.NextCheckTime = ptr.To(metav1.NewTime(now))
 	}
 	out := UpgradeOutcome{Phase: UpgradeUnresolved, FailureDetail: err.Error()}
-	if retryable(err, upgrade.NextCheckTime.Time, now) {
-		out.WakeAfter = RetryInterval
-	} else if next, ok := scheduledSlot(dep, now); ok {
-		upgrade.NextCheckTime = &metav1.Time{Time: next}
-		out.WakeAfter = wakeAfter(now, next)
-	} else {
-		upgrade.NextCheckTime = nil
-	}
+	out.WakeAfter = armAfterFailure(&upgrade, err, now, scheduledSlot(dep, now))
 	out.Upgrade = upgrade
 	return out
 }
 
 // check runs a due check. A newer date becomes the known date; an equal or older
 // one changes nothing. A failure keeps the slot for the retry window. next is the
-// zero time when there is no schedule to move on to.
+// zero time when there is no schedule to move on to, and succeeded is the phase a
+// successful check reports — the caller's, because a check with no schedule behind
+// it leaves the deployment frozen rather than tracking.
 func (h *UpgradeHandler) check(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
-	upgrade osrmv1alpha1.UpgradeStatus, now, next time.Time) UpgradeOutcome {
+	upgrade osrmv1alpha1.UpgradeStatus, now, next time.Time, succeeded UpgradePhase) UpgradeOutcome {
 	// A first attempt long after its slot, after a deferral or downtime, gets
 	// its own retry window instead of an already closed one.
 	if !lastCheckFailed(upgrade) && now.After(upgrade.NextCheckTime.Add(retryWindow)) {
-		upgrade.NextCheckTime = &metav1.Time{Time: now}
+		upgrade.NextCheckTime = ptr.To(metav1.NewTime(now))
 	}
-	upgrade.LastCheckTime = &metav1.Time{Time: now}
+	upgrade.LastCheckTime = ptr.To(metav1.NewTime(now))
 	date, err := h.resolve(ctx, dep)
 	if err != nil {
 		out := UpgradeOutcome{Phase: UpgradeCheckFailed, FailureDetail: err.Error()}
-		switch {
-		case retryable(err, upgrade.NextCheckTime.Time, now):
-			out.WakeAfter = RetryInterval
-		case next.IsZero():
-			upgrade.NextCheckTime = nil
-		default:
-			upgrade.NextCheckTime = &metav1.Time{Time: next}
-			out.WakeAfter = wakeAfter(now, next)
-		}
+		out.WakeAfter = armAfterFailure(&upgrade, err, now, next)
 		out.Upgrade = upgrade
 		return out
 	}
 	upgrade.SourceDate = max(upgrade.SourceDate, date)
-	upgrade.LastSuccessfulCheckTime = &metav1.Time{Time: now}
-	out := UpgradeOutcome{Phase: UpgradeTracking}
-	if next.IsZero() {
-		upgrade.NextCheckTime = nil
-	} else {
-		upgrade.NextCheckTime = &metav1.Time{Time: next}
-		out.WakeAfter = wakeAfter(now, next)
-	}
+	upgrade.LastSuccessfulCheckTime = ptr.To(metav1.NewTime(now))
+	out := UpgradeOutcome{Phase: succeeded}
+	out.WakeAfter = armSlot(&upgrade, now, next)
 	out.Upgrade = upgrade
 	return out
+}
+
+// armSlot records the next slot, or clears the anchor when there is no schedule.
+func armSlot(upgrade *osrmv1alpha1.UpgradeStatus, now, next time.Time) time.Duration {
+	if next.IsZero() {
+		upgrade.NextCheckTime = nil
+		return 0
+	}
+	upgrade.NextCheckTime = ptr.To(metav1.NewTime(next))
+	return wakeAfter(now, next)
+}
+
+// armAfterFailure keeps the slot for a retry inside its window, else moves on.
+func armAfterFailure(upgrade *osrmv1alpha1.UpgradeStatus, err error, now, next time.Time) time.Duration {
+	if retryable(err, upgrade.NextCheckTime.Time, now) {
+		return RetryInterval
+	}
+	return armSlot(upgrade, now, next)
 }
 
 func (h *UpgradeHandler) resolve(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment) (string, error) {
@@ -301,16 +306,18 @@ func retryable(err error, slot, now time.Time) bool {
 	return !errors.Is(err, ErrNoExtractFound) && now.Before(slot.Add(retryWindow))
 }
 
-func scheduledSlot(dep *osrmv1alpha1.OSRMDeployment, now time.Time) (time.Time, bool) {
+// scheduledSlot is the next slot for a pass that has no parsed schedule at hand,
+// or the zero time when there is no schedule, it cannot be parsed, or it names no
+// slot — all three leave the next attempt waiting for a spec edit.
+func scheduledSlot(dep *osrmv1alpha1.OSRMDeployment, now time.Time) time.Time {
 	if dep.Spec.Upgrade == nil {
-		return time.Time{}, false
+		return time.Time{}
 	}
 	schedule, err := ParseSchedule(*dep.Spec.Upgrade)
 	if err != nil {
-		return time.Time{}, false
+		return time.Time{}
 	}
-	next := schedule.Next(now)
-	return next, !next.IsZero()
+	return schedule.Next(now)
 }
 
 func invalidSchedule(upgrade osrmv1alpha1.UpgradeStatus, err error) UpgradeOutcome {

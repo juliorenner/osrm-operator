@@ -11,6 +11,35 @@ import (
 	"k8s.io/utils/ptr"
 )
 
+const (
+	// The autoscaler's behavior, which the operator sets itself and does not surface
+	// in the API. Both directions are deliberately slow, and the numbers cannot be
+	// recovered from the workload by reading them:
+	//
+	//   - Up: a new pod restores its own disk snapshot and loads a multi-GB graph, so
+	//     it costs minutes rather than seconds. One pod per 600s is six per hour,
+	//     which is at or under the roughly six disk-restores per snapshot, per target
+	//     zone, per hour that GCP Compute Engine allows — the one provider limit this
+	//     repo has measured, not a figure that holds everywhere. Past the limit the
+	//     extra pods sit Pending until the window resets.
+	//   - Down: removing a pod is instant and free, but RE-ADDING one costs the price
+	//     above, so flapping is expensive in one direction only. The half-hour
+	//     stabilization window is what keeps the count from flipping: a pod is
+	//     dropped only after demand stayed low for the whole window.
+	//
+	// Kubernetes' own defaults are the opposite — scale up by doubling, scale down
+	// after 300s — which suits a cheap stateless pod and not one that restores a disk.
+	autoscalerScaleUpStabilizationSeconds   int32 = 120
+	autoscalerScaleDownStabilizationSeconds int32 = 1800
+	autoscalerPolicyPods                    int32 = 1
+	autoscalerPolicyPeriodSeconds           int32 = 600
+
+	// defaultTargetCPUUtilizationPercentage is the fallback when
+	// spec.serving.autoscaling.targetCPUUtilizationPercentage is nil: the CRD carries
+	// the same default, but a pure builder cannot rely on API-server defaulting.
+	defaultTargetCPUUtilizationPercentage int32 = 60
+)
+
 // reconcileAutoscaler brings the owned HorizontalPodAutoscaler in line with
 // spec.serving.autoscaling. The mechanics — the ownership guard, the conflict report,
 // the guarded delete — are reconcileOptionalResource's, which the disruption budget

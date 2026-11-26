@@ -347,10 +347,10 @@ func TestDeployDisruptionBudgetConflictMessageNamesTheBudget(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if msg := deployReadyCondition(t, c, dep).Message; !strings.Contains(msg, "disruption budget") {
+	if msg := deployReadyCondition(t, c, dep).Message; !strings.Contains(msg, "Disruption budget") {
 		t.Errorf("Ready message = %q, want it to name the disruption budget", msg)
 	}
-	if e := drainEvent(rec); !strings.Contains(e, "disruption budget") {
+	if e := drainEvent(rec); !strings.Contains(e, "Disruption budget") {
 		t.Errorf("event %q should carry the same message naming the budget", e)
 	}
 }

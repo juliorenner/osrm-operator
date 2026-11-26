@@ -198,7 +198,7 @@ func TestDeleteRemovesOwnedDataset(t *testing.T) {
 	ds.UID = "ds-uid"
 	h := setup(t, dep, ds)
 
-	if err := h.Delete(ctx, dep, ds); err != nil {
+	if err := h.deleteOwned(ctx, dep, ds); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -220,7 +220,7 @@ func TestDeleteToleratesAlreadyDeletedDataset(t *testing.T) {
 	}
 	h := setup(t, dep)
 
-	if err := h.Delete(ctx, dep, ds); err != nil {
+	if err := h.deleteOwned(ctx, dep, ds); err != nil {
 		t.Errorf("an already-deleted dataset must be success, got: %v", err)
 	}
 }
@@ -267,7 +267,7 @@ func TestDeleteToleratesRecreatedSameNamedDataset(t *testing.T) {
 		}).Build()
 	h := New(c, s)
 
-	if err := h.Delete(ctx, dep, verified); err != nil {
+	if err := h.deleteOwned(ctx, dep, verified); err != nil {
 		t.Errorf("a UID-mismatched delete must be success, got: %v", err)
 	}
 
@@ -295,7 +295,7 @@ func TestDeleteRefusesUncontrolledDataset(t *testing.T) {
 	}
 	h := setup(t, dep, foreign)
 
-	if err := h.Delete(ctx, dep, foreign); err == nil {
+	if err := h.deleteOwned(ctx, dep, foreign); err == nil {
 		t.Fatal("expected an error refusing to delete an uncontrolled dataset")
 	}
 
@@ -323,7 +323,7 @@ func TestDeleteWrapsDeleteFailure(t *testing.T) {
 		}).Build()
 	h := New(c, s)
 
-	err = h.Delete(ctx, dep, ds)
+	err = h.deleteOwned(ctx, dep, ds)
 	if err == nil || !apierrors.IsInternalError(err) {
 		t.Errorf("expected a wrapped InternalError, got %T: %v", err, err)
 	}

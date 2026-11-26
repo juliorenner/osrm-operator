@@ -19,6 +19,7 @@ package main
 import (
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"net/http"
 	"os"
 
@@ -62,7 +63,6 @@ func init() {
 	// +kubebuilder:scaffold:scheme
 }
 
-// nolint:gocyclo
 func main() {
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
@@ -147,14 +147,9 @@ func main() {
 		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
-	// If the certificate is not specified, controller-runtime will automatically
-	// generate self-signed certificates for the metrics server. While convenient for development and testing,
-	// this setup is not recommended for production.
-	//
-	// TODO(user): If you enable certManager, uncomment the following lines:
-	// - [METRICS-WITH-CERTS] at config/default/kustomization.yaml to generate and use certificates
-	// managed by cert-manager for the metrics server.
-	// - [PROMETHEUS-WITH-CERTS] at config/prometheus/kustomization.yaml for TLS certification.
+	// With no certificate given, controller-runtime self-signs one for the metrics
+	// server, which is fine for development and not for production. The cert-manager
+	// path is the [METRICS-WITH-CERTS] block in config/default/kustomization.yaml.
 	if len(metricsCertPath) > 0 {
 		setupLog.Info("Initializing metrics certificate watcher using provided certificates",
 			"metrics-cert-path", metricsCertPath, "metrics-cert-name", metricsCertName, "metrics-cert-key", metricsCertKey)
@@ -188,35 +183,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	storageHandler := storage.New(mgr.GetClient(), mgr.GetScheme())
-	compilerHandler := compiler.New(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme())
-	snapshotHandler := snapshot.New(mgr.GetClient(), mgr.GetScheme())
-
-	if err := (&controller.OSRMDatasetReconciler{
-		Client:          mgr.GetClient(),
-		StorageHandler:  storageHandler,
-		CompilerHandler: compilerHandler,
-		SnapshotHandler: snapshotHandler,
-		Recorder:        mgr.GetEventRecorder("osrmdataset-controller"),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "osrmdataset")
+	if err := setupControllers(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controllers")
 		os.Exit(1)
 	}
-	// The handler bounds a whole check with its context; this bounds one probe of it.
-	upstream := upgrade.NewGeofabrikResolver(&http.Client{Timeout: upgrade.ProbeTimeout},
-		compiler.GeofabrikBaseURL, clock.RealClock{})
-	if err := (&controller.OSRMDeploymentReconciler{
-		Client:         mgr.GetClient(),
-		APIReader:      mgr.GetAPIReader(),
-		DatasetHandler: dataset.New(mgr.GetClient(), mgr.GetScheme()),
-		ServingHandler: serving.New(mgr.GetClient()),
-		UpgradeHandler: upgrade.New(upstream, clock.RealClock{}),
-		Recorder:       mgr.GetEventRecorder("osrmdeployment-controller"),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "osrmdeployment")
-		os.Exit(1)
-	}
-	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "Failed to set up health check")
@@ -232,4 +202,36 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+// setupControllers wires both controllers and their domain handlers onto the manager.
+func setupControllers(mgr ctrl.Manager) error {
+	realClock := clock.RealClock{}
+
+	if err := (&controller.OSRMDatasetReconciler{
+		Client:          mgr.GetClient(),
+		StorageHandler:  storage.New(mgr.GetClient(), mgr.GetScheme()),
+		CompilerHandler: compiler.New(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme()),
+		SnapshotHandler: snapshot.New(mgr.GetClient(), mgr.GetScheme()),
+		Recorder:        mgr.GetEventRecorder("osrmdataset-controller"),
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setting up the osrmdataset controller: %w", err)
+	}
+
+	// The handler bounds a whole check with its context; ProbeTimeout bounds one
+	// probe of it, and the handler's own budget is derived from the same constant.
+	upstream := upgrade.NewGeofabrikResolver(&http.Client{Timeout: upgrade.ProbeTimeout},
+		compiler.GeofabrikBaseURL, realClock)
+	if err := (&controller.OSRMDeploymentReconciler{
+		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
+		DatasetHandler: dataset.New(mgr.GetClient(), mgr.GetScheme()),
+		ServingHandler: serving.New(mgr.GetClient()),
+		UpgradeHandler: upgrade.New(upstream, realClock),
+		Recorder:       mgr.GetEventRecorder("osrmdeployment-controller"),
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setting up the osrmdeployment controller: %w", err)
+	}
+	// +kubebuilder:scaffold:builder
+	return nil
 }

@@ -1,12 +1,18 @@
 package serving
 
 import (
-	"encoding/json"
-	"fmt"
-
 	corev1 "k8s.io/api/core/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+)
+
+const (
+	// The operator's default pod anti-affinity: spread this deployment's serving
+	// pods across hosts, at weight 100 — the maximum the API allows, so the
+	// preference is as strong as a soft rule can be. Host and not zone on purpose —
+	// see defaultPodAntiAffinity.
+	defaultAntiAffinityTopologyKey       = corev1.LabelHostname
+	defaultAntiAffinityWeight      int32 = 100
 )
 
 // servingAffinity decides the affinity the serving pods run with: the blocks the user
@@ -66,21 +72,4 @@ func defaultPodAntiAffinity(labels map[string]string) *corev1ac.PodAntiAffinityA
 func affinityApplyConfiguration(
 	declared *corev1.Affinity) (*corev1ac.AffinityApplyConfiguration, error) {
 	return jsonRoundTrip[corev1ac.AffinityApplyConfiguration](declared)
-}
-
-// jsonRoundTrip converts between two types that marshal to the same JSON shape, by
-// marshaling one and unmarshaling into the other. The single chokepoint for the
-// conversions this package makes in both directions: apply configuration to typed
-// object (fromApply) and typed object to apply configuration
-// (affinityApplyConfiguration).
-func jsonRoundTrip[T any](obj any) (*T, error) {
-	raw, err := json.Marshal(obj)
-	if err != nil {
-		return nil, fmt.Errorf("marshaling %T: %w", obj, err)
-	}
-	out := new(T)
-	if err := json.Unmarshal(raw, out); err != nil {
-		return nil, fmt.Errorf("unmarshaling into %T: %w", out, err)
-	}
-	return out, nil
 }

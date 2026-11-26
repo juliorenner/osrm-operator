@@ -42,10 +42,10 @@ func New(c client.Client, s *runtime.Scheme) *DatasetHandler {
 	return &DatasetHandler{newK8sHandler(c, s), storage.New(c, s)}
 }
 
-// ListOwned finds this OSRMDeployment's datasets by label, then re-checks each with
+// listOwned finds this OSRMDeployment's datasets by label, then re-checks each with
 // IsControlledBy. A label can be faked by any client, so only that check may make
 // a dataset eligible for serving or garbage collection (ADR-0008).
-func (h *DatasetHandler) ListOwned(ctx context.Context,
+func (h *DatasetHandler) listOwned(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment) ([]osrmv1alpha1.OSRMDataset, error) {
 	list, err := h.k8s.listDatasets(ctx, dep.Namespace, osrmv1alpha1.DeploymentLabels(dep.Name))
 	if err != nil {
@@ -61,13 +61,13 @@ func (h *DatasetHandler) ListOwned(ctx context.Context,
 	return owned, nil
 }
 
-// Delete removes one dataset this OSRMDeployment owns. Ownership is re-checked right
-// before the delete, because a label can be faked by any client (ADR-0008), and the
-// delete is UID-preconditioned so a dataset recreated under the same name right
-// after that check cannot be deleted by mistake. An already-gone dataset counts as
-// success, so retries are safe. The compile Job and VolumeSnapshot cascade with it
-// through owner references (ADR-0009).
-func (h *DatasetHandler) Delete(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+// deleteOwned removes one dataset this OSRMDeployment owns. The IsControlledBy check
+// guards a caller that passes a dataset it did not get from listOwned, which already
+// filters by that same check; what closes the verify-then-delete race is the UID
+// precondition, so a dataset recreated under the same name cannot be deleted by
+// mistake. An already-gone dataset counts as success, so retries are safe. The
+// compile Job and VolumeSnapshot cascade with it through owner references (ADR-0009).
+func (h *DatasetHandler) deleteOwned(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) error {
 	if !metav1.IsControlledBy(ds, dep) {
 		return fmt.Errorf("refusing to delete dataset %q: not controlled by OSRMDeployment %q",
@@ -244,12 +244,12 @@ func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, targetName string,
 // controller narrates.
 func (h *DatasetHandler) CollectGarbage(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	targetServed bool) (deleted []*osrmv1alpha1.OSRMDataset, err error) {
-	owned, err := h.ListOwned(ctx, dep)
+	owned, err := h.listOwned(ctx, dep)
 	if err != nil {
 		return nil, err
 	}
 	for _, ds := range SupersededDatasets(owned, GetTargetDatasetName(dep), targetServed) {
-		if err := h.Delete(ctx, dep, ds); err != nil {
+		if err := h.deleteOwned(ctx, dep, ds); err != nil {
 			return deleted, fmt.Errorf("garbage-collecting dataset %q: %w", ds.Name, err)
 		}
 		deleted = append(deleted, ds)
