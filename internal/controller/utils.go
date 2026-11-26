@@ -26,16 +26,10 @@ import (
 
 // Helpers both controllers share. They know nothing about either kind.
 
-// terminalRequeueAfter is the poll interval for terminal, human-fixable conditions
-// (a conflicting build PVC, a missing snapshot class): we set a condition and re-check
-// after this delay to recover once the operator's user fixes it, rather than backing off.
-const terminalRequeueAfter = 5 * time.Minute
-
-// compilePodRetention keeps a finished compile Job's pods around for a while before
-// they are deleted, so a log collector — or a person running kubectl logs — still has
-// them. The window is short because the pods pin the build PVC, and the disk behind
-// it, through kubernetes.io/pvc-protection for as long as they exist.
-const compilePodRetention = time.Hour
+// blockedPollInterval is the poll interval for the human-fixable conditions no watch
+// recovers from (a conflicting build PVC, a missing snapshot class): we set a condition
+// and re-check after this delay once the operator's user fixes it, rather than backing off.
+const blockedPollInterval = 5 * time.Minute
 
 // triggerWarningEvent emits a Warning event through the shared recorder shape both
 // reconcilers use (ADR-0001: warning-only events, one helper).

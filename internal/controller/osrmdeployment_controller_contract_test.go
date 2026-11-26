@@ -134,8 +134,8 @@ func TestDeployReconcileServiceConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonServiceConflict)
 	if e := drainEvent(rec); !strings.Contains(e, string(EventServiceConflict)) {
@@ -242,8 +242,8 @@ func TestDeployStorageClassGoneDoesNotSwapToBuiltTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	if got := servingSnapshotRef(t, c, dep); got != snapshot.GetSnapshotName(servedDS.Name) {
 		t.Errorf("serving snapshot = %q, want the served dataset's %q", got, snapshot.GetSnapshotName(servedDS.Name))

@@ -3,7 +3,7 @@ package serving
 import (
 	"fmt"
 
-	"github.com/juliorenner/osrm-operator/api/v1alpha1"
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -28,8 +28,7 @@ const (
 )
 
 // ServingOutcome is what one Deployment-side pass reports, shaped like
-// compiler.JobOutcome: a phase, the one detail the controller needs for a
-// diagnosable message, and the two objects Ready is derived from.
+// compiler.JobOutcome.
 type ServingOutcome struct {
 	Phase SwapPhase
 	// FailureDetail relays the stalled rollout's Progressing condition as
@@ -38,10 +37,10 @@ type ServingOutcome struct {
 	// for every other phase.
 	FailureDetail string
 	// Served is the dataset the pods run now; nil when nothing is served yet.
-	Served *v1alpha1.OSRMDataset
+	Served *osrmv1alpha1.OSRMDataset
 	// Applied is the dataset the Deployment was applied for this pass; nil when
 	// nothing was applied.
-	Applied *v1alpha1.OSRMDataset
+	Applied *osrmv1alpha1.OSRMDataset
 	// Deploy is the server's view of the applied serving Deployment, carrying the
 	// live rollout counters; nil when nothing was applied.
 	Deploy *appsv1.Deployment
@@ -70,8 +69,8 @@ type ServingOutcome struct {
 //     controller gave up on that rollout: go back to the served dataset, once, and
 //     relay why.
 //  4. Otherwise apply the target.
-func decideSwap(dep *v1alpha1.OSRMDeployment, served, target *v1alpha1.OSRMDataset,
-	live *appsv1.Deployment) (payload *v1alpha1.OSRMDataset, phase SwapPhase, detail string) {
+func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.OSRMDataset,
+	live *appsv1.Deployment) (payload *osrmv1alpha1.OSRMDataset, phase SwapPhase, detail string) {
 	if target == nil {
 		return served, SwapBlocked, ""
 	}
@@ -88,30 +87,24 @@ func decideSwap(dep *v1alpha1.OSRMDeployment, served, target *v1alpha1.OSRMDatas
 }
 
 // PersistedSwapFailure returns the DatasetUpToDate condition when it records a swap
-// to the current target that a previous pass gave up on, and nil otherwise. Two
-// clauses: the reason carries the verdict, and the condition's observedGeneration
-// still matches the spec, so any spec edit re-arms the swap. The generation clause
-// also scopes the verdict to the dataset it was about: a spec edit is the only way
-// the target moves, except a scheduled upgrade, which the controller handles by
-// forgetting the verdict itself (releaseSwapVerdict) on the pass a tick moves the
-// tracked date. It is what makes a stall the user can fix recoverable —
-// unschedulable pods, a selector that matches no node — without paying a full
-// recompile.
+// to the current target that a previous pass gave up on, and nil otherwise. The
+// generation clause re-arms the swap on any spec edit, which is what makes a stall
+// the user can fix recoverable without paying a full recompile; a scheduled upgrade
+// bumps no generation, so the controller forgets the verdict itself
+// (releaseSwapVerdict) when a tick moves the tracked date.
 //
-// Every write that changes the spec moves the generation, and a replica count
-// written through the scale subresource is one, so an autoscaler re-arms an
-// abandoned swap with no human behind it. That is an accepted cost of putting the
-// autoscaler on the CR rather than on the Deployment, not a defect: the retried swap
-// stalls and reverts once per progress deadline, which bounds the waste however
-// often the autoscaler writes, and traffic stays up throughout. A retry after a
-// scale write is working as designed.
+// A replica count written through the scale subresource moves the generation too, so
+// an autoscaler re-arms an abandoned swap with no human behind it. That is an accepted
+// cost of putting the autoscaler on the CR rather than on the Deployment
+// (Proposal 0006): the retried swap stalls and reverts once per progress deadline,
+// and traffic stays up throughout.
 //
 // Single owner of that encoding: the controller writes the condition and reads this
 // for the message it keeps.
-func PersistedSwapFailure(dep *v1alpha1.OSRMDeployment) *metav1.Condition {
-	cond := meta.FindStatusCondition(dep.Status.Conditions, string(v1alpha1.DeployConditionDatasetUpToDate))
+func PersistedSwapFailure(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
+	cond := meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
 	if cond != nil &&
-		cond.Reason == string(v1alpha1.DeployReasonSwapFailed) &&
+		cond.Reason == string(osrmv1alpha1.DeployReasonSwapFailed) &&
 		cond.ObservedGeneration == dep.Generation {
 		return cond
 	}
@@ -136,7 +129,7 @@ func revertDetail(live *appsv1.Deployment) string {
 // templateRestoresFrom reports whether deploy's pod template restores from ds's
 // VolumeSnapshot, i.e. a rollout toward ds is what is under way. Nil-safe: no
 // Deployment means no rollout toward anything.
-func templateRestoresFrom(deploy *appsv1.Deployment, ds *v1alpha1.OSRMDataset) bool {
+func templateRestoresFrom(deploy *appsv1.Deployment, ds *osrmv1alpha1.OSRMDataset) bool {
 	if deploy == nil {
 		return false
 	}

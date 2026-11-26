@@ -125,9 +125,7 @@ spec:
                           type: string
                         description: |-
                           NodeSelector constrains which nodes the compile Job's pod can schedule
-                          onto, with standard pod nodeSelector semantics.
-                          Bounded so the validation rules on the containing spec stay within the
-                          API server's CEL cost budget.
+                          onto, with standard pod nodeSelector semantics. At most 16 entries.
                         maxProperties: 16
                         type: object
                       resources:
@@ -202,11 +200,10 @@ spec:
                       tolerations:
                         description: |-
                           Tolerations lets the compile Job's pod schedule onto matching tainted
-                          nodes, with standard pod toleration semantics. Bounded so the
-                          validation rules on the containing spec stay within the API server's
-                          CEL cost budget. Operator and effect are validated against the core
-                          enum values here because the imported Toleration type carries no enum
-                          markers of its own.
+                          nodes, with standard pod toleration semantics. At most 16 entries. Both
+                          operator and effect may be omitted; when an entry sets operator it must
+                          be Exists or Equal, and when it sets effect it must be NoSchedule,
+                          PreferNoSchedule or NoExecute.
                         items:
                           description: |-
                             The pod this Toleration is attached to tolerates any taint that matches
@@ -300,9 +297,8 @@ spec:
               serving:
                 default: {}
                 description: |-
-                  Serving defines how the dataset is served. It defaults to an empty object
-                  so that the pod count inside it always has its default value, which is
-                  what reads the replica count out of a resource that never mentions it.
+                  Serving defines how the dataset is served. Defaults to an empty object,
+                  which serves one pod.
                 properties:
                   affinity:
                     description: |-
@@ -1370,8 +1366,8 @@ spec:
                     description: |-
                       NodeSelector constrains which nodes the serving pods can schedule onto,
                       with standard pod nodeSelector semantics. Serving config: an edit rolls
-                      the serving Deployment in place — never a rebuild or dataset swap.
-                      Bounded to match the build-side pair on DatasetSpec.
+                      the serving Deployment in place — never a rebuild or dataset swap. At
+                      most 16 entries.
                     maxProperties: 16
                     type: object
                   priorityClassName:
@@ -1469,9 +1465,9 @@ spec:
                       Tolerations lets the serving pods schedule onto matching tainted nodes,
                       with standard pod toleration semantics. Serving config, like
                       nodeSelector: an edit rolls in place, never a rebuild or dataset swap.
-                      Bounded to match the build-side pair on DatasetSpec. Operator and
-                      effect are validated against the core enum values here because the
-                      imported Toleration type carries no enum markers of its own.
+                      At most 16 entries. Both operator and effect may be omitted; when an
+                      entry sets operator it must be Exists or Equal, and when it sets effect
+                      it must be NoSchedule, PreferNoSchedule or NoExecute.
                     items:
                       description: |-
                         The pod this Toleration is attached to tolerates any taint that matches
@@ -1562,8 +1558,7 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
-                    description: Size is the requested storage size for the build
-                      PVC.
+                    description: Size is the requested size of each volume.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   snapshotClassName:
@@ -1735,10 +1730,7 @@ spec:
                   scales on.
                 type: string
               served:
-                description: |-
-                  Served describes the dataset actually on the wire. Grouped for the same reason
-                  spec is: the fields are one concept, and flat siblings invite them to be read
-                  or written apart.
+                description: Served describes the dataset actually on the wire.
                 properties:
                   algorithm:
                     description: |-

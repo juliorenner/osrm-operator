@@ -86,8 +86,8 @@ type OSRMDatasetStatus struct {
 	//
 	// Condition types:
 	// - "Ready": True once the dataset is built and its VolumeSnapshot is durable.
-	// - "Finished": True once the dataset reaches a terminal state — either success or a
-	//   non-retried failure; the reconcile short-circuits on it.
+	// - "Finished": True once the dataset reaches a terminal state — either success
+	//   or a failure that is not retried; a finished dataset is never rebuilt.
 	//
 	// The status of each condition is one of True, False, or Unknown.
 	// +listType=map

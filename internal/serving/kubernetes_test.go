@@ -35,7 +35,7 @@ func buildScheme(t *testing.T) *runtime.Scheme {
 
 // newDeployment returns an OSRMDeployment whose desired backendVersion (v6.1.0)
 // deliberately differs from the built dataset's (v6.0.0) so tests can prove the
-// serving pod follows the dataset, not the spec (R23).
+// serving pod follows the dataset, not the spec.
 func newDeployment() *osrmv1alpha1.OSRMDeployment {
 	return &osrmv1alpha1.OSRMDeployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "croatia-routing", Namespace: "default", UID: "dep-uid"},
@@ -152,11 +152,11 @@ func TestDatasetBasename(t *testing.T) {
 
 // The serving image must be the version the dataset was BUILT with, never the
 // deployment's desired build version — compiled OSRM data only loads with the
-// engine that produced it (R23).
+// engine that produced it.
 func TestBuildServingDeploymentImageFollowsDataset(t *testing.T) {
 	dep, ds := newDeployment(), newBuiltDataset()
 	if dep.Spec.Dataset.BackendVersion == ds.Spec.BackendVersion {
-		t.Fatal("test fixtures must disagree on backendVersion to prove R23")
+		t.Fatal("test fixtures must disagree on backendVersion for this to prove anything")
 	}
 
 	c := servingContainerOf(t, buildDeployment(t, dep, ds))

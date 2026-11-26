@@ -56,9 +56,7 @@ func (k *k8sHandler) createDataset(ctx context.Context, ds *osrmv1alpha1.OSRMDat
 // a same-named dataset recreated after that read carries a different UID, so the
 // API server refuses to delete it (Conflict). Both that Conflict and NotFound mean
 // the object we verified no longer exists — nothing to do — so both collapse into
-// success, keeping callers idempotent across retries. This is the idiom the serving
-// autoscaler and disruption budget follow; the build PVC's delete is a plain delete
-// by name with no read and no precondition.
+// success, keeping callers idempotent across retries.
 func (k *k8sHandler) deleteDataset(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
 	err := k.client.Delete(ctx, ds, client.Preconditions{UID: &ds.UID})
 	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {

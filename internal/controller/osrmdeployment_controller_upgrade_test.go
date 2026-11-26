@@ -191,7 +191,7 @@ func TestDeployBootstrapFailureBlocksReady(t *testing.T) {
 		wantWake time.Duration
 	}{
 		{"transport error retries", errUpstreamDown, upgrade.RetryInterval},
-		{"no dated file waits for a spec edit", upgrade.ErrNoSnapshotFound, 0},
+		{"no dated file waits for a spec edit", upgrade.ErrNoExtractFound, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dep := unitOSRMDeployment()

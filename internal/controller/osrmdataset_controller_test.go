@@ -59,7 +59,6 @@ var _ = Describe("OSRMDataset Controller", func() {
 		newReconciler := func() *OSRMDatasetReconciler {
 			return &OSRMDatasetReconciler{
 				Client:          k8sClient,
-				Scheme:          k8sClient.Scheme(),
 				StorageHandler:  storage.New(k8sClient, k8sClient.Scheme()),
 				CompilerHandler: compiler.New(k8sClient, k8sClient, k8sClient.Scheme()),
 				SnapshotHandler: snapshot.New(k8sClient, k8sClient.Scheme()),
@@ -158,7 +157,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 
 			result, err := newReconciler().Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
 			Expect(err).ToNot(HaveOccurred(), "terminal, not retried via backoff")
-			Expect(result.RequeueAfter).To(Equal(terminalRequeueAfter))
+			Expect(result.RequeueAfter).To(Equal(blockedPollInterval))
 
 			cond := readyCondition()
 			Expect(cond).ToNot(BeNil())

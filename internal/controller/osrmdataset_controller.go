@@ -33,7 +33,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -43,7 +42,6 @@ import (
 // OSRMDatasetReconciler reconciles a OSRMDataset object
 type OSRMDatasetReconciler struct {
 	client.Client
-	Scheme          *runtime.Scheme
 	StorageHandler  *storage.StorageHandler
 	CompilerHandler *compiler.CompilerHandler
 	SnapshotHandler *snapshot.SnapshotHandler
@@ -69,6 +67,12 @@ const (
 	EventSourceNotFound            OSRMDatasetEvent = "SourceNotFound"
 	EventCompilePodCleanupFailed   OSRMDatasetEvent = "CompilePodCleanupFailed"
 )
+
+// compilePodRetention keeps a finished compile Job's pods around for a while before
+// they are deleted, so a log collector — or a person running kubectl logs — still has
+// them. The window is short because the pods pin the build PVC, and the disk behind
+// it, through kubernetes.io/pvc-protection for as long as they exist.
+const compilePodRetention = time.Hour
 
 // snapshotAPIMissingMsg is the condition message for a cluster without the
 // external-snapshotter CRDs.
@@ -108,12 +112,12 @@ const compileOOMKilledMsg = "Compile job failed: the compile container was OOMKi
 func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, retErr error) {
 	logger := logf.FromContext(ctx)
 
-	logger.Info("Reconciling OSRMDataset")
+	logger.V(1).Info("Reconciling OSRMDataset")
 
 	ds := &osrmv1alpha1.OSRMDataset{}
 	if err := r.Get(ctx, req.NamespacedName, ds); err != nil {
 		if apierrors.IsNotFound(err) {
-			logger.Info("OSRMDataset resource not found, ignoring since object must be deleted")
+			logger.V(1).Info("OSRMDataset resource not found, ignoring since object must be deleted")
 			return ctrl.Result{}, nil
 		}
 
@@ -151,10 +155,8 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// exists, so a StorageClass deleted mid-build cannot stall a running build.
 	pvcExists, err := r.StorageHandler.HasBuildPVC(ctx, ds)
 	if err != nil {
-		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeSyncFailed, err.Error())
-		r.triggerWarningEvent(ds, EventBuildVolumeSyncFailed, err.Error())
-		logger.Error(err, "Failed to check build PVC")
-		return ctrl.Result{}, err
+		r.failWithWarning(ds, osrmv1alpha1.ReasonBuildVolumeSyncFailed, EventBuildVolumeSyncFailed, err.Error())
+		return ctrl.Result{}, fmt.Errorf("checking build PVC: %w", err)
 	}
 	if !pvcExists {
 		failed, err := r.checkBuildPrereqs(ctx, ds)
@@ -162,7 +164,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return ctrl.Result{}, err
 		}
 		if failed {
-			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+			return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
 		}
 	}
 
@@ -171,16 +173,14 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		switch {
 		case errors.Is(err, storage.ErrBuildVolumeConflict):
 			r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeConflict, err.Error())
-			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+			return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
 		case errors.Is(err, storage.ErrBuildVolumeInvalid):
 			r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeInvalid, err.Error())
-			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+			return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
 		}
 
-		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeSyncFailed, err.Error())
-		r.triggerWarningEvent(ds, EventBuildVolumeSyncFailed, err.Error())
-		logger.Error(err, "Failed to sync build PVC")
-		return ctrl.Result{}, err
+		r.failWithWarning(ds, osrmv1alpha1.ReasonBuildVolumeSyncFailed, EventBuildVolumeSyncFailed, err.Error())
+		return ctrl.Result{}, fmt.Errorf("syncing build PVC: %w", err)
 	}
 
 	// Step 2 — Create the compile Job.
@@ -188,10 +188,9 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err != nil {
 		if errors.Is(err, compiler.ErrCompileJobConflict) {
 			r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCompileJobConflict, err.Error())
-			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+			return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
 		}
-		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCompileJobSyncFailed, err.Error())
-		r.triggerWarningEvent(ds, EventCompileJobSyncFailed, err.Error())
+		r.failWithWarning(ds, osrmv1alpha1.ReasonCompileJobSyncFailed, EventCompileJobSyncFailed, err.Error())
 		return ctrl.Result{}, fmt.Errorf("syncing compile job: %w", err)
 	}
 
@@ -215,16 +214,15 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	snapPhase, err := r.SnapshotHandler.Reconcile(ctx, ds)
 	if err != nil {
 		if errors.Is(err, snapshot.ErrSnapshotClassNotFound) {
-			r.failPrereq(ds, osrmv1alpha1.ReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
+			r.failWithWarning(ds, osrmv1alpha1.ReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
 				snapshotClassNotFoundMsg(ds.Spec.Storage))
-			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+			return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
 		}
 		if errors.Is(err, snapshot.ErrSnapshotConflict) {
 			r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonSnapshotConflict, err.Error())
-			return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+			return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
 		}
-		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonSnapshotSyncFailed, err.Error())
-		r.triggerWarningEvent(ds, EventSnapshotSyncFailed, err.Error())
+		r.failWithWarning(ds, osrmv1alpha1.ReasonSnapshotSyncFailed, EventSnapshotSyncFailed, err.Error())
 		return ctrl.Result{}, fmt.Errorf("syncing snapshot: %w", err)
 	}
 
@@ -256,8 +254,7 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 // is retried with backoff.
 func (r *OSRMDatasetReconciler) reclaimBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
 	if err := r.StorageHandler.DeleteBuildPVC(ctx, ds); err != nil {
-		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeCleanupFailed, err.Error())
-		r.triggerWarningEvent(ds, EventBuildVolumeCleanupFailed, err.Error())
+		r.failWithWarning(ds, osrmv1alpha1.ReasonBuildVolumeCleanupFailed, EventBuildVolumeCleanupFailed, err.Error())
 		return fmt.Errorf("deleting build PVC: %w", err)
 	}
 	return nil
@@ -295,7 +292,7 @@ func (r *OSRMDatasetReconciler) reclaimCompilePods(ctx context.Context,
 	// reporting, say — while it still pins the volume. Poll until a pass finds none,
 	// so a pod that never goes keeps the reclaim trying instead of being forgotten.
 	logf.FromContext(ctx).Info("Deleted the finished compile Job's pods, releasing the build volume")
-	return ctrl.Result{RequeueAfter: terminalRequeueAfter}, nil
+	return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
 }
 
 // failBuild records a terminal build failure: the build PVC is reclaimed first, then the
@@ -309,8 +306,7 @@ func (r *OSRMDatasetReconciler) failBuild(ctx context.Context, ds *osrmv1alpha1.
 	if err := r.reclaimBuildPVC(ctx, ds); err != nil {
 		return err
 	}
-	r.setReady(ds, metav1.ConditionFalse, reason, msg)
-	r.triggerWarningEvent(ds, event, msg)
+	r.failWithWarning(ds, reason, event, msg)
 	return nil
 }
 
@@ -318,7 +314,7 @@ func (r *OSRMDatasetReconciler) failBuild(ctx context.Context, ds *osrmv1alpha1.
 // ownership follows consumption: the dataset validates build prerequisites; each
 // deployment type validates its own consumption prerequisites. On a failed
 // prerequisite it records the named Ready=False condition and returns true — the
-// caller polls with terminalRequeueAfter until the operator's user corrects the
+// caller polls with blockedPollInterval until the operator's user corrects the
 // cluster. These reasons never yield Finished=True (isTerminal returns false for
 // them), so a corrected cluster resumes the build on the next poll without any CR
 // edits. The checks live with their owning domain packages (ADR-0002); this
@@ -327,14 +323,12 @@ func (r *OSRMDatasetReconciler) checkBuildPrereqs(ctx context.Context,
 	ds *osrmv1alpha1.OSRMDataset) (bool, error) {
 	if err := r.StorageHandler.CheckBuildStorageClass(ctx, ds.Spec.Storage.StorageClassName); err != nil {
 		if errors.Is(err, storage.ErrStorageClassNotFound) {
-			r.failPrereq(ds, osrmv1alpha1.ReasonStorageClassNotFound, EventBuildStorageClassNotFound,
+			r.failWithWarning(ds, osrmv1alpha1.ReasonStorageClassNotFound, EventBuildStorageClassNotFound,
 				fmt.Sprintf("StorageClass %q not found", ds.Spec.Storage.StorageClassName))
 			return true, nil
 		}
-		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonBuildVolumeSyncFailed, err.Error())
-		r.triggerWarningEvent(ds, EventBuildVolumeSyncFailed, err.Error())
-		logf.FromContext(ctx).Error(err, "Failed to check storage class")
-		return false, err
+		r.failWithWarning(ds, osrmv1alpha1.ReasonBuildVolumeSyncFailed, EventBuildVolumeSyncFailed, err.Error())
+		return false, fmt.Errorf("checking storage class: %w", err)
 	}
 
 	err := r.SnapshotHandler.CheckSnapshotPrereqs(ctx, ds.Spec.Storage)
@@ -342,23 +336,22 @@ func (r *OSRMDatasetReconciler) checkBuildPrereqs(ctx context.Context,
 	case err == nil:
 		return false, nil
 	case errors.Is(err, snapshot.ErrSnapshotAPIMissing):
-		r.failPrereq(ds, osrmv1alpha1.ReasonSnapshotAPIMissing, EventSnapshotAPIMissing, snapshotAPIMissingMsg)
+		r.failWithWarning(ds, osrmv1alpha1.ReasonSnapshotAPIMissing, EventSnapshotAPIMissing, snapshotAPIMissingMsg)
 		return true, nil
 	case errors.Is(err, snapshot.ErrSnapshotClassNotFound):
-		r.failPrereq(ds, osrmv1alpha1.ReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
+		r.failWithWarning(ds, osrmv1alpha1.ReasonSnapshotClassNotFound, EventSnapshotClassNotFound,
 			snapshotClassNotFoundMsg(ds.Spec.Storage))
 		return true, nil
 	}
-	r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonSnapshotSyncFailed, err.Error())
-	r.triggerWarningEvent(ds, EventSnapshotSyncFailed, err.Error())
-	logf.FromContext(ctx).Error(err, "Failed to check snapshot prerequisites")
-	return false, err
+	r.failWithWarning(ds, osrmv1alpha1.ReasonSnapshotSyncFailed, EventSnapshotSyncFailed, err.Error())
+	return false, fmt.Errorf("checking snapshot prerequisites: %w", err)
 }
 
-// failPrereq records a gate-blocked prerequisite: Ready=False with the named reason
-// plus a warning event. Never terminal — setReady derives Finished=False for these
-// reasons, so the caller's poll resumes the build once the cluster is fixed.
-func (r *OSRMDatasetReconciler) failPrereq(ds *osrmv1alpha1.OSRMDataset,
+// failWithWarning records a failure the way every step of this controller does:
+// Ready=False with the named reason, plus the matching warning event. Whether it is
+// terminal follows from the reason alone (isTerminal), so a caller that also returns
+// an error keeps retrying.
+func (r *OSRMDatasetReconciler) failWithWarning(ds *osrmv1alpha1.OSRMDataset,
 	reason osrmv1alpha1.OSRMDatasetConditionReason, event OSRMDatasetEvent, msg string) {
 	r.setReady(ds, metav1.ConditionFalse, reason, msg)
 	r.triggerWarningEvent(ds, event, msg)
@@ -419,7 +412,7 @@ func (r *OSRMDatasetReconciler) setReady(ds *osrmv1alpha1.OSRMDataset,
 // isTerminal reports whether a (status, reason) is a resting terminal state the controller
 // will not advance on its own: a successful build, or one of the failures that returns
 // without a requeue. In-progress states and the auto-retrying failures (the *SyncFailed
-// error-returns and the terminalRequeueAfter-driven config errors) are not terminal — they
+// error-returns and the blockedPollInterval-driven config errors) are not terminal — they
 // must stay Finished=False so the short-circuit never strands a dataset that would otherwise
 // recover once its cluster-side cause is fixed.
 func isTerminal(status metav1.ConditionStatus, reason osrmv1alpha1.OSRMDatasetConditionReason) bool {

@@ -204,20 +204,26 @@ type ServingSpec struct {
 	// +optional
 	DisruptionBudget *DisruptionBudgetSpec `json:"disruptionBudget,omitempty"`
 
+	// Bounded to match the build-side pair on BuildJobSpec.
+
 	// NodeSelector constrains which nodes the serving pods can schedule onto,
 	// with standard pod nodeSelector semantics. Serving config: an edit rolls
-	// the serving Deployment in place — never a rebuild or dataset swap.
-	// Bounded to match the build-side pair on DatasetSpec.
+	// the serving Deployment in place — never a rebuild or dataset swap. At
+	// most 16 entries.
 	// +kubebuilder:validation:MaxProperties=16
 	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 
+	// Bounded to match the build-side pair on BuildJobSpec. Operator and
+	// effect are checked against the core enum values here because the
+	// imported Toleration type carries no enum markers of its own.
+
 	// Tolerations lets the serving pods schedule onto matching tainted nodes,
 	// with standard pod toleration semantics. Serving config, like
 	// nodeSelector: an edit rolls in place, never a rebuild or dataset swap.
-	// Bounded to match the build-side pair on DatasetSpec. Operator and
-	// effect are validated against the core enum values here because the
-	// imported Toleration type carries no enum markers of its own.
+	// At most 16 entries. Both operator and effect may be omitted; when an
+	// entry sets operator it must be Exists or Equal, and when it sets effect
+	// it must be NoSchedule, PreferNoSchedule or NoExecute.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.operator) || t.operator in ['Exists', 'Equal'])",message="toleration operator must be Exists or Equal"
 	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.effect) || t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="toleration effect must be NoSchedule, PreferNoSchedule or NoExecute"
@@ -323,9 +329,12 @@ type OSRMDeploymentSpec struct {
 	// +optional
 	Upgrade *UpgradeSpec `json:"upgrade,omitempty"`
 
-	// Serving defines how the dataset is served. It defaults to an empty object
-	// so that the pod count inside it always has its default value, which is
-	// what reads the replica count out of a resource that never mentions it.
+	// Defaults to an empty object so the pod count inside it always has its
+	// default value, which is what lets the scale subresource read a replica
+	// count out of a resource that never mentions serving.
+
+	// Serving defines how the dataset is served. Defaults to an empty object,
+	// which serves one pod.
 	// +kubebuilder:default={}
 	// +optional
 	Serving ServingSpec `json:"serving,omitempty"`
@@ -427,9 +436,10 @@ type OSRMDeploymentStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Served describes the dataset actually on the wire. Grouped for the same reason
-	// spec is: the fields are one concept, and flat siblings invite them to be read
-	// or written apart.
+	// Grouped for the same reason spec is: the fields are one concept, and flat
+	// siblings invite them to be read or written apart.
+
+	// Served describes the dataset actually on the wire.
 	// +optional
 	Served ServedStatus `json:"served,omitzero"`
 

@@ -4,14 +4,8 @@ import (
 	"fmt"
 )
 
-const (
-	// 1. %s - OSRMDataset name
-	writeStoragePattern = "%s-build"
-
-	// 1. %s - OSRMDataset name
-	// readOnlyStoragePattern = "%s-serve"
-)
+const buildStorageNamePattern = "%s-build"
 
 func GetBuildStorageName(datasetName string) string {
-	return fmt.Sprintf(writeStoragePattern, datasetName)
+	return fmt.Sprintf(buildStorageNamePattern, datasetName)
 }

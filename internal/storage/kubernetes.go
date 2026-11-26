@@ -41,7 +41,7 @@ func (k *k8sHandler) getPVC(ctx context.Context, key client.ObjectKey) (*corev1.
 		return nil, false, err
 	}
 
-	return pvc, true, err
+	return pvc, true, nil
 }
 
 // getStorageClass reads the named cluster-scoped StorageClass, mapping a NotFound to
@@ -57,15 +57,12 @@ func (k *k8sHandler) getStorageClass(ctx context.Context, name string) (*storage
 	return sc, nil
 }
 
-func (k *k8sHandler) createBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) (*corev1.PersistentVolumeClaim, error) {
+func (k *k8sHandler) createBuildPVC(ctx context.Context, ds *osrmv1alpha1.OSRMDataset) error {
 	pvc, err := BuildBuildPVC(ds, k.scheme)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := k.client.Create(ctx, pvc); err != nil {
-		return nil, err
-	}
-	return pvc, nil
+	return k.client.Create(ctx, pvc)
 }
 
 // BuildBuildPVC constructs (without creating) the dataset's build PVC (RWO, requested

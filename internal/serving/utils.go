@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/juliorenner/osrm-operator/api/v1alpha1"
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -40,9 +40,15 @@ const (
 	mmapFlag      = "--mmap=true"
 
 	// servingPort is the port osrm-routed listens on; servicePort is the
-	// stable port the Service exposes in front of it.
-	servingPort int32 = 5000
-	servicePort int32 = 80
+	// stable port the Service exposes in front of it. The Service's targetPort
+	// and the container port agree because both are set from servingPort;
+	// servingPortName only labels the two port entries.
+	servingPort     int32 = 5000
+	servicePort     int32 = 80
+	servingPortName       = "http"
+
+	// osrmFileExtension is the suffix of the compiled dataset file osrm-routed opens.
+	osrmFileExtension = ".osrm"
 
 	// healthzPath is the probe endpoint: a trivial nearest-neighbor query that only
 	// answers once the dataset is loaded.
@@ -50,25 +56,21 @@ const (
 
 	// The startup window must cover dataset load PLUS lazy snapshot hydration —
 	// restored cloud disks pull blocks on first read at ~50-100 MB/s — so the
-	// ceiling is generous: 2s * 900 ≈ 30 minutes. The period is short because
-	// the kubelet notices a started server only on the next tick, so a 10s
-	// period made every small dataset wait ~10s of pure probe latency before
-	// Ready (measured on Kind: 10-11s to Ready for a 2s load); a tick is one
-	// refused connection while the server is still loading, so the shorter
-	// period costs nothing. Liveness/readiness only run after startup passes
-	// and use modest defaults. Probe tuning knobs can be added to the API later
-	// if real datasets need them.
+	// ceiling is generous. The period is short because the kubelet notices a
+	// started server only on the next tick, and a tick costs one refused
+	// connection while the server is still loading. Liveness and readiness only
+	// run after startup passes and use modest defaults.
 	startupProbePeriodSeconds    int32 = 2
 	startupProbeFailureThreshold int32 = 900
 	probePeriodSeconds           int32 = 10
 	probeFailureThreshold        int32 = 3
 
-	// The Deployment's progress deadline must be explicit: the API default (600s) is
-	// far below the startup-probe ceiling above (2s * 900 ≈ 30 min), so every healthy
-	// dataset swap would be stamped ProgressDeadlineExceeded mid-rollout. Derived from
-	// the startup probe constants so the arithmetic has one owner; the margin absorbs
-	// pod scheduling, snapshot-restore provisioning, and image pull — the time before
-	// the startup probe even begins counting.
+	// The Deployment's progress deadline must be explicit: the API default is far
+	// below the startup-probe ceiling above, so every healthy dataset swap would be
+	// stamped ProgressDeadlineExceeded mid-rollout. Derived from the startup probe
+	// constants so the arithmetic has one owner; the margin absorbs pod scheduling,
+	// snapshot-restore provisioning, and image pull — the time before the startup
+	// probe even begins counting.
 	servingProgressDeadlineMarginSeconds int32 = 300
 	servingProgressDeadlineSeconds             = startupProbePeriodSeconds*startupProbeFailureThreshold +
 		servingProgressDeadlineMarginSeconds
@@ -134,8 +136,8 @@ const (
 	autoscalerPolicyPeriodSeconds           int32 = 600
 
 	// defaultTargetCPUUtilizationPercentage is the fallback when
-	// spec.serving.autoscaling.targetCPUUtilizationPercentage is nil (the CRD
-	// defaults it to 60, but a pure builder cannot rely on API-server defaulting).
+	// spec.serving.autoscaling.targetCPUUtilizationPercentage is nil: the CRD carries
+	// the same default, but a pure builder cannot rely on API-server defaulting.
 	defaultTargetCPUUtilizationPercentage int32 = 60
 
 	// osrmDeploymentKind is the kind the autoscaler scales through the OSRMDeployment's
@@ -151,23 +153,23 @@ const (
 )
 
 // GetServingName returns the name of the OSRMDeployment's serving Deployment.
-func GetServingName(dep *v1alpha1.OSRMDeployment) string {
+func GetServingName(dep *osrmv1alpha1.OSRMDeployment) string {
 	return dep.Name
 }
 
 // GetServiceName returns the name of the OSRMDeployment's Service.
-func GetServiceName(dep *v1alpha1.OSRMDeployment) string {
+func GetServiceName(dep *osrmv1alpha1.OSRMDeployment) string {
 	return dep.Name
 }
 
 // GetAutoscalerName returns the name of the OSRMDeployment's HorizontalPodAutoscaler.
-func GetAutoscalerName(dep *v1alpha1.OSRMDeployment) string {
+func GetAutoscalerName(dep *osrmv1alpha1.OSRMDeployment) string {
 	return dep.Name
 }
 
 // GetDisruptionBudgetName returns the name of the OSRMDeployment's
 // PodDisruptionBudget.
-func GetDisruptionBudgetName(dep *v1alpha1.OSRMDeployment) string {
+func GetDisruptionBudgetName(dep *osrmv1alpha1.OSRMDeployment) string {
 	return dep.Name
 }
 

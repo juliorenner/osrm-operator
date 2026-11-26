@@ -22,17 +22,22 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"time"
 
 	"k8s.io/utils/clock"
 )
 
-// ErrNoSnapshotFound means no dated extract answered within the probe window.
-var ErrNoSnapshotFound = errors.New("no dated extract found upstream")
+// ErrNoExtractFound means no dated extract answered within the probe window.
+var ErrNoExtractFound = errors.New("no dated extract found upstream")
 
 const (
 	// DefaultProbeDays covers Geofabrik's one-week window of daily extracts with
 	// room for the day-after publishing lag.
 	DefaultProbeDays = 10
+
+	// ProbeTimeout bounds one probe; the context the caller passes bounds the
+	// whole check.
+	ProbeTimeout = 10 * time.Second
 
 	// userAgent identifies the operator to Geofabrik, whose robots.txt disallows
 	// anonymous crawlers on *.osm.pbf.
@@ -50,11 +55,17 @@ type Resolver interface {
 
 // GeofabrikResolver finds the newest extract by probing dated file names, because
 // Geofabrik publishes no dated index. Timeouts and the per-check budget belong to
-// the caller: Client.Timeout bounds one probe, the context bounds the whole check.
+// the caller: the client's timeout bounds one probe, the context bounds the whole
+// check. Build one with NewGeofabrikResolver, which is what installs the
+// redirect-stopping transport the probe depends on.
 type GeofabrikResolver struct {
-	Client    *http.Client
-	BaseURL   string
-	Clock     clock.Clock
+	client  *http.Client
+	baseURL string
+	clock   clock.Clock
+
+	// ProbeDays is how many days back the walk goes. Exported so a caller can
+	// narrow the window — the e2e suite probes one day at a time, so a day
+	// upstream does not serve is skipped instead of ending the walk.
 	ProbeDays int
 }
 
@@ -68,7 +79,7 @@ func NewGeofabrikResolver(client *http.Client, baseURL string, c clock.Clock) *G
 	}
 	direct := *client
 	direct.CheckRedirect = stopRedirects
-	return &GeofabrikResolver{Client: &direct, BaseURL: baseURL, Clock: c, ProbeDays: DefaultProbeDays}
+	return &GeofabrikResolver{client: &direct, baseURL: baseURL, clock: c, ProbeDays: DefaultProbeDays}
 }
 
 func stopRedirects(*http.Request, []*http.Request) error {
@@ -78,7 +89,7 @@ func stopRedirects(*http.Request, []*http.Request) error {
 // LatestSourceDate walks from today in UTC back ProbeDays days and returns the
 // first day whose extract exists. A missing day continues; anything else stops.
 func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string) (string, error) {
-	today := r.Clock.Now().UTC()
+	today := r.clock.Now().UTC()
 	for daysAgo := range r.ProbeDays {
 		sourceDate := today.AddDate(0, 0, -daysAgo).Format(sourceDateLayout)
 		exists, err := r.probe(ctx, r.extractURL(region, sourceDate))
@@ -90,7 +101,7 @@ func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string)
 		}
 	}
 	return "", fmt.Errorf("%w: region %s, %d days back from %s",
-		ErrNoSnapshotFound, region, r.ProbeDays, today.Format(sourceDateLayout))
+		ErrNoExtractFound, region, r.ProbeDays, today.Format(sourceDateLayout))
 }
 
 // extractURL addresses the extract inside the per-region directory Geofabrik serves
@@ -100,7 +111,7 @@ func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string)
 // ask for. The rule holds at any depth: europe/germany/bayern becomes
 // europe/germany/bayern/bayern-261124.osm.pbf.
 func (r *GeofabrikResolver) extractURL(region, sourceDate string) string {
-	return fmt.Sprintf("%s/%s/%s-%s.osm.pbf", r.BaseURL, region, path.Base(region), sourceDate)
+	return fmt.Sprintf("%s/%s/%s-%s.osm.pbf", r.baseURL, region, path.Base(region), sourceDate)
 }
 
 // probe reports whether the extract at url exists: 200 does, 404 does not, a
@@ -112,7 +123,7 @@ func (r *GeofabrikResolver) probe(ctx context.Context, url string) (bool, error)
 		return false, fmt.Errorf("building HEAD %s: %w", url, err)
 	}
 	req.Header.Set("User-Agent", userAgent)
-	resp, err := r.Client.Do(req)
+	resp, err := r.client.Do(req)
 	if err != nil {
 		return false, err
 	}

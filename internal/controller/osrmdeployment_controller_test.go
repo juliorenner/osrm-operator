@@ -45,7 +45,6 @@ func newEnvtestDeployReconciler() *OSRMDeploymentReconciler {
 		Client: k8sClient,
 		// envtest has no informer cache in play.
 		APIReader:      k8sClient,
-		Scheme:         k8sClient.Scheme(),
 		DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
 		ServingHandler: serving.New(k8sClient),
 		UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown},
@@ -111,8 +110,8 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// envtest has no StorageClass, so the storage-prerequisite gate (KTD5)
-			// reports StorageClassNotFound and polls with terminalRequeueAfter.
-			Expect(result.RequeueAfter).To(Equal(terminalRequeueAfter))
+			// reports StorageClassNotFound and polls with blockedPollInterval.
+			Expect(result.RequeueAfter).To(Equal(blockedPollInterval))
 			Expect(k8sClient.Get(ctx, typeNamespacedName, osrmdeployment)).To(Succeed())
 			cond := apimeta.FindStatusCondition(osrmdeployment.Status.Conditions, string(osrmv1alpha1.DeployConditionReady))
 			Expect(cond).NotTo(BeNil())

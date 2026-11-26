@@ -61,7 +61,6 @@ func startDeploymentManager() {
 	reconciler := &OSRMDeploymentReconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
-		Scheme:         mgr.GetScheme(),
 		DatasetHandler: dataset.New(mgr.GetClient(), mgr.GetScheme()),
 		ServingHandler: serving.New(mgr.GetClient()),
 		UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown},

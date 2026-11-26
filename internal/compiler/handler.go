@@ -56,9 +56,7 @@ func New(c client.Client, uncached client.Reader, s *runtime.Scheme) *CompilerHa
 // from the Job's conditions so that a failed compile is surfaced rather than
 // looping forever.
 func (c *CompilerHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDataset) (JobOutcome, error) {
-	key := client.ObjectKey{Name: GetCompileJobName(ds.Name), Namespace: ds.Namespace}
-
-	job, exists, err := c.k8s.getJob(ctx, key)
+	job, exists, err := c.getCompileJob(ctx, ds)
 	if err != nil {
 		return JobOutcome{}, fmt.Errorf("retrieving compile job: %w", err)
 	}
@@ -70,11 +68,18 @@ func (c *CompilerHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 		return c.jobOutcome(ctx, job)
 	}
 
-	if _, err := c.k8s.createCompileJob(ctx, ds); err != nil {
+	if err := c.k8s.createCompileJob(ctx, ds); err != nil {
 		return JobOutcome{}, fmt.Errorf("creating compile job: %w", err)
 	}
 
 	return JobOutcome{Phase: JobRunning}, nil
+}
+
+// getCompileJob reads the dataset's compile Job under its deterministic name.
+func (c *CompilerHandler) getCompileJob(ctx context.Context,
+	ds *v1alpha1.OSRMDataset) (*batchv1.Job, bool, error) {
+	key := client.ObjectKey{Name: GetCompileJobName(ds.Name), Namespace: ds.Namespace}
+	return c.k8s.getJob(ctx, key)
 }
 
 // ReclaimPods deletes the finished compile Job's pods, releasing the build PVC
@@ -86,8 +91,7 @@ func (c *CompilerHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 // Ownership is verified at both levels before anything is deleted, because a
 // delete cannot be taken back: the job-name label is client-forgeable, so a
 // labeled pod the Job does not control — forged, or left by an earlier same-name
-// Job incarnation — must not be destroyed (ADR-0008's verify-before-adopt rule,
-// the same reason newestFailedPod checks it).
+// Job incarnation — must not be destroyed (ADR-0008's verify-before-adopt rule).
 //
 // Reports whether pods remain to be reclaimed. A delete only asks a pod to go: one
 // can sit Terminating while it still pins the volume, so the caller comes back
@@ -97,9 +101,7 @@ func (c *CompilerHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 // safe: its termination state has already been attributed into the dataset's
 // condition (see attributePolicyFailure).
 func (c *CompilerHandler) ReclaimPods(ctx context.Context, ds *v1alpha1.OSRMDataset) (bool, error) {
-	key := client.ObjectKey{Name: GetCompileJobName(ds.Name), Namespace: ds.Namespace}
-
-	job, exists, err := c.k8s.getJob(ctx, key)
+	job, exists, err := c.getCompileJob(ctx, ds)
 	if err != nil {
 		return false, fmt.Errorf("retrieving compile job: %w", err)
 	}
@@ -178,15 +180,14 @@ func (c *CompilerHandler) attributePolicyFailure(ctx context.Context, job *batch
 }
 
 // newestFailedPod returns the most recently created pod in the Failed phase that
-// this Job controller-owns, or nil when none is. Ownership is verified because
-// the job-name label alone is client-forgeable (ADR-0008's verify-before-adopt
-// rule): a labeled pod the Job does not control — forged, or left behind by an
-// earlier same-name Job incarnation — must never drive failure attribution.
+// this Job controller-owns, or nil when none is. Ownership is verified for the same
+// reason ReclaimPods verifies it: the job-name label alone is client-forgeable.
 func newestFailedPod(job *batchv1.Job, pods []corev1.Pod) *corev1.Pod {
+	owned := podsControlledBy(job, pods)
 	var newest *corev1.Pod
-	for i := range pods {
-		pod := &pods[i]
-		if pod.Status.Phase != corev1.PodFailed || !metav1.IsControlledBy(pod, job) {
+	for i := range owned {
+		pod := &owned[i]
+		if pod.Status.Phase != corev1.PodFailed {
 			continue
 		}
 		if newest == nil || newest.CreationTimestamp.Before(&pod.CreationTimestamp) {
@@ -205,8 +206,8 @@ func classifyFailedPod(pod *corev1.Pod) JobPhase {
 		term.ExitCode == sourceNotFoundExitCode {
 		return JobSourceNotFound
 	}
-	// Accept either the OOMKilled reason or a bare exit 137: cgroup-v1 nodes and
-	// some runtimes report reason "Error" with 137 for the same memory-limit kill.
+	// The OOMKilled reason, or exit 137 as the fallback for the runtimes that
+	// report reason "Error" for the same kill: see oomKilledExitCode.
 	if term := containerTermination(pod.Status.ContainerStatuses, compileContainerName); term != nil &&
 		(term.Reason == oomKilledTerminationReason || term.ExitCode == oomKilledExitCode) {
 		return JobCompileOOMKilled

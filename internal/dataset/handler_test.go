@@ -60,7 +60,7 @@ func newDeployment() *osrmv1alpha1.OSRMDeployment {
 	}
 }
 
-func setup(t *testing.T, objs ...client.Object) *Handler {
+func setup(t *testing.T, objs ...client.Object) *DatasetHandler {
 	t.Helper()
 	s := buildScheme(t)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
@@ -372,31 +372,26 @@ func withCondition(ds *osrmv1alpha1.OSRMDataset, condType osrmv1alpha1.OSRMDatas
 func TestBuildPhaseOf(t *testing.T) {
 	dep := newDeployment()
 	for _, tc := range []struct {
-		name      string
-		ds        *osrmv1alpha1.OSRMDataset
-		want      BuildPhase
-		wantReady bool
+		name string
+		ds   *osrmv1alpha1.OSRMDataset
+		want BuildPhase
 	}{
-		{"no conditions yet", ownedDatasetNamed(t, dep, "fresh"), Building, false},
+		{"no conditions yet", ownedDatasetNamed(t, dep, "fresh"), BuildRunning},
 		{"ready false, not finished",
 			withCondition(ownedDatasetNamed(t, dep, "compiling"),
-				osrmv1alpha1.ConditionReady, metav1.ConditionFalse), Building, true},
+				osrmv1alpha1.ConditionReady, metav1.ConditionFalse), BuildRunning},
 		{"finished without ready",
 			withCondition(withCondition(ownedDatasetNamed(t, dep, "failed"),
 				osrmv1alpha1.ConditionReady, metav1.ConditionFalse),
-				osrmv1alpha1.ConditionFinished, metav1.ConditionTrue), BuildFailed, true},
+				osrmv1alpha1.ConditionFinished, metav1.ConditionTrue), BuildFailed},
 		{"ready",
 			withCondition(withCondition(ownedDatasetNamed(t, dep, "built"),
 				osrmv1alpha1.ConditionReady, metav1.ConditionTrue),
-				osrmv1alpha1.ConditionFinished, metav1.ConditionTrue), BuildSucceeded, true},
+				osrmv1alpha1.ConditionFinished, metav1.ConditionTrue), BuildSucceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			phase, ready := BuildPhaseOf(tc.ds)
-			if phase != tc.want {
+			if phase := BuildPhaseOf(tc.ds); phase != tc.want {
 				t.Errorf("phase = %q, want %q", phase, tc.want)
-			}
-			if (ready != nil) != tc.wantReady {
-				t.Errorf("ready condition present = %v, want %v", ready != nil, tc.wantReady)
 			}
 		})
 	}
@@ -449,7 +444,7 @@ func TestSupersededDatasets(t *testing.T) {
 	}
 }
 
-func datasetExists(t *testing.T, h *Handler, namespace, name string) bool {
+func datasetExists(t *testing.T, h *DatasetHandler, namespace, name string) bool {
 	t.Helper()
 	err := h.k8s.client.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name},
 		&osrmv1alpha1.OSRMDataset{})
@@ -581,7 +576,7 @@ func TestReconcileReportsBuildPhase(t *testing.T) {
 		osrmv1alpha1.ConditionReady, metav1.ConditionFalse),
 		osrmv1alpha1.ConditionFinished, metav1.ConditionTrue)
 	target, err = setup(t, dep, wffcStorageClass(), failed).Reconcile(ctx, dep)
-	if err != nil || target.Phase != TargetFailed || target.Servable() != nil || target.Ready == nil {
+	if err != nil || target.Phase != TargetFailed || target.Servable() != nil || target.ReadyCondition == nil {
 		t.Errorf("failed target: outcome = %+v, err = %v, want Failed, not servable, Ready condition relayed", target, err)
 	}
 }

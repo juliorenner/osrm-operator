@@ -18,7 +18,7 @@ const (
 	// one at runtime (apt-get) would require running the container as root.
 	curlImage = "curlimages/curl:8.11.1"
 
-	// GeofabrikBaseURL is the host serving the immutable dated PBF snapshots.
+	// GeofabrikBaseURL is the host serving the immutable dated PBF extracts.
 	GeofabrikBaseURL = "https://download.geofabrik.de"
 
 	// dataMountPath is where the build PVC is mounted inside the compile Job.
@@ -58,8 +58,11 @@ const (
 	compileTTLSeconds int32 = 604800
 
 	// compileActiveDeadlineSeconds bounds total Job runtime (24h). Generous
-	// default; large continents can compile for hours. Tunable later.
+	// default; large continents can compile for hours.
 	compileActiveDeadlineSeconds int64 = 86400
+
+	// safeToEvictAnnotation is the cluster-autoscaler's per-pod eviction opt-out.
+	safeToEvictAnnotation = "cluster-autoscaler.kubernetes.io/safe-to-evict"
 
 	// The download initContainer's fixed compute envelope. curl's footprint is
 	// workload-independent — it streams the .pbf straight to the PVC — so the
@@ -80,18 +83,16 @@ const (
 	// against backoffLimit and is retried as transient.
 	sourceNotFoundExitCode int32 = 44
 
-	// oomKilledExitCode is the exit code of a container killed with SIGKILL
-	// (128+9) — what the kernel OOM killer delivers when the container exceeds
-	// its memory limit. The Job's podFailurePolicy fails fast on it for the
-	// compile container, but only when the dataset spec sets a memory limit:
-	// against the spec's own limit the OOM recurs on every retry, so retrying
-	// is doomed (see BuildCompileJob).
+	// oomKilledExitCode is 128+9: a container killed with SIGKILL. It names the
+	// signal, not what sent it, so it is a fallback rather than proof of an OOM
+	// kill — it is treated as one for the runtimes that stamp reason "Error"
+	// instead of oomKilledTerminationReason.
 	oomKilledExitCode int32 = 137
 
 	// oomKilledTerminationReason is the container termination reason the kubelet
-	// stamps for a memory-limit kill. Failure attribution accepts either this
-	// reason or a bare exit 137: cgroup-v1 nodes and some runtimes report
-	// reason "Error" with exit code 137 for the same kill.
+	// stamps for a memory-limit kill, and the one reliable sign of one. Failure
+	// attribution accepts this reason or a bare oomKilledExitCode: cgroup-v1 nodes
+	// and some runtimes report reason "Error" with exit code 137 for the same kill.
 	oomKilledTerminationReason = "OOMKilled"
 )
 
@@ -147,16 +148,9 @@ md5sum -c "${PBF}.md5"
 `, dataMountPath, envRegion, envSourceDate, GeofabrikBaseURL, sourceNotFoundExitCode)
 }
 
-// buildCompileScript returns the POSIX sh script run by the main compile container. The
-// download initContainer has already staged the verified .pbf in /data, so this only
-// runs osrm-extract and then the ALGORITHM's preprocessing into /data: osrm-contract
-// for CH, osrm-partition then osrm-customize for MLD, and finally deletes the source
-// extract: osrm-routed never reads the .pbf, and leaving it in /data would put a file
-// nearly as big as the compiled data itself into every snapshot and per-pod restore.
-// The script text is the same for every dataset; only the env var differs. It must
-// stay /bin/sh-compatible: recent
-// osrm-backend images (e.g. v6.0.0) ship no bash, and the script has no pipelines, so
-// `set -eu` gives the same failure semantics.
+// buildCompileScript returns the POSIX sh script run by the main compile container.
+// Deletes the .pbf last: osrm-routed never reads it, and it would nearly double every
+// snapshot and per-pod restore.
 func buildCompileScript() string {
 	return fmt.Sprintf(`set -eu
 cd %[1]s

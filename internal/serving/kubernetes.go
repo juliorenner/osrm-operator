@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/juliorenner/osrm-operator/api/v1alpha1"
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	appsv1 "k8s.io/api/apps/v1"
@@ -46,44 +46,28 @@ func getDeploymentFrom(ctx context.Context, r client.Reader,
 	return deploy, true, nil
 }
 
-// applyDeployment reconciles the serving Deployment toward the desired spec via
-// server-side apply under the operator's field manager, creating it if absent —
-// serving resources are long-lived and ARE reconciled toward the spec, the explicit
-// carve-out from ADR-0008's write-once rule for build artifacts (ADR-0011). SSA
-// asserts only the fields the operator sets, so API-server defaulting never produces
-// a spurious diff: a no-op apply leaves the Deployment's generation unchanged. (A
-// plain Update re-sent the whole spec, differed from the defaulted stored object
-// every time, bumped the generation on each reconcile, and re-triggered the Owns
-// watch in a hot loop.)
-//
-// force conveys the caller's ownership verdict: true only when the pre-apply guard
-// verified an object this OSRMDeployment controls (reclaim drifted or legacy-manager
-// fields), false when the guard saw no object — so a foreign object created between
-// the cached read and the apply surfaces as an apply conflict instead of being
-// silently adopted (ADR-0011).
+// applyDeployment reconciles the serving Deployment toward the desired spec, creating
+// it if absent. owned is the caller's ownership verdict: only an object verified as
+// ours may have its fields taken over (ADR-0011).
 func (k *k8sHandler) applyDeployment(ctx context.Context,
-	dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset, force bool) (*appsv1.Deployment, error) {
+	dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset, owned bool) (*appsv1.Deployment, error) {
 	desired, err := BuildServingDeployment(dep, ds)
 	if err != nil {
 		return nil, err
 	}
-	// Apply mutates desired in place: the API server's response — the merged
-	// spec with server-side defaults, current metadata (generation,
-	// resourceVersion, managedFields), and live status — is decoded back into
-	// it, so the caller derives phase from the server's view without a second
-	// read.
-	if err := k.client.Apply(ctx, desired, applyOpts(force)...); err != nil {
+	// Apply decodes the server's merged view back into desired, so the caller
+	// derives phase from live metadata and status without a second read.
+	if err := k.client.Apply(ctx, desired, applyOpts(owned)...); err != nil {
 		return nil, err
 	}
 	return fromApply[appsv1.Deployment](desired)
 }
 
 // applyOpts builds the server-side-apply options for the operator's field manager,
-// adding ForceOwnership only when the caller verified ownership of an existing
-// object first.
-func applyOpts(force bool) []client.ApplyOption {
+// adding ForceOwnership only over an object the caller verified as ours.
+func applyOpts(owned bool) []client.ApplyOption {
 	opts := []client.ApplyOption{client.FieldOwner(fieldManager)}
-	if force {
+	if owned {
 		opts = append(opts, client.ForceOwnership)
 	}
 	return opts
@@ -99,12 +83,12 @@ func fromApply[T any](ac any) (*T, error) {
 // getOwnedDataset fetches the OSRMDataset called name, returning nil when the name is
 // empty, the dataset does not exist, or it is not controlled by dep — a dataset this
 // OSRMDeployment does not own is never served or swapped to.
-func (k *k8sHandler) getOwnedDataset(ctx context.Context, dep *v1alpha1.OSRMDeployment,
-	name string) (*v1alpha1.OSRMDataset, error) {
+func (k *k8sHandler) getOwnedDataset(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	name string) (*osrmv1alpha1.OSRMDataset, error) {
 	if name == "" {
 		return nil, nil
 	}
-	ds := &v1alpha1.OSRMDataset{}
+	ds := &osrmv1alpha1.OSRMDataset{}
 	err := k.client.Get(ctx, client.ObjectKey{Name: name, Namespace: dep.Namespace}, ds)
 	if apierrors.IsNotFound(err) {
 		return nil, nil
@@ -132,12 +116,11 @@ func (k *k8sHandler) getService(ctx context.Context, key client.ObjectKey) (*cor
 	return svc, true, nil
 }
 
-// applyService reconciles the serving Service toward the desired spec via server-side
-// apply under the operator's field manager, creating it if absent — drift on the
-// fields the operator asserts is corrected on every reconcile (ADR-0011). force has
-// the same ownership-verdict semantics as applyDeployment.
-func (k *k8sHandler) applyService(ctx context.Context, dep *v1alpha1.OSRMDeployment, force bool) error {
-	return k.client.Apply(ctx, BuildServingService(dep), applyOpts(force)...)
+// applyService reconciles the serving Service toward the desired spec, creating it if
+// absent, so drift on the fields the operator asserts is corrected on every reconcile
+// (ADR-0011). owned has the same meaning as in applyDeployment.
+func (k *k8sHandler) applyService(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment, owned bool) error {
+	return k.client.Apply(ctx, BuildServingService(dep), applyOpts(owned)...)
 }
 
 // BuildServingDeployment constructs the apply configuration for the OSRMDeployment's
@@ -147,15 +130,15 @@ func (k *k8sHandler) applyService(ctx context.Context, dep *v1alpha1.OSRMDeploym
 // VolumeSnapshot through a generic ephemeral volume (snapshot-per-pod), and runs
 // osrm-routed with the engine version the dataset was BUILT with — never the
 // deployment's desired build version — because compiled OSRM data only loads with the
-// engine that produced it (R23). Exported so the manifest renderer (hack/render) can
+// engine that produced it. Exported so the manifest renderer (hack/render) can
 // emit the generated Deployment for static scanning.
 //
 // It returns an error because the pod spec's affinity is converted by JSON
 // round-trip: a conversion failure must reach the caller rather than leave the
 // affinity silently out of an otherwise valid payload.
-func BuildServingDeployment(dep *v1alpha1.OSRMDeployment,
-	ds *v1alpha1.OSRMDataset) (*appsv1ac.DeploymentApplyConfiguration, error) {
-	labels := v1alpha1.DeploymentLabels(dep.Name)
+func BuildServingDeployment(dep *osrmv1alpha1.OSRMDeployment,
+	ds *osrmv1alpha1.OSRMDataset) (*appsv1ac.DeploymentApplyConfiguration, error) {
+	labels := osrmv1alpha1.DeploymentLabels(dep.Name)
 
 	podSpec, err := servingPodSpec(dep, ds, labels)
 	if err != nil {
@@ -196,7 +179,7 @@ func BuildServingDeployment(dep *v1alpha1.OSRMDeployment,
 // actually drop off the live object. Affinity is the exception, always asserted,
 // because there is always at least the operator's default anti-affinity (see
 // servingAffinity).
-func servingPodSpec(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
+func servingPodSpec(dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset,
 	labels map[string]string) (*corev1ac.PodSpecApplyConfiguration, error) {
 	serving := dep.Spec.Serving
 
@@ -234,7 +217,7 @@ func servingPodSpec(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
 // tolerationApplyConfigurations. Only set leaves appear in the lists, and a block
 // asserting nothing converts to nil so the caller emits no resources field at all.
 func resourceRequirementsApplyConfiguration(
-	resources *v1alpha1.ComputeResources) *corev1ac.ResourceRequirementsApplyConfiguration {
+	resources *osrmv1alpha1.ComputeResources) *corev1ac.ResourceRequirementsApplyConfiguration {
 	if resources == nil {
 		return nil
 	}
@@ -279,7 +262,7 @@ func tolerationApplyConfigurations(tolerations []corev1.Toleration) []*corev1ac.
 // dataset copy from (snapshot-per-pod): a per-pod PVC provisioned from the built
 // OSRMDataset's VolumeSnapshot, sized and classed by the OSRMDeployment's storage
 // spec.
-func datasetVolume(dep *v1alpha1.OSRMDeployment, ds *v1alpha1.OSRMDataset,
+func datasetVolume(dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset,
 	labels map[string]string) *corev1ac.VolumeApplyConfiguration {
 	return corev1ac.Volume().
 		WithName(dataVolumeName).
@@ -341,14 +324,14 @@ func isVolumeSnapshotRef(apiGroup *string, kind string) bool {
 
 // servingContainer runs osrm-routed against the restored dataset, with the engine
 // version the dataset was built with and the read-only data mount.
-func servingContainer(ds *v1alpha1.OSRMDataset, serving v1alpha1.ServingSpec) *corev1ac.ContainerApplyConfiguration {
+func servingContainer(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.ServingSpec) *corev1ac.ContainerApplyConfiguration {
 	return corev1ac.Container().
 		WithName(servingContainerName).
 		WithImage(compiler.GetOSRMImage(ds.Spec.BackendVersion)).
 		WithCommand(servingCommand(ds, serving)...).
 		WithPorts(corev1ac.ContainerPort().
 			WithContainerPort(servingPort).
-			WithName("http")).
+			WithName(servingPortName)).
 		WithSecurityContext(containerSecurityContext()).
 		WithLifecycle(corev1ac.Lifecycle().
 			WithPreStop(corev1ac.LifecycleHandler().
@@ -357,9 +340,7 @@ func servingContainer(ds *v1alpha1.OSRMDataset, serving v1alpha1.ServingSpec) *c
 			WithName(dataVolumeName).
 			WithMountPath(dataMountPath).
 			WithReadOnly(true)).
-		// The startup window covers dataset load plus lazy snapshot
-		// hydration (~30 min ceiling, polled every 2s); liveness and readiness only
-		// start once startup has passed.
+		// See startupProbePeriodSeconds for why the startup window is this wide.
 		WithStartupProbe(probe(startupProbePeriodSeconds, startupProbeFailureThreshold)).
 		WithLivenessProbe(probe(probePeriodSeconds, probeFailureThreshold)).
 		WithReadinessProbe(probe(probePeriodSeconds, probeFailureThreshold))
@@ -377,12 +358,12 @@ func servingContainer(ds *v1alpha1.OSRMDataset, serving v1alpha1.ServingSpec) *c
 // placed right before the dataset path could swallow it, while one placed before
 // "--algorithm" cannot. A command edit is the only thing these fields move in the
 // pod template, so they roll in place.
-func servingCommand(ds *v1alpha1.OSRMDataset, serving v1alpha1.ServingSpec) []string {
-	datasetPath := dataMountPath + "/" + DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + ".osrm"
+func servingCommand(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.ServingSpec) []string {
+	datasetPath := dataMountPath + "/" + DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + osrmFileExtension
 
 	command := append([]string{servingBinary}, serving.ExtraArgs...)
 	command = append(command, algorithmFlag, ds.Spec.AlgorithmOrDefault())
-	if serving.LoadMode == v1alpha1.LoadModeMmap {
+	if serving.LoadMode == osrmv1alpha1.LoadModeMmap {
 		command = append(command, mmapFlag)
 	}
 	return append(command, datasetPath)
@@ -392,8 +373,8 @@ func servingCommand(ds *v1alpha1.OSRMDataset, serving v1alpha1.ServingSpec) []st
 // front of the serving pods (stable port 80 -> osrm-routed's 5000), controller-owned
 // by the OSRMDeployment. Exported so the manifest renderer (hack/render) can emit the
 // generated Service for static scanning.
-func BuildServingService(dep *v1alpha1.OSRMDeployment) *corev1ac.ServiceApplyConfiguration {
-	labels := v1alpha1.DeploymentLabels(dep.Name)
+func BuildServingService(dep *osrmv1alpha1.OSRMDeployment) *corev1ac.ServiceApplyConfiguration {
+	labels := osrmv1alpha1.DeploymentLabels(dep.Name)
 
 	return corev1ac.Service(GetServiceName(dep), dep.Namespace).
 		WithLabels(labels).
@@ -402,7 +383,7 @@ func BuildServingService(dep *v1alpha1.OSRMDeployment) *corev1ac.ServiceApplyCon
 			WithType(corev1.ServiceTypeClusterIP).
 			WithSelector(labels).
 			WithPorts(corev1ac.ServicePort().
-				WithName("http").
+				WithName(servingPortName).
 				WithPort(servicePort).
 				WithTargetPort(intstr.FromInt32(servingPort))))
 }
@@ -412,9 +393,9 @@ func BuildServingService(dep *v1alpha1.OSRMDeployment) *corev1ac.ServiceApplyCon
 // Owns() watches key on, and blockOwnerDeletion=true keeps the owner around until its
 // children are gone, so deleting the OSRMDeployment garbage-collects the serving
 // resources (ADR-0009).
-func controllerOwnerRef(dep *v1alpha1.OSRMDeployment) *metav1ac.OwnerReferenceApplyConfiguration {
+func controllerOwnerRef(dep *osrmv1alpha1.OSRMDeployment) *metav1ac.OwnerReferenceApplyConfiguration {
 	return metav1ac.OwnerReference().
-		WithAPIVersion(v1alpha1.GroupVersion.String()).
+		WithAPIVersion(osrmv1alpha1.GroupVersion.String()).
 		WithKind(osrmDeploymentKind).
 		WithName(dep.Name).
 		WithUID(dep.UID).

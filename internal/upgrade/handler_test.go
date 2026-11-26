@@ -197,7 +197,7 @@ func TestReconcileBootstrapFailureRetriesForAnHourThenStops(t *testing.T) {
 	}{
 		{"first transport failure retries in five minutes", nil, transport, nil, &now, RetryInterval},
 		{"transport failure after the hour stops without a schedule", nil, transport, metaTime(now.Add(-2 * time.Hour)), nil, 0},
-		{"no dated file stops at once without a schedule", nil, ErrNoSnapshotFound, nil, nil, 0},
+		{"no dated file stops at once without a schedule", nil, ErrNoExtractFound, nil, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := &fakeResolver{err: tc.err}
@@ -236,7 +236,7 @@ func TestReconcileBootstrapFailureWithAScheduleWaitsForTheNextSlot(t *testing.T)
 		err          error
 		firstAttempt *metav1.Time
 	}{
-		{"no dated file", ErrNoSnapshotFound, nil},
+		{"no dated file", ErrNoExtractFound, nil},
 		{"transport failure after the hour", errors.New("timeout"), metaTime(now.Add(-2 * time.Hour))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -407,7 +407,7 @@ func TestReconcileTickFailureRetriesForAnHourAfterItsSlot(t *testing.T) {
 		wantWake time.Duration
 	}{
 		{"transport failure inside the hour keeps the slot", transport, now.Add(-time.Minute), now.Add(-time.Minute), RetryInterval},
-		{"no dated file moves to the next slot at once", ErrNoSnapshotFound, now.Add(-time.Minute), nextSlot, nextSlot.Sub(now) + wakeSlack},
+		{"no dated file moves to the next slot at once", ErrNoExtractFound, now.Add(-time.Minute), nextSlot, nextSlot.Sub(now) + wakeSlack},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := &fakeResolver{err: tc.err}
@@ -770,7 +770,7 @@ func TestReconcileGivenUpBootstrapWaits(t *testing.T) {
 		{"schedule, slot reached, resolves again", &osrmv1alpha1.UpgradeSpec{Schedule: dailyAtThree}, metaTime(now.Add(-time.Minute)), 1, 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resolver := &fakeResolver{err: ErrNoSnapshotFound}
+			resolver := &fakeResolver{err: ErrNoExtractFound}
 			dep := trackingDeployment()
 			dep.Spec.Upgrade = tc.schedule
 			dep.Generation = tc.gen

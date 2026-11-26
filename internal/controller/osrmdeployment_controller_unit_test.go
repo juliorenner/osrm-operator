@@ -119,7 +119,6 @@ func newDeployReconcilerWithUncached(c client.Client, uncached client.Reader,
 	return &OSRMDeploymentReconciler{
 		Client:         c,
 		APIReader:      uncached,
-		Scheme:         s,
 		DatasetHandler: dataset.New(c, s),
 		ServingHandler: serving.New(c),
 		// Pinned fixtures never reach upstream; a tracking test swaps this for a
@@ -248,8 +247,8 @@ func TestDeployReconcileStorageClassNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonStorageClassNotFound)
 
@@ -276,8 +275,8 @@ func TestDeployReconcileStorageClassImmediateBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonStorageClassMisconfigured)
 	cond := deployReadyCondition(t, c, dep)
@@ -490,8 +489,8 @@ func TestDeployReconcileDatasetConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetConflict)
 	if e := drainEvent(rec); !strings.Contains(e, string(EventDatasetConflict)) {
@@ -524,8 +523,8 @@ func TestDeployReconcileDatasetFailed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetFailed)
 	cond := deployReadyCondition(t, c, dep)
@@ -555,8 +554,8 @@ func TestDeployReconcileDeploymentConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploymentConflict)
 	if e := drainEvent(rec); !strings.Contains(e, string(EventDeploymentConflict)) {
@@ -873,9 +872,9 @@ func TestDeploySwapTargetFailedKeepsServing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
+	if result.RequeueAfter != blockedPollInterval {
 		t.Errorf("RequeueAfter = %v, want %v (no watch fires when a human fixes the source)",
-			result.RequeueAfter, terminalRequeueAfter)
+			result.RequeueAfter, blockedPollInterval)
 	}
 
 	assertDeployReadyTrue(t, c, dep)
@@ -1003,8 +1002,8 @@ func TestDeployMidSwapDeploymentConflictStaysReadyFalse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploymentConflict)
 	if e := drainEvent(rec); !strings.Contains(e, string(EventDeploymentConflict)) {
@@ -1155,9 +1154,9 @@ func TestDeployMidLifeStorageClassGoneBlocksSwapOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
+	if result.RequeueAfter != blockedPollInterval {
 		t.Errorf("RequeueAfter = %v, want %v (no watch fires when the class reappears)",
-			result.RequeueAfter, terminalRequeueAfter)
+			result.RequeueAfter, blockedPollInterval)
 	}
 
 	assertDeployReadyTrue(t, c, dep)
@@ -1369,8 +1368,8 @@ func TestDeployGCSkippedOnServingConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploymentConflict)
 	assertDatasetExists(t, c, stray)
@@ -1394,8 +1393,8 @@ func TestDeployMidSwapTargetConflictKeepsServing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 
 	assertDeployReadyTrue(t, c, dep)
@@ -1464,8 +1463,8 @@ func TestDeploySwapStallRevertsToServedDataset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.RequeueAfter != terminalRequeueAfter {
-		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, terminalRequeueAfter)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
 	}
 
 	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {

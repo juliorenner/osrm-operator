@@ -45,7 +45,7 @@ func (k *k8sHandler) getJob(ctx context.Context, key client.ObjectKey) (*batchv1
 		return nil, false, err
 	}
 
-	return job, true, err
+	return job, true, nil
 }
 
 // listJobPods lists the pods the compile Job created, matched by the job-name
@@ -78,22 +78,19 @@ func (k *k8sHandler) deleteJobPods(ctx context.Context, pods []corev1.Pod) error
 }
 
 // createCompileJob builds and creates the compile Job for the dataset.
-func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMDataset) (*batchv1.Job, error) {
+func (k *k8sHandler) createCompileJob(ctx context.Context, ds *v1alpha1.OSRMDataset) error {
 	job, err := BuildCompileJob(ds, k.scheme)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := k.client.Create(ctx, job); err != nil {
-		return nil, err
-	}
-	return job, nil
+	return k.client.Create(ctx, job)
 }
 
 // BuildCompileJob constructs (without creating) the compile Job for the dataset. The Job
 // mounts the build PVC at /data: a download initContainer stages the verified .pbf, then
-// the main container runs osrm-extract + osrm-contract. Both run non-root; the OSRMDataset
-// owns the Job via a controller reference. Exported so the manifest renderer (hack/render)
-// can emit the generated Job for static scanning.
+// the main container runs osrm-extract and the algorithm's preprocessing. Both run
+// non-root; the OSRMDataset owns the Job via a controller reference. Exported so the
+// manifest renderer (hack/render) can emit the generated Job for static scanning.
 func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1.Job, error) {
 	// Both containers mount the build PVC at /data. They run with a read-only root
 	// filesystem and write only there; if a future/larger extract needs scratch space,
@@ -111,12 +108,12 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 			BackoffLimit:            ptr.To(compileBackoffLimit),
 			TTLSecondsAfterFinished: ptr.To(compileTTLSeconds),
 			ActiveDeadlineSeconds:   ptr.To(compileActiveDeadlineSeconds),
-			PodFailurePolicy:        compilePodFailurePolicy(ds),
+			PodFailurePolicy:        compilePodFailurePolicy(jobCfg.Resources),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Annotations: map[string]string{
 						// Keep the autoscaler from evicting a multi-hour compile.
-						"cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
+						safeToEvictAnnotation: "false",
 					},
 				},
 				Spec: corev1.PodSpec{
@@ -125,48 +122,11 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 					// Optional scheduling copied verbatim from the dataset's
 					// job block: nil stays nil, so an unset pair never appears
 					// in the created Job's pod template.
-					NodeSelector: jobCfg.NodeSelector,
-					Tolerations:  jobCfg.Tolerations,
-					Volumes: []corev1.Volume{
-						{
-							Name: buildVolumeName,
-							VolumeSource: corev1.VolumeSource{
-								PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-									ClaimName: storage.GetBuildStorageName(ds.Name),
-								},
-							},
-						},
-					},
-					InitContainers: []corev1.Container{
-						{
-							Name:            downloadContainerName,
-							Image:           curlImage,
-							Command:         []string{shellInterpreter, "-c", buildDownloadScript()},
-							SecurityContext: containerSecurityContext(),
-							Env: []corev1.EnvVar{
-								{Name: envRegion, Value: ds.Spec.Region},
-								{Name: envSourceDate, Value: ds.Spec.SourceDate},
-							},
-							Resources:    downloadResourceRequirements(),
-							VolumeMounts: volumeMounts,
-						},
-					},
-					Containers: []corev1.Container{
-						{
-							Name:            compileContainerName,
-							Image:           GetOSRMImage(ds.Spec.BackendVersion),
-							Command:         []string{shellInterpreter, "-c", buildCompileScript()},
-							SecurityContext: containerSecurityContext(),
-							Env: []corev1.EnvVar{
-								{Name: envRegion, Value: ds.Spec.Region},
-								{Name: envProfile, Value: ds.Spec.Profile},
-								{Name: envSourceDate, Value: ds.Spec.SourceDate},
-								{Name: envAlgorithm, Value: ds.Spec.AlgorithmOrDefault()},
-							},
-							Resources:    compileResourceRequirements(jobCfg.Resources),
-							VolumeMounts: volumeMounts,
-						},
-					},
+					NodeSelector:   jobCfg.NodeSelector,
+					Tolerations:    jobCfg.Tolerations,
+					Volumes:        []corev1.Volume{buildVolume(ds)},
+					InitContainers: []corev1.Container{downloadContainer(ds, volumeMounts)},
+					Containers:     []corev1.Container{compileContainer(ds, jobCfg.Resources, volumeMounts)},
 				},
 			},
 		},
@@ -179,10 +139,58 @@ func BuildCompileJob(ds *v1alpha1.OSRMDataset, scheme *runtime.Scheme) (*batchv1
 	return job, nil
 }
 
+// buildVolume is the pod volume backed by the dataset's build PVC.
+func buildVolume(ds *v1alpha1.OSRMDataset) corev1.Volume {
+	return corev1.Volume{
+		Name: buildVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: storage.GetBuildStorageName(ds.Name),
+			},
+		},
+	}
+}
+
+// downloadContainer stages the verified .pbf on the build volume before the compile
+// container starts.
+func downloadContainer(ds *v1alpha1.OSRMDataset, volumeMounts []corev1.VolumeMount) corev1.Container {
+	return corev1.Container{
+		Name:            downloadContainerName,
+		Image:           curlImage,
+		Command:         []string{shellInterpreter, "-c", buildDownloadScript()},
+		SecurityContext: containerSecurityContext(),
+		Env: []corev1.EnvVar{
+			{Name: envRegion, Value: ds.Spec.Region},
+			{Name: envSourceDate, Value: ds.Spec.SourceDate},
+		},
+		Resources:    downloadResourceRequirements(),
+		VolumeMounts: volumeMounts,
+	}
+}
+
+// compileContainer runs the OSRM preprocessing on the staged .pbf.
+func compileContainer(ds *v1alpha1.OSRMDataset, resources *v1alpha1.ComputeResources,
+	volumeMounts []corev1.VolumeMount) corev1.Container {
+	return corev1.Container{
+		Name:            compileContainerName,
+		Image:           GetOSRMImage(ds.Spec.BackendVersion),
+		Command:         []string{shellInterpreter, "-c", buildCompileScript()},
+		SecurityContext: containerSecurityContext(),
+		Env: []corev1.EnvVar{
+			{Name: envRegion, Value: ds.Spec.Region},
+			{Name: envProfile, Value: ds.Spec.Profile},
+			{Name: envSourceDate, Value: ds.Spec.SourceDate},
+			{Name: envAlgorithm, Value: ds.Spec.AlgorithmOrDefault()},
+		},
+		Resources:    compileResourceRequirements(resources),
+		VolumeMounts: volumeMounts,
+	}
+}
+
 // compilePodFailurePolicy separates the compile Job's permanent failures (fail fast,
 // no doomed retries) from transient ones (fall through to backoffLimit). Rules match
 // first-wins, so order is load-bearing (see the per-rule comments).
-func compilePodFailurePolicy(ds *v1alpha1.OSRMDataset) *batchv1.PodFailurePolicy {
+func compilePodFailurePolicy(resources *v1alpha1.ComputeResources) *batchv1.PodFailurePolicy {
 	rules := []batchv1.PodFailurePolicyRule{
 		{
 			// A definitive HTTP 404 on the download (the dated extract
@@ -216,7 +224,7 @@ func compilePodFailurePolicy(ds *v1alpha1.OSRMDataset) *batchv1.PodFailurePolicy
 	// Without a user limit the rule is omitted: a node-pressure kernel OOM
 	// (which stamps no DisruptionTarget condition) is environmental and
 	// transient, and a backoffLimit retry can succeed on a quieter node.
-	if hasMemoryLimit(buildJobConfig(ds).Resources) {
+	if hasMemoryLimit(resources) {
 		rules = append(rules, batchv1.PodFailurePolicyRule{
 			Action: batchv1.PodFailurePolicyActionFailJob,
 			OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
@@ -260,9 +268,7 @@ func compileResourceRequirements(resources *v1alpha1.ComputeResources) corev1.Re
 }
 
 // downloadResourceRequirements returns the download initContainer's fixed compute
-// envelope. Always set, never the dataset's user values: curl's footprint is
-// workload-independent, and static per-container checks require a CPU request and
-// a memory limit on every container (see the constants' comment in utils.go).
+// envelope: see downloadCPURequest for why it is fixed.
 func downloadResourceRequirements() corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{

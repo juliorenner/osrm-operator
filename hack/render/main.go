@@ -41,14 +41,25 @@ func main() {
 func run(outDir string) error {
 	scheme := runtime.NewScheme()
 	if err := osrmv1alpha1.AddToScheme(scheme); err != nil {
-		return err
+		return fmt.Errorf("registering the API types: %w", err)
 	}
 
-	// A representative dataset: pinned backendVersion (the compile image tag) so the scan
-	// reflects recommended usage rather than the `latest` default, a scheduling pair
-	// so the rendered Job carries the fields the scan should see, and the non-default
-	// algorithm so the scan sees the MLD branch of the compile script.
-	ds := &osrmv1alpha1.OSRMDataset{
+	ds := sampleDataset()
+	dep := sampleDeployment(ds)
+
+	manifests, err := buildManifests(ds, dep, scheme)
+	if err != nil {
+		return err
+	}
+	return writeManifests(outDir, manifests)
+}
+
+// sampleDataset is a representative dataset: pinned backendVersion (the compile image
+// tag) so the scan reflects recommended usage rather than the `latest` default, a
+// scheduling pair so the rendered Job carries the fields the scan should see, and the
+// non-default algorithm so the scan sees the MLD branch of the compile script.
+func sampleDataset() *osrmv1alpha1.OSRMDataset {
+	return &osrmv1alpha1.OSRMDataset{
 		ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default", UID: "00000000-0000-0000-0000-000000000000"},
 		Spec: osrmv1alpha1.OSRMDatasetSpec{
 			Region:         "europe/monaco",
@@ -81,28 +92,12 @@ func run(outDir string) error {
 			},
 		},
 	}
+}
 
-	job, err := compiler.BuildCompileJob(ds, scheme)
-	if err != nil {
-		return fmt.Errorf("build job: %w", err)
-	}
-	job.APIVersion, job.Kind = "batch/v1", "Job"
-
-	pvc, err := storage.BuildBuildPVC(ds, scheme)
-	if err != nil {
-		return fmt.Errorf("build pvc: %w", err)
-	}
-	pvc.APIVersion, pvc.Kind = "v1", "PersistentVolumeClaim"
-
-	snap, err := snapshot.BuildSnapshot(ds, scheme)
-	if err != nil {
-		return fmt.Errorf("build snapshot: %w", err)
-	}
-	snap.APIVersion, snap.Kind = "snapshot.storage.k8s.io/v1", "VolumeSnapshot"
-
-	// A representative deployment serving the dataset above: same pinned versions so
-	// the rendered pod runs the engine the dataset was built with (R23).
-	dep := &osrmv1alpha1.OSRMDeployment{
+// sampleDeployment serves ds with the same pinned versions, so the rendered pod runs
+// the engine the dataset was built with.
+func sampleDeployment(ds *osrmv1alpha1.OSRMDataset) *osrmv1alpha1.OSRMDeployment {
+	return &osrmv1alpha1.OSRMDeployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default", UID: "00000000-0000-0000-0000-000000000001"},
 		Spec: osrmv1alpha1.OSRMDeploymentSpec{
 			Dataset: osrmv1alpha1.DatasetSpec{
@@ -156,28 +151,52 @@ func run(outDir string) error {
 			Storage: ds.Spec.Storage,
 		},
 	}
+}
 
-	// The serving builders return apply configurations whose constructors already set
-	// apiVersion/kind, and sigs.k8s.io/yaml marshals them like the typed API objects.
+// buildManifests builds every object the controller generates at runtime, keyed by the
+// file it is written to. The build artifacts are typed objects, which carry no
+// apiVersion/kind of their own; the serving builders return apply configurations whose
+// constructors already set both, and sigs.k8s.io/yaml marshals them alike.
+func buildManifests(ds *osrmv1alpha1.OSRMDataset, dep *osrmv1alpha1.OSRMDeployment,
+	scheme *runtime.Scheme) (map[string]any, error) {
+	job, err := compiler.BuildCompileJob(ds, scheme)
+	if err != nil {
+		return nil, fmt.Errorf("build job: %w", err)
+	}
+	job.APIVersion, job.Kind = "batch/v1", "Job"
+
+	pvc, err := storage.BuildBuildPVC(ds, scheme)
+	if err != nil {
+		return nil, fmt.Errorf("build pvc: %w", err)
+	}
+	pvc.APIVersion, pvc.Kind = "v1", "PersistentVolumeClaim"
+
+	snap, err := snapshot.BuildSnapshot(ds, scheme)
+	if err != nil {
+		return nil, fmt.Errorf("build snapshot: %w", err)
+	}
+	snap.APIVersion, snap.Kind = "snapshot.storage.k8s.io/v1", "VolumeSnapshot"
+
 	deploy, err := serving.BuildServingDeployment(dep, ds)
 	if err != nil {
-		return fmt.Errorf("build serving deployment: %w", err)
+		return nil, fmt.Errorf("build serving deployment: %w", err)
 	}
-	svc := serving.BuildServingService(dep)
-	hpa := serving.BuildServingAutoscaler(dep)
-	pdb := serving.BuildServingDisruptionBudget(dep)
 
-	if err := os.MkdirAll(outDir, 0o750); err != nil {
-		return err
-	}
-	manifests := map[string]any{
+	return map[string]any{
 		"job.yaml":        job,
 		"pvc.yaml":        pvc,
 		"snapshot.yaml":   snap,
 		"deployment.yaml": deploy,
-		"service.yaml":    svc,
-		"hpa.yaml":        hpa,
-		"pdb.yaml":        pdb,
+		"service.yaml":    serving.BuildServingService(dep),
+		"hpa.yaml":        serving.BuildServingAutoscaler(dep),
+		"pdb.yaml":        serving.BuildServingDisruptionBudget(dep),
+	}, nil
+}
+
+// writeManifests writes each manifest as YAML into outDir, creating it if absent.
+func writeManifests(outDir string, manifests map[string]any) error {
+	if err := os.MkdirAll(outDir, 0o750); err != nil {
+		return fmt.Errorf("creating the output directory %s: %w", outDir, err)
 	}
 	for name, obj := range manifests {
 		b, err := yaml.Marshal(obj)
@@ -185,7 +204,7 @@ func run(outDir string) error {
 			return fmt.Errorf("marshal %s: %w", name, err)
 		}
 		if err := os.WriteFile(filepath.Join(outDir, name), b, 0o600); err != nil {
-			return err
+			return fmt.Errorf("writing %s: %w", name, err)
 		}
 	}
 	fmt.Printf("rendered generated manifests to %s\n", outDir)

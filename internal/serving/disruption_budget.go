@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/juliorenner/osrm-operator/api/v1alpha1"
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,7 +28,7 @@ import (
 // the name is then not its business. Only the delete is guarded, so a budget the
 // operator never created is never removed either.
 func (h *ServingHandler) reconcileDisruptionBudget(ctx context.Context,
-	dep *v1alpha1.OSRMDeployment) (conflict bool, err error) {
+	dep *osrmv1alpha1.OSRMDeployment) (conflict bool, err error) {
 	key := client.ObjectKey{Name: GetDisruptionBudgetName(dep), Namespace: dep.Namespace}
 	pdb, exists, err := h.k8s.getDisruptionBudget(ctx, key)
 	if err != nil {
@@ -80,7 +80,7 @@ func (k *k8sHandler) getDisruptionBudget(ctx context.Context,
 // but cannot drop a field another manager owns, and the API server rejects a budget
 // holding both, so the pass keeps failing until a person removes the stray field.
 func (k *k8sHandler) applyDisruptionBudget(ctx context.Context,
-	dep *v1alpha1.OSRMDeployment, force bool) error {
+	dep *osrmv1alpha1.OSRMDeployment, force bool) error {
 	return k.client.Apply(ctx, BuildServingDisruptionBudget(dep), applyOpts(force)...)
 }
 
@@ -105,26 +105,24 @@ func (k *k8sHandler) deleteDisruptionBudget(ctx context.Context,
 // The selector is the operator's own serving pod labels, so the budget guards exactly
 // the pods of this deployment and no OSRM pods of another region.
 //
-// Unhealthy serving pods stay evictable. The API default, IfHealthyBudget, refuses to
-// evict a running-but-unready pod while the budget is already unmet, and a serving pod
-// is deliberately unready for as long as the startup probe allows while it restores its
-// snapshot and loads the graph. So a drain that overlaps the states where the budget is
-// unmet — a first deploy, a scale-up of more than one pod, or any moment a pod is
-// already down — would block for that whole window, per pod, for pods carrying no
-// traffic. A routine rollout is not one of those states: the old pods keep the budget
-// met. AlwaysAllow protects the pods that ARE serving under either policy; only
-// running-but-unready pods bypass it.
+// AlwaysAllow, because a serving pod is deliberately unready for as long as the
+// startup probe allows while it restores its snapshot: under the API default,
+// IfHealthyBudget, a drain would block for that whole window, per pod, for pods
+// carrying no traffic — but only while the budget is already unmet, so a first
+// deploy, a multi-pod scale-up, or any moment a pod is already down. A routine
+// rollout is not one of those. Pods that ARE serving stay protected under either
+// policy.
 //
 // Exactly one of minAvailable and maxUnavailable is emitted, whichever the spec
 // carries: the API rejects a budget that sets both, and admission already enforces
-// that exactly one is present, so this reflects the spec rather than re-validating it.
+// that exactly one is present.
 //
 // Exported for the manifest renderer (hack/render), which the static scans read the
 // generated serving resources from.
 func BuildServingDisruptionBudget(
-	dep *v1alpha1.OSRMDeployment) *policyv1ac.PodDisruptionBudgetApplyConfiguration {
+	dep *osrmv1alpha1.OSRMDeployment) *policyv1ac.PodDisruptionBudgetApplyConfiguration {
 	budget := dep.Spec.Serving.DisruptionBudget
-	labels := v1alpha1.DeploymentLabels(dep.Name)
+	labels := osrmv1alpha1.DeploymentLabels(dep.Name)
 
 	spec := policyv1ac.PodDisruptionBudgetSpec().
 		WithSelector(metav1ac.LabelSelector().WithMatchLabels(labels)).

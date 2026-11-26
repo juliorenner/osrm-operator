@@ -21,7 +21,6 @@ import (
 	"flag"
 	"net/http"
 	"os"
-	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -195,7 +194,6 @@ func main() {
 
 	if err := (&controller.OSRMDatasetReconciler{
 		Client:          mgr.GetClient(),
-		Scheme:          mgr.GetScheme(),
 		StorageHandler:  storageHandler,
 		CompilerHandler: compilerHandler,
 		SnapshotHandler: snapshotHandler,
@@ -204,14 +202,12 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "osrmdataset")
 		os.Exit(1)
 	}
-	// One upstream probe gets ten seconds; the handler bounds a whole check with
-	// its context.
-	upstream := upgrade.NewGeofabrikResolver(&http.Client{Timeout: 10 * time.Second},
+	// The handler bounds a whole check with its context; this bounds one probe of it.
+	upstream := upgrade.NewGeofabrikResolver(&http.Client{Timeout: upgrade.ProbeTimeout},
 		compiler.GeofabrikBaseURL, clock.RealClock{})
 	if err := (&controller.OSRMDeploymentReconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
-		Scheme:         mgr.GetScheme(),
 		DatasetHandler: dataset.New(mgr.GetClient(), mgr.GetScheme()),
 		ServingHandler: serving.New(mgr.GetClient()),
 		UpgradeHandler: upgrade.New(upstream, clock.RealClock{}),

@@ -1,28 +1,25 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 package v1alpha1
 
 import "k8s.io/apimachinery/pkg/api/resource"
 
-// StorageStrategy selects how the compiled dataset is shared with serving pods.
-//
-// "block": the dataset is written to a single block disk, then attached
-// read-only to many nodes via an operator-managed RWO→ReadOnlyMany swap.
-// Requires block storage whose CSI driver supports ReadOnlyMany attach
-// (e.g. GCP Persistent Disk). Best performance, and the best strategy
-// for the "mmap" load mode.
-//
-// "file": the dataset lives on a single ReadWriteMany volume backed by a
-// shared filesystem (NFS, EFS, Filestore, Azure Files, CephFS), mounted
-// read-only by serving pods — no swap. Portable and simpler; adequate for
-// the RAM-served "heap" and "sharedMemory" load modes.
-// +kubebuilder:validation:Enum=block;file
-type StorageStrategy string
-
-const (
-	StorageStrategyBlock StorageStrategy = "block"
-	StorageStrategyFile  StorageStrategy = "file"
-)
-
-// StorageSpec defines the storage configuration for the OSRMDataset.
+// StorageSpec defines the storage used to build a dataset and, on an
+// OSRMDeployment, to restore it for each serving pod.
 type StorageSpec struct {
 
 	// storageClassName is the name of the StorageClass to use for provisioning
@@ -30,7 +27,7 @@ type StorageSpec struct {
 	// +required
 	StorageClassName string `json:"storageClassName"`
 
-	// Size is the requested storage size for the build PVC.
+	// Size is the requested size of each volume.
 	// +required
 	Size resource.Quantity `json:"size"`
 
