@@ -30,6 +30,6 @@ ADR, that's a signal to either follow the ADR or supersede it with a new one —
 Copy [`template.md`](./template.md) to the next number, fill it in, and add a row above. Keep it short —
 Context / Decision / Consequences / References. A decision that changes an existing ADR should **supersede**
 it (set the old one's status to `Superseded by NNNN` rather than editing it away). A scoped refinement that
-keeps the decision goes in a dated `## Amendment` section on that ADR, as 0001, 0002 and 0013 do.
+keeps the decision goes in a dated `## Amendment` section on that ADR, as 0001, 0002, 0012 and 0013 do.
 
 For the concrete steps to test a change locally, see [../local-testing.md](../local-testing.md).

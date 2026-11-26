@@ -71,6 +71,24 @@ only one package's concern, that mapping may live in the package (`upgrade.Condi
 outcome to `UpstreamTracking`). The controller keeps the single writer, the event choice, and the
 `Ready` / `DatasetUpToDate` mapping, which combine several packages' outcomes.
 
+## Amendment (2026-11-25): rule 4 points at the outcome types instead of quoting them
+
+Rule 4 quotes `serving.ServingOutcome{Phase, FailureDetail, Served, Deploy}`. The type has seven
+fields today: `Phase`, `FailureDetail`, `Served`, `Applied`, `Deploy`, `AutoscalerConflict` and
+`DisruptionBudgetConflict`. The two conflict flags came with the optional autoscaler and disruption
+budget (ADR-0011's 2026-11-17 amendment); `Applied` separates the dataset this pass applied from the
+one the pods already run.
+
+So rule 4 stops quoting field lists. A field list in prose is a second copy of the struct and drifts
+out of date — the two conflict flags are what that drift looks like. Read the fields at the type:
+`compiler.JobOutcome` in `internal/compiler/handler.go`, `serving.ServingOutcome` in
+`internal/serving/swap.go`.
+
+The rule itself does not change. A handler still returns a phase, an outcome or a sentinel error, and
+an outcome still carries a phase, the one detail a message needs, and the objects the controller
+cannot re-derive. "Keep the field count as small as the mapping allows" still holds: every one of the
+seven is read by the pass that maps the outcome.
+
 ## References
 
 - ADR-0001 (status conventions), ADR-0002 (package layout), ADR-0012 (readability).
