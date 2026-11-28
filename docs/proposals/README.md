@@ -12,7 +12,7 @@ discussed before implementation.
 | [0004](./0004-load-modes-and-algorithm.md) | Serving load modes and routing algorithm (`mmap`, MLD) | Adopted (supersedes 0001's `loadMode` sketch and `algorithm` reservation; extends 0003's edit classes) |
 | [0005](./0005-scheduled-dataset-upgrade.md) | Scheduled dataset upgrade: optional `sourceDate`, `spec.upgrade`, tick rule, upstream resolution | Adopted (supersedes 0003's optional-date note, `updateSchedule` sketch, and retention claim) |
 | [0006](./0006-production-config-surface.md) | Production config surface: `autoscaling`, `disruptionBudget`, `affinity`, `priorityClassName` | Provisional (draft for discussion; fills 0003's reserved serving-knobs note and supersedes its `replicas` default) |
-| [0007](./0007-operator-metrics.md) | Operator metrics: six Prometheus metrics derived from status | Adopted (delivers 0001's "Observability: metrics & events" note and closes its "Notification channels" note) |
+| [0007](./0007-operator-metrics.md) | Operator metrics: six Prometheus metrics derived from status | Adopted (delivers the metrics part of 0001's "Observability: metrics & events" note, the event audit is a follow-up; closes its "Notification channels" note) |
 
 Future enhancements (non-GCP block storage, ingress examples, richer post-deploy validation) will be
 added here as their own numbered proposals rather than expanding proposal 0001.

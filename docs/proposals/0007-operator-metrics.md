@@ -313,7 +313,7 @@ Scenarios. Every row becomes a test in the code PR.
 
 | Document | Impact |
 | --- | --- |
-| Proposal 0001 | Its "Observability: metrics & events" note is delivered here. Its "Notification channels" note is closed as not planned. |
+| Proposal 0001 | The metrics part of its "Observability: metrics & events" note is delivered here, without an in-flight builds gauge. The event audit is a follow-up. Its "Notification channels" note is closed as not planned. |
 | ADR-0001 | Conforms. The deferred status patch is the single place a pass's result is known; metrics read it there. |
 | ADR-0002 | Conforms. `internal/metrics` is a new package. It writes only its own collectors and its record of the condition series it last set per deployment. It is not a handler: it reads no cluster object. |
 | ADR-0006 | Conforms. No new verb; `role.yaml` does not change. |

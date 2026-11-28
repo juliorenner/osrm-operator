@@ -497,6 +497,8 @@ The operator exposes six `osrm_*` metrics on the manager's existing `/metrics` e
 [0007](./proposals/0007-operator-metrics.md)). The endpoint is HTTPS on port 8443 and needs a token
 bound to the `osrm-operator-metrics-reader` role.
 
+Do this setup before you start section 4: the scrape points below fall inside sections 4, 4b and 4c.
+
 Create a reader and a token:
 
 ```bash
