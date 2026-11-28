@@ -491,6 +491,84 @@ fresh deployment is scaled to `minReplicas` before any metric exists. An empty `
 does block it, with `ScalingActive=False` / `InvalidSelector`, and that clears itself on the first
 pass that applies the Deployment.
 
+## 4f. Exercise it — metrics
+
+The operator exposes six `osrm_*` metrics on the manager's existing `/metrics` endpoint (proposal
+[0007](./proposals/0007-operator-metrics.md)). The endpoint is HTTPS on port 8443 and needs a token
+bound to the `osrm-operator-metrics-reader` role.
+
+Create a reader and a token:
+
+```bash
+kubectl --context kind-<name> -n osrm-operator-system create serviceaccount metrics-scraper
+kubectl --context kind-<name> create clusterrolebinding osrm-metrics-scraper \
+  --clusterrole=osrm-operator-metrics-reader \
+  --serviceaccount=osrm-operator-system:metrics-scraper
+TOKEN=$(kubectl --context kind-<name> -n osrm-operator-system create token metrics-scraper --duration=4h)
+```
+
+Four hours covers sections 4 to 4b. Section 4c runs on its own cluster, where this token does not
+authenticate: run the same three commands there, with that cluster's context. Four hours also covers
+4c's 35-minute progress deadline. An expired token shows as a 401: create a new one.
+
+Scrape through a port-forward. The certificate is self-signed, so `curl` needs `-k`:
+
+```bash
+kubectl --context kind-<name> -n osrm-operator-system \
+  port-forward svc/osrm-operator-controller-manager-metrics-service 8443:8443 &
+PF_PID=$!
+until curl -sk -o /dev/null https://localhost:8443/metrics; do sleep 0.2; done   # port-forward up
+curl -fsSk -H "Authorization: Bearer $TOKEN" https://localhost:8443/metrics | grep '^osrm_'
+```
+
+The wait loop ends on any HTTP answer, a 401 included; it only waits while the connection is
+refused. `-f` makes the scrape print `The requested URL returned error: 401` (or `403`) instead of
+an empty result, so a token problem does not look like "no CR yet".
+
+The port-forward goes through the Service to one manager pod. It breaks when that pod goes away (a
+rollout restart, 4c's scale to zero): start it again after a restart.
+
+A metric with no series is not printed at all. Before the first `OSRMDataset` or `OSRMDeployment`
+the `grep` prints nothing.
+
+Scrape at these points. Each assumes the manager did not restart since the section began.
+
+| Scrape point | Expect these lines |
+| --- | --- |
+| Section 4, right after `baddate` finished, before section 4b | `osrm_dataset_builds_total{...reason="SourceNotFound"} 1` |
+| Section 4b, after step 3 of the swap, before its failure path and the variant | `osrm_deployment_condition{...type="Ready"...} 1` and `osrm_deployment_swaps_total{...result="completed"} 1` |
+| Section 4c, after the revert (step 3), before the re-arm | `osrm_deployment_swaps_total{...result="reverted"} 1` and `osrm_deployment_swaps_total{...result="completed"} 0` |
+| Section 4c, after the re-arm reaches `UpToDate` | `osrm_deployment_swaps_total{...result="reverted"} 1` and `osrm_deployment_swaps_total{...result="completed"} 1` |
+
+Also check:
+
+- Every counter series is there at `0` from the first pass: both `result` values per deployment,
+  and `Succeeded` plus the four failure reasons per region and profile.
+- Counters restart at `0` when the manager restarts. Section 4c runs on its own cluster and scales
+  the manager to zero mid-swap, so its counts start from the restart: `completed` is `0` until the
+  re-arm completes a swap.
+- Later steps add to the same series. 4b's failure path adds a second `SourceNotFound`, and its
+  variant adds a second `completed`.
+- `kubectl delete osrmdeployment <name>` removes every `osrm_deployment_*` series with that name.
+
+Notes for a real Prometheus:
+
+- **Label collision.** The scrape adds its own `namespace` label, so the metric's `namespace`
+  arrives as `exported_namespace`, unless the scrape config sets `honorLabels: true`.
+- **Alert on `max without(reason) (...)`.** A condition that changes reason is a new series, which
+  restarts the alert's `for:` timer.
+- **`reverted` can rise with no human involved.** An autoscaler's scale write re-arms a failed
+  swap, which can fail again. Each count is a real revert.
+
+Clean up:
+
+```bash
+kill "$PF_PID"                             # the port-forward
+kubectl --context kind-<name> delete clusterrolebinding osrm-metrics-scraper
+kubectl --context kind-<name> -n osrm-operator-system delete serviceaccount metrics-scraper
+unset TOKEN
+```
+
 ## 5. Check for RBAC gaps
 
 ```bash
