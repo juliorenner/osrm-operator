@@ -115,5 +115,6 @@ The rule for tests:
   topic. §1's file size and split rules do not apply to test files.
 - A test file that tests no single code file stays on its own: shared fixtures, and suite setup
   such as `suite_test.go`.
+- The admission tests of a CRD kind live in one file, `<kind>_api_test.go`.
 
 §1's rule for functions still applies inside test files.
