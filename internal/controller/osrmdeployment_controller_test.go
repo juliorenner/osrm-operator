@@ -28,6 +28,8 @@ import (
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -56,6 +58,7 @@ import (
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
+	"github.com/juliorenner/osrm-operator/internal/metrics"
 	"github.com/juliorenner/osrm-operator/internal/serving"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/upgrade"
@@ -74,6 +77,7 @@ func newEnvtestDeployReconciler() *OSRMDeploymentReconciler {
 		UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown},
 			clocktesting.NewFakeClock(trackingNow)),
 		Recorder: events.NewFakeRecorder(10),
+		Metrics:  metrics.New(prometheus.NewRegistry()),
 	}
 }
 
@@ -222,6 +226,7 @@ func newDeployReconcilerWithUncached(c client.Client, uncached client.Reader,
 		// stub with a date.
 		UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown}, clocktesting.NewFakeClock(trackingNow)),
 		Recorder:       rec,
+		Metrics:        metrics.New(prometheus.NewRegistry()),
 	}
 }
 
@@ -3966,6 +3971,7 @@ func startDeploymentManager() {
 		UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown},
 			clocktesting.NewFakeClock(trackingNow)),
 		Recorder: events.NewFakeRecorder(100),
+		Metrics:  metrics.New(prometheus.NewRegistry()),
 	}
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
@@ -4335,3 +4341,235 @@ var _ = Describe("OSRMDeployment Controller", func() {
 		})
 	})
 })
+
+// A served, rolled-out deployment reports Ready=True in one pass, and the pass that
+// writes it leaves the condition gauge behind.
+func TestDeployMetricsRecordedAfterStatusPatch(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, live).
+		Build()
+	r := newDeployReconciler(c, s, events.NewFakeRecorder(10))
+	reg := prometheus.NewRegistry()
+	r.Metrics = metrics.New(reg)
+
+	if _, err := reconcileDeploy(t, r, dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	got, found := sampleValue(t, reg, "osrm_deployment_condition",
+		map[string]string{"type": "Ready", "status": "True"})
+	if !found || got != 1 {
+		t.Errorf("osrm_deployment_condition{type=Ready,status=True} = %v (found %t), want 1", got, found)
+	}
+}
+
+// The pass that rolls out the target dataset counts one completed swap, which only a
+// comparison of the deployment before the pass with the one it wrote can see.
+func TestDeployMetricsCountCompletedSwap(t *testing.T) {
+	dep, servedDS, _ := servedFixture()
+	dep.Spec.Dataset.Algorithm = osrmv1alpha1.AlgorithmMLD
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, targetDS, 1, rolledOutStatus())
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+	r := newDeployReconciler(c, s, events.NewFakeRecorder(10))
+	reg := prometheus.NewRegistry()
+	r.Metrics = metrics.New(reg)
+
+	if _, err := reconcileDeploy(t, r, dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if got := getDeploy(t, c, dep).Status.Served.Dataset; got != targetDS.Name {
+		t.Fatalf("status.served.dataset = %q, want the target %q: the pass did not complete the swap", got, targetDS.Name)
+	}
+	if got, _ := sampleValue(t, reg, "osrm_deployment_swaps_total", map[string]string{"result": "completed"}); got != 1 {
+		t.Errorf("osrm_deployment_swaps_total{result=completed} = %v, want 1", got)
+	}
+}
+
+// A pass whose status patch fails records nothing, so its retry cannot count a change twice.
+func TestDeployMetricsSkippedWhenStatusPatchFails(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, live).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch,
+				...client.SubResourcePatchOption) error {
+				return apierrors.NewInternalError(errors.New("boom"))
+			},
+		}).
+		Build()
+	r := newDeployReconciler(c, s, events.NewFakeRecorder(10))
+	reg := prometheus.NewRegistry()
+	r.Metrics = metrics.New(reg)
+
+	if _, err := reconcileDeploy(t, r, dep); err == nil {
+		t.Fatal("expected the failed status patch to surface as a reconcile error")
+	}
+
+	if got := seriesCount(t, reg); got != 0 {
+		t.Errorf("%d series recorded, want none after a failed status patch", got)
+	}
+}
+
+// A pass that fails after step 1 still patches the status it wrote, and that status is
+// observed like any other.
+func TestDeployMetricsRecordedWhenPassErrors(t *testing.T) {
+	dep, servedDS, live := trackingFixture()
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, servedDS, live).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object,
+				opts ...client.GetOption) error {
+				if _, ok := obj.(*storagev1.StorageClass); ok {
+					return apierrors.NewInternalError(errors.New("boom"))
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+	r := trackingReconciler(c, s, events.NewFakeRecorder(10), &stubResolver{date: servedDS.Spec.SourceDate})
+	reg := prometheus.NewRegistry()
+	r.Metrics = metrics.New(reg)
+
+	if _, err := reconcileDeploy(t, r, dep); err == nil {
+		t.Fatal("expected the failed storage class read to surface as a reconcile error")
+	}
+
+	if _, found := sampleValue(t, reg, "osrm_deployment_condition",
+		map[string]string{"type": "UpstreamTracking"}); !found {
+		t.Error("osrm_deployment_condition has no UpstreamTracking series, want the one step 1 wrote")
+	}
+	if got, _ := sampleValue(t, reg, "osrm_deployment_upstream_checks_total",
+		map[string]string{"result": "succeeded"}); got != 1 {
+		t.Errorf("osrm_deployment_upstream_checks_total{result=succeeded} = %v, want 1 for the check step 1 ran", got)
+	}
+}
+
+// Deleting a deployment removes every series it had. The build counters stay: they belong to
+// a region and profile, not to the deployment.
+func TestDeployMetricsForgottenOnDelete(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, live).
+		Build()
+	r := newDeployReconciler(c, s, events.NewFakeRecorder(10))
+	reg := prometheus.NewRegistry()
+	r.Metrics = metrics.New(reg)
+	if _, err := reconcileDeploy(t, r, dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if seriesNamedAfter(t, reg, dep.Name) == 0 {
+		t.Fatal("the first pass recorded no deployment series; nothing to forget")
+	}
+
+	if err := c.Delete(context.Background(), getDeploy(t, c, dep)); err != nil {
+		t.Fatalf("delete OSRMDeployment: %v", err)
+	}
+	if _, err := reconcileDeploy(t, r, dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if got := seriesNamedAfter(t, reg, dep.Name); got != 0 {
+		t.Errorf("%d series still carry name=%q after the delete, want none", got, dep.Name)
+	}
+}
+
+// sampleValue is the value of the first series of the gauge or counter name that carries
+// every label in want, and whether there is one.
+func sampleValue(t *testing.T, reg prometheus.Gatherer, name string, want map[string]string) (float64, bool) {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	family, found := familyNamed(families, name)
+	if !found {
+		return 0, false
+	}
+	for _, sample := range family.GetMetric() {
+		if !hasLabels(labelsOf(sample.GetLabel()), want) {
+			continue
+		}
+		// The type's name, because naming the enum would make the Prometheus data model
+		// a direct dependency of the module for one comparison.
+		switch family.GetType().String() {
+		case "GAUGE":
+			return sample.GetGauge().GetValue(), true
+		case "COUNTER":
+			return sample.GetCounter().GetValue(), true
+		}
+		t.Fatalf("%s is a %s, want a gauge or a counter", name, family.GetType())
+	}
+	return 0, false
+}
+
+func familyNamed[F interface{ GetName() string }](families []F, name string) (F, bool) {
+	for _, family := range families {
+		if family.GetName() == name {
+			return family, true
+		}
+	}
+	var none F
+	return none, false
+}
+
+type labelPair interface {
+	GetName() string
+	GetValue() string
+}
+
+func labelsOf[P labelPair](pairs []P) map[string]string {
+	labels := make(map[string]string, len(pairs))
+	for _, pair := range pairs {
+		labels[pair.GetName()] = pair.GetValue()
+	}
+	return labels
+}
+
+func hasLabels(labels, want map[string]string) bool {
+	for name, value := range want {
+		if labels[name] != value {
+			return false
+		}
+	}
+	return true
+}
+
+// seriesNamedAfter is how many series of any metric in reg carry the name label value
+// name. Every metric is searched, so a metric added later cannot escape the check.
+func seriesNamedAfter(t *testing.T, reg prometheus.Gatherer, name string) int {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	count := 0
+	for _, family := range families {
+		for _, sample := range family.GetMetric() {
+			if labelsOf(sample.GetLabel())["name"] == name {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+// seriesCount is how many series reg holds across the named metrics, or every metric when
+// none is named.
+func seriesCount(t *testing.T, reg prometheus.Gatherer, metricNames ...string) int {
+	t.Helper()
+	count, err := testutil.GatherAndCount(reg, metricNames...)
+	if err != nil {
+		t.Fatalf("count metrics: %v", err)
+	}
+	return count
+}

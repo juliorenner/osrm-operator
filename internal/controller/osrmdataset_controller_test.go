@@ -27,6 +27,7 @@ import (
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -49,6 +50,7 @@ import (
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
+	"github.com/juliorenner/osrm-operator/internal/metrics"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
 )
@@ -69,11 +71,14 @@ var _ = Describe("OSRMDataset Controller", func() {
 
 		newReconciler := func() *OSRMDatasetReconciler {
 			return &OSRMDatasetReconciler{
-				Client:          k8sClient,
+				Client: k8sClient,
+				// envtest has no informer cache in play.
+				APIReader:       k8sClient,
 				StorageHandler:  storage.New(k8sClient, k8sClient.Scheme()),
 				CompilerHandler: compiler.New(k8sClient, k8sClient, k8sClient.Scheme()),
 				SnapshotHandler: snapshot.New(k8sClient, k8sClient.Scheme()),
 				Recorder:        events.NewFakeRecorder(10),
+				Metrics:         metrics.New(prometheus.NewRegistry()),
 			}
 		}
 
@@ -482,12 +487,15 @@ func unitDataset() *osrmv1alpha1.OSRMDataset {
 }
 
 func newFakeReconciler(c client.Client, s *runtime.Scheme, rec events.EventRecorder) *OSRMDatasetReconciler {
+	// The fake client serves as both the cached client and the API reader.
 	return &OSRMDatasetReconciler{
 		Client:          c,
+		APIReader:       c,
 		StorageHandler:  storage.New(c, s),
 		CompilerHandler: compiler.New(c, c, s),
 		SnapshotHandler: snapshot.New(c, s),
 		Recorder:        rec,
+		Metrics:         metrics.New(prometheus.NewRegistry()),
 	}
 }
 
@@ -1670,4 +1678,119 @@ func TestReconcileJobFailedRelaysJobCondition(t *testing.T) {
 		t.Errorf("message %q should relay the Job's own failure reason", msg)
 	}
 	assertFinished(t, c, ds, metav1.ConditionTrue)
+}
+
+// The pass that finishes a build counts it; the terminal pass after it does not.
+func TestDatasetMetricsCountFinishedBuild(t *testing.T) {
+	ds := unitDataset()
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds), readySnapshot(ds), wffcStorageClass(), defaultSnapshotClass()).
+		Build()
+	r := newFakeReconciler(c, s, events.NewFakeRecorder(10))
+	reg := prometheus.NewRegistry()
+	r.Metrics = metrics.New(reg)
+
+	for pass := 1; pass <= 2; pass++ {
+		if _, err := reconcileDataset(r, ds); err != nil {
+			t.Fatalf("pass %d: unexpected error: %v", pass, err)
+		}
+		if got, _ := sampleValue(t, reg, "osrm_dataset_builds_total", succeededBuild); got != 1 {
+			t.Errorf("after pass %d: osrm_dataset_builds_total{reason=Succeeded} = %v, want 1", pass, got)
+		}
+	}
+}
+
+// A finishing pass whose status patch fails counts nothing; the retry that stores the
+// status counts the build once.
+func TestDatasetMetricsSkippedWhenStatusPatchFails(t *testing.T) {
+	ds := unitDataset()
+	s := unitScheme(t)
+	failStatusPatch := true
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds), readySnapshot(ds), wffcStorageClass(), defaultSnapshotClass()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, cl client.Client, subResource string, obj client.Object,
+				patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if failStatusPatch {
+					return apierrors.NewInternalError(errors.New("boom"))
+				}
+				return cl.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			},
+		}).
+		Build()
+	r := newFakeReconciler(c, s, events.NewFakeRecorder(10))
+	reg := prometheus.NewRegistry()
+	r.Metrics = metrics.New(reg)
+
+	if _, err := reconcileDataset(r, ds); err == nil {
+		t.Fatal("expected the failed status patch to surface as a reconcile error")
+	}
+	if _, found := sampleValue(t, reg, "osrm_dataset_builds_total", succeededBuild); found {
+		t.Error("osrm_dataset_builds_total{reason=Succeeded} exists after a failed status patch, want no series")
+	}
+
+	failStatusPatch = false
+	if _, err := reconcileDataset(r, ds); err != nil {
+		t.Fatalf("retry: unexpected error: %v", err)
+	}
+	if got, _ := sampleValue(t, reg, "osrm_dataset_builds_total", succeededBuild); got != 1 {
+		t.Errorf("after the retry: osrm_dataset_builds_total{reason=Succeeded} = %v, want 1", got)
+	}
+}
+
+// The pass reads the dataset from the API server, so a cache that still shows the
+// finished build as running cannot make it finish, and count, a second time.
+func TestDatasetMetricsCountedOnceWithStaleCache(t *testing.T) {
+	stale := unitDataset()
+	finished := unitDataset()
+	meta.SetStatusCondition(&finished.Status.Conditions, metav1.Condition{
+		Type: string(osrmv1alpha1.ConditionFinished), Status: metav1.ConditionTrue,
+		Reason: string(osrmv1alpha1.ReasonSucceeded), Message: "Build finished",
+	})
+
+	s := unitScheme(t)
+	statusPatches := 0
+	cached := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(stale, succeededJob(stale), readySnapshot(stale), wffcStorageClass(), defaultSnapshotClass()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, cl client.Client, subResource string, obj client.Object,
+				patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				statusPatches++
+				return cl.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			},
+		}).
+		Build()
+	apiServer := fake.NewClientBuilder().WithScheme(s).WithObjects(finished).Build()
+	r := newFakeReconciler(cached, s, events.NewFakeRecorder(10))
+	r.APIReader = apiServer
+	reg := prometheus.NewRegistry()
+	r.Metrics = metrics.New(reg)
+
+	if _, err := reconcileDataset(r, stale); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if _, found := sampleValue(t, reg, "osrm_dataset_builds_total", succeededBuild); found {
+		t.Error("osrm_dataset_builds_total{reason=Succeeded} exists, want no series: the pass must not be observed")
+	}
+	if statusPatches != 0 {
+		t.Errorf("%d status patches sent, want none for a finished dataset", statusPatches)
+	}
+}
+
+// succeededBuild selects the builds_total series of successful builds. Each test's
+// registry holds one dataset, so the reason alone names the series.
+var succeededBuild = map[string]string{"reason": string(osrmv1alpha1.ReasonSucceeded)}
+
+func reconcileDataset(r *OSRMDatasetReconciler, ds *osrmv1alpha1.OSRMDataset) (ctrl.Result, error) {
+	return r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
+	})
 }
