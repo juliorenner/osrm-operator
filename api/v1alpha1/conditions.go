@@ -63,6 +63,18 @@ const (
 	ReasonSucceeded                OSRMDatasetConditionReason = "Succeeded"
 )
 
+// TerminalFailureReasons returns the OSRMDataset failure reasons the controller does
+// not retry. A dataset that reports one is Finished; recovering means deleting and
+// recreating it. Each call returns a new slice, so a caller cannot change the list.
+func TerminalFailureReasons() []OSRMDatasetConditionReason {
+	return []OSRMDatasetConditionReason{
+		ReasonSourceNotFound,
+		ReasonCompileJobFailed,
+		ReasonCompileOOMKilled,
+		ReasonSnapshotFailed,
+	}
+}
+
 // OSRMDeploymentConditionName names a condition an OSRMDeployment reports. There is
 // no Finished condition: the OSRMDeployment is long-lived and keeps reconciling for
 // as long as it exists.
