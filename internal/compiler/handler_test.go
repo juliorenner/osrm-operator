@@ -434,6 +434,7 @@ func failedJobPod(ds *osrmv1alpha1.OSRMDataset, name string, created time.Time) 
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              name,
 			Namespace:         ds.Namespace,
+			UID:               types.UID(name + "-uid"),
 			Labels:            map[string]string{batchv1.JobNameLabel: GetCompileJobName(ds.Name)},
 			CreationTimestamp: metav1.NewTime(created),
 			OwnerReferences:   []metav1.OwnerReference{compileJobOwnerRef(ds)},
@@ -791,5 +792,46 @@ func TestReclaimPodsToleratesAnAlreadyDeletedPod(t *testing.T) {
 	if err := h.k8s.client.Get(context.Background(),
 		types.NamespacedName{Name: "test-ds-compile-a", Namespace: ds.Namespace}, &corev1.Pod{}); err == nil {
 		t.Error("the pod should be gone")
+	}
+}
+
+// A pod replaced under the same name between the list and the delete must survive:
+// the delete is pinned to the UID that was ownership-checked. The fake client does
+// not enforce UID preconditions, so the interceptor plays the API server's part.
+func TestReclaimPodsSparesAPodReplacedUnderTheSameName(t *testing.T) {
+	ds := newOSRMDataset()
+	const replacementUID types.UID = "replacement-uid"
+
+	h := setupWithInterceptor(t, interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			replacement := failedJobPod(ds, obj.GetName(), time.Now())
+			replacement.UID = replacementUID
+			if err := c.Delete(ctx, obj); err != nil {
+				return err
+			}
+			if err := c.Create(ctx, replacement); err != nil {
+				return err
+			}
+			deleteOpts := &client.DeleteOptions{}
+			deleteOpts.ApplyOptions(opts)
+			if deleteOpts.Preconditions != nil && deleteOpts.Preconditions.UID != nil &&
+				*deleteOpts.Preconditions.UID != replacement.UID {
+				return apierrors.NewConflict(corev1.Resource("pods"), obj.GetName(),
+					errors.New("UID precondition failed"))
+			}
+			return c.Delete(ctx, obj)
+		},
+	}, policyFailedJob(ds), failedJobPod(ds, "test-ds-compile-a", time.Now()))
+
+	if _, err := h.ReclaimPods(context.Background(), ds); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	live := &corev1.Pod{}
+	if err := h.k8s.client.Get(context.Background(),
+		types.NamespacedName{Name: "test-ds-compile-a", Namespace: ds.Namespace}, live); err != nil {
+		t.Fatalf("the replacement pod was deleted: %v", err)
+	}
+	if live.UID != replacementUID {
+		t.Errorf("live pod UID = %q, want the replacement's %q", live.UID, replacementUID)
 	}
 }
