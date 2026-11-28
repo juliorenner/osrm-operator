@@ -39,16 +39,16 @@ type buildKey struct{ namespace, region, profile string }
 func (o *Observer) ObserveDataset(before, after *osrmv1alpha1.OSRMDataset) {
 	key := buildKey{namespace: after.Namespace, region: after.Spec.Region, profile: after.Spec.Profile}
 
-	o.touchBuildCounters(key)
+	o.initDatasetCounters(key)
 	if !buildFinishedThisPass(before, after) {
 		return
 	}
 	o.countBuild(key, after)
 }
 
-// touchBuildCounters makes every counter series exist at 0: a series that first appears at 1
+// initDatasetCounters makes every counter series exist at 0: a series that first appears at 1
 // is invisible to increase(), so the first failed build after a restart would never alert.
-func (o *Observer) touchBuildCounters(key buildKey) {
+func (o *Observer) initDatasetCounters(key buildKey) {
 	o.datasetBuilds.WithLabelValues(key.namespace, key.region, key.profile, string(osrmv1alpha1.ReasonSucceeded)).Add(0)
 	for _, reason := range osrmv1alpha1.TerminalFailureReasons() {
 		o.datasetBuilds.WithLabelValues(key.namespace, key.region, key.profile, string(reason)).Add(0)

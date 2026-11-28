@@ -43,8 +43,8 @@ type conditionSeries struct{ conditionType, status, reason string }
 func (o *Observer) ObserveDeployment(before, after *osrmv1alpha1.OSRMDeployment) {
 	key := types.NamespacedName{Namespace: after.Namespace, Name: after.Name}
 
-	o.touchDeploymentCounters(key)
-	o.touchBuildCounters(targetBuildKey(after))
+	o.initDeploymentCounters(key)
+	o.initDatasetCounters(targetBuildKey(after))
 	o.setDeploymentConditions(key, after.Status.Conditions)
 	o.setServedSourceTimestamp(key, after.Status.Served.SourceDate)
 	o.countSwaps(key, before, after)
@@ -71,10 +71,10 @@ func (o *Observer) ForgetDeployment(key types.NamespacedName) {
 	o.deploymentServedSourceTimestamp.DeletePartialMatch(labels)
 }
 
-// touchDeploymentCounters makes every counter series exist at 0: a series that first
+// initDeploymentCounters makes every counter series exist at 0: a series that first
 // appears at 1 is invisible to increase(), so the first revert after a restart would
 // never alert.
-func (o *Observer) touchDeploymentCounters(key types.NamespacedName) {
+func (o *Observer) initDeploymentCounters(key types.NamespacedName) {
 	for _, result := range []string{swapCompleted, swapReverted} {
 		o.deploymentSwaps.WithLabelValues(key.Namespace, key.Name, result).Add(0)
 	}
