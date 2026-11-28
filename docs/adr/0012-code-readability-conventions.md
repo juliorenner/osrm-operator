@@ -103,3 +103,18 @@ when searched — which is §2's own rule.
 domain handler + thin `k8sHandler` + pure `Build*` functions" and take the name from ADR-0002.
 `k8sHandler` keeps its name: it is unexported, one per package, and a search for it is meant to
 return every package's client seam.
+
+## Amendment (2026-11-27): §1's file rule does not apply to test files
+
+§1 asks for small, single-purpose files. Applied to tests, it split one code file's tests over many
+files by topic, so a package folder showed far more test files than code files and was hard to read.
+
+The rule for tests:
+
+- **A code file has one test file.** The tests for `foo.go` live in `foo_test.go`, whatever their
+  topic. §1's file size and split rules do not apply to test files.
+- A test file that tests no single code file stays on its own: shared fixtures, and suite setup
+  such as `suite_test.go`.
+- The admission tests of a CRD kind live in one file, `<kind>_api_test.go`.
+
+§1's rule for functions still applies inside test files.

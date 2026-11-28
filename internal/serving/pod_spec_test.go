@@ -1,11 +1,19 @@
 package serving
 
 import (
+	"bytes"
+	"encoding/json"
+	"reflect"
+	"slices"
 	"testing"
 
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
+	"github.com/juliorenner/osrm-operator/internal/testutil"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 )
 
 // The serving image must be the version the dataset was BUILT with, never the
@@ -154,4 +162,295 @@ func TestBuildServingDeploymentProbes(t *testing.T) {
 
 	checkHTTPGet(t, "readiness", c.ReadinessProbe)
 	checkHTTPGet(t, "liveness", c.LivenessProbe)
+}
+
+// The serve command takes --algorithm from the DATASET (the effective value, never
+// spec.dataset.algorithm: a swap must keep the old pods on the old dataset's flag)
+// and --mmap from spec.serving.loadMode, with unset fields reading as ch and heap.
+func TestBuildServingDeploymentCommand(t *testing.T) {
+	const datasetPath = "/data/croatia-260711.osrm"
+	for _, tc := range []struct {
+		name, specAlgorithm, datasetAlgorithm, loadMode string
+		extraArgs                                       []string
+		want                                            []string
+	}{
+		{
+			name: "defaults render the pre-field command unchanged",
+			want: []string{"osrm-routed", "--algorithm", "ch", datasetPath},
+		},
+		{
+			name:             "algorithm follows the dataset, not the spec",
+			specAlgorithm:    osrmv1alpha1.AlgorithmCH,
+			datasetAlgorithm: osrmv1alpha1.AlgorithmMLD,
+			want:             []string{servingBinary, algorithmFlag, "mld", datasetPath},
+		},
+		{
+			name:             "spec ahead of the dataset mid-swap keeps the dataset's algorithm",
+			specAlgorithm:    osrmv1alpha1.AlgorithmMLD,
+			datasetAlgorithm: osrmv1alpha1.AlgorithmCH,
+			want:             []string{servingBinary, algorithmFlag, "ch", datasetPath},
+		},
+		{
+			name:     "mmap appends --mmap=true",
+			loadMode: osrmv1alpha1.LoadModeMmap,
+			want:     []string{servingBinary, algorithmFlag, "ch", "--mmap=true", datasetPath},
+		},
+		{
+			name:     "heap renders no --mmap=true",
+			loadMode: osrmv1alpha1.LoadModeHeap,
+			want:     []string{servingBinary, algorithmFlag, "ch", datasetPath},
+		},
+		{
+			name:             "mld and mmap combine",
+			datasetAlgorithm: osrmv1alpha1.AlgorithmMLD,
+			loadMode:         osrmv1alpha1.LoadModeMmap,
+			want:             []string{servingBinary, algorithmFlag, "mld", mmapFlag, datasetPath},
+		},
+		{
+			// extraArgs sit before the operator's flags, never next to the
+			// dataset path, so a user flag with an implicit value cannot
+			// swallow the path.
+			name:      "extraArgs go first, verbatim",
+			loadMode:  osrmv1alpha1.LoadModeMmap,
+			extraArgs: []string{"--max-table-size", "8000", "--threads", "4"},
+			want: []string{servingBinary, "--max-table-size", "8000", "--threads", "4",
+				algorithmFlag, "ch", mmapFlag, datasetPath},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dep, ds := newDeployment(), newBuiltDataset()
+			dep.Spec.Dataset.Algorithm = tc.specAlgorithm
+			dep.Spec.Serving.LoadMode = tc.loadMode
+			dep.Spec.Serving.ExtraArgs = tc.extraArgs
+			ds.Spec.Algorithm = tc.datasetAlgorithm
+
+			c := servingContainerOf(t, buildDeployment(t, dep, ds))
+			if !slices.Equal(c.Command, tc.want) {
+				t.Errorf("command = %v, want %v", c.Command, tc.want)
+			}
+		})
+	}
+}
+
+// servingResourcesBlock is the representative spec.serving.resources block the
+// resources tests pin and clear: both request leaves set but only the memory
+// limit, so an unset leaf (limits.cpu) can be proven absent rather than zeroed.
+func servingResourcesBlock() *osrmv1alpha1.ComputeResources {
+	return &osrmv1alpha1.ComputeResources{
+		Requests: &osrmv1alpha1.ComputeQuantities{
+			CPU:    ptr.To(resource.MustParse("500m")),
+			Memory: ptr.To(resource.MustParse("1Gi")),
+		},
+		Limits: &osrmv1alpha1.ComputeQuantities{
+			Memory: ptr.To(resource.MustParse("2Gi")),
+		},
+	}
+}
+
+// servingContainerJSON returns the serving container's raw JSON object from the
+// marshaled Deployment apply configuration. Absence assertions must be scoped to
+// the container: the ephemeral volume's claim template legitimately carries its
+// own "resources" key (requests.storage), so a whole-payload scan would lie.
+func servingContainerJSON(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var payload struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []map[string]any `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshaling deployment payload: %v", err)
+	}
+	containers := payload.Spec.Template.Spec.Containers
+	if len(containers) != 1 {
+		t.Fatalf("containers = %d, want 1", len(containers))
+	}
+	return containers[0]
+}
+
+// spec.serving.resources must ride the SSA payload onto the serving container when
+// set — with exactly the set leaves — and emit no "resources" key at all when it
+// asserts nothing: an asserted-but-empty field would stay operator-owned under
+// server-side apply and keep a cleared block pinned on the live object.
+func TestBuildServingDeploymentResources(t *testing.T) {
+	t.Run("set leaves land verbatim, unset leaves stay absent", func(t *testing.T) {
+		dep := newDeployment()
+		dep.Spec.Serving.Resources = servingResourcesBlock()
+
+		got := servingContainerOf(t, buildDeployment(t, dep, newBuiltDataset())).Resources
+		testutil.AssertResourceList(t, "requests", got.Requests, map[corev1.ResourceName]string{
+			corev1.ResourceCPU:    "500m",
+			corev1.ResourceMemory: "1Gi",
+		})
+		testutil.AssertResourceList(t, "limits", got.Limits, map[corev1.ResourceName]string{
+			corev1.ResourceMemory: "2Gi",
+		})
+	})
+
+	t.Run("unset block emits no resources key in the payload", func(t *testing.T) {
+		raw := deploymentPayload(t, newDeployment(), newBuiltDataset())
+		if _, ok := servingContainerJSON(t, raw)["resources"]; ok {
+			t.Error(`payload must not carry a container "resources" key when the block is unset`)
+		}
+	})
+
+	t.Run("unset block emits no resources key in mmap load mode either", func(t *testing.T) {
+		// mmap trades committed memory for page cache, which could tempt a
+		// load-mode-dependent default; the operator derives no resources in
+		// either mode.
+		dep := newDeployment()
+		dep.Spec.Serving.LoadMode = osrmv1alpha1.LoadModeMmap
+
+		raw := deploymentPayload(t, dep, newBuiltDataset())
+		if _, ok := servingContainerJSON(t, raw)["resources"]; ok {
+			t.Error(`payload must not carry a container "resources" key in mmap mode when the block is unset`)
+		}
+	})
+
+	t.Run("block with no leaves emits no resources key in the payload", func(t *testing.T) {
+		dep := newDeployment()
+		dep.Spec.Serving.Resources = &osrmv1alpha1.ComputeResources{}
+
+		raw := deploymentPayload(t, dep, newBuiltDataset())
+		if _, ok := servingContainerJSON(t, raw)["resources"]; ok {
+			t.Error(`payload must not carry a container "resources" key when the block asserts nothing`)
+		}
+	})
+}
+
+// The pod template always carries an affinity: there is at least the operator's own
+// default anti-affinity, so unlike the other optional scheduling fields it is never
+// omitted from the payload.
+func TestBuildServingDeploymentAffinity(t *testing.T) {
+	t.Run("default affinity lands on the pod template", func(t *testing.T) {
+		dep := newDeployment()
+
+		got := buildDeployment(t, dep, newBuiltDataset()).Spec.Template.Spec.Affinity
+		want := &corev1.Affinity{PodAntiAffinity: wantDefaultPodAntiAffinity(dep.Name)}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("affinity =\n%+v\nwant\n%+v", got, want)
+		}
+	})
+
+	t.Run("declared affinity lands on the pod template", func(t *testing.T) {
+		dep := newDeployment()
+		dep.Spec.Serving.Affinity = &corev1.Affinity{PodAntiAffinity: userPodAntiAffinity()}
+
+		got := buildDeployment(t, dep, newBuiltDataset()).Spec.Template.Spec.Affinity
+		want := &corev1.Affinity{PodAntiAffinity: userPodAntiAffinity()}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("affinity =\n%+v\nwant\n%+v", got, want)
+		}
+	})
+}
+
+// servingSchedulingPair is the representative spec.serving scheduling pair the
+// scheduling tests pin and clear.
+func servingSchedulingPair() (map[string]string, []corev1.Toleration) {
+	return map[string]string{"pool": "serve"},
+		[]corev1.Toleration{{
+			Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "serve",
+			Effect: corev1.TaintEffectNoSchedule,
+		}}
+}
+
+// The spec.serving scheduling pair must ride the SSA payload into the pod
+// template when set, and emit nothing at all when unset — an asserted-but-empty
+// collection would become an operator-owned field that keeps pods pinned after
+// the user clears the pair.
+func TestBuildServingDeploymentScheduling(t *testing.T) {
+	t.Run("pair set lands on the pod template", func(t *testing.T) {
+		dep := newDeployment()
+		dep.Spec.Serving.NodeSelector, dep.Spec.Serving.Tolerations = servingSchedulingPair()
+		dep.Spec.Serving.Tolerations[0].TolerationSeconds = ptr.To(int64(30))
+
+		pod := buildDeployment(t, dep, newBuiltDataset()).Spec.Template.Spec
+		if !reflect.DeepEqual(pod.NodeSelector, dep.Spec.Serving.NodeSelector) {
+			t.Errorf("nodeSelector = %v, want %v", pod.NodeSelector, dep.Spec.Serving.NodeSelector)
+		}
+		if !reflect.DeepEqual(pod.Tolerations, dep.Spec.Serving.Tolerations) {
+			t.Errorf("tolerations = %v, want %v", pod.Tolerations, dep.Spec.Serving.Tolerations)
+		}
+	})
+
+	t.Run("unset pair emits no fields in the payload", func(t *testing.T) {
+		raw := deploymentPayload(t, newDeployment(), newBuiltDataset())
+		for _, key := range []string{"nodeSelector", "tolerations"} {
+			if bytes.Contains(raw, []byte(`"`+key+`"`)) {
+				t.Errorf("payload must not carry %q when the serving pair is unset", key)
+			}
+		}
+	})
+
+	t.Run("nil tolerationSeconds is never asserted", func(t *testing.T) {
+		dep := newDeployment()
+		// Exists-on-key form. Unset scalar subfields (value, effect) may ride the
+		// payload as empty values — pod semantics treat them as their defaults and
+		// the tolerations list is atomic under SSA — but an unset tolerationSeconds
+		// must stay absent: asserting 0 would mean "evict immediately" instead of
+		// "tolerate forever".
+		dep.Spec.Serving.Tolerations = []corev1.Toleration{{
+			Key: "dedicated", Operator: corev1.TolerationOpExists,
+		}}
+
+		raw := deploymentPayload(t, dep, newBuiltDataset())
+		if bytes.Contains(raw, []byte(`"tolerationSeconds"`)) {
+			t.Error(`payload must not assert "tolerationSeconds" when it is unset`)
+		}
+	})
+}
+
+// spec.serving.priorityClassName must ride the SSA payload onto the pod template when
+// set, and emit no key at all when unset: an asserted empty string would stay
+// operator-owned under server-side apply and pin a cleared field on the live object.
+func TestBuildServingDeploymentPriorityClassName(t *testing.T) {
+	t.Run("set priorityClassName lands on the pod template", func(t *testing.T) {
+		dep := newDeployment()
+		dep.Spec.Serving.PriorityClassName = testPriorityClass
+
+		got := buildDeployment(t, dep, newBuiltDataset()).Spec.Template.Spec.PriorityClassName
+		if got != testPriorityClass {
+			t.Errorf("priorityClassName = %q, want %q", got, testPriorityClass)
+		}
+	})
+
+	t.Run("unset priorityClassName emits no key in the payload", func(t *testing.T) {
+		// A whole-payload scan is honest for this key: no other field of the
+		// generated Deployment is named priorityClassName.
+		raw := deploymentPayload(t, newDeployment(), newBuiltDataset())
+		if bytes.Contains(raw, []byte(`"priorityClassName"`)) {
+			t.Error(`payload must not carry "priorityClassName" when it is unset`)
+		}
+	})
+}
+
+// A serving pod must outlive its endpoint removal: the preStop sleep keeps the
+// container up while proxies stop routing to it, and the grace period must leave
+// room for the sleep plus osrm-routed's own exit, or the kubelet would SIGKILL
+// the pod in the middle of the sleep and defeat it.
+func TestBuildServingDeploymentGracefulShutdown(t *testing.T) {
+	deploy := buildDeployment(t, newDeployment(), newBuiltDataset())
+	c := servingContainerOf(t, deploy)
+
+	if c.Lifecycle == nil || c.Lifecycle.PreStop == nil || c.Lifecycle.PreStop.Sleep == nil {
+		t.Fatalf("lifecycle = %+v, want a preStop sleep", c.Lifecycle)
+	}
+	if got := c.Lifecycle.PreStop.Sleep.Seconds; got != 10 {
+		t.Errorf("preStop sleep = %ds, want 10", got)
+	}
+
+	grace := deploy.Spec.Template.Spec.TerminationGracePeriodSeconds
+	if grace == nil {
+		t.Fatal("terminationGracePeriodSeconds not set")
+	}
+	if *grace != 30 {
+		t.Errorf("terminationGracePeriodSeconds = %d, want 30", *grace)
+	}
+	if *grace <= c.Lifecycle.PreStop.Sleep.Seconds {
+		t.Errorf("grace period %ds must exceed the preStop sleep %ds", *grace, c.Lifecycle.PreStop.Sleep.Seconds)
+	}
 }

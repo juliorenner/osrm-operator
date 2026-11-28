@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/storage"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -413,4 +415,423 @@ func TestReconcileErrors(t *testing.T) {
 			t.Errorf("error %q should wrap the Create failure", err.Error())
 		}
 	})
+}
+
+// policyFailedJob is a compile Job whose Failed condition carries the
+// PodFailurePolicy reason — what any of the Job's fail-fast rules stamps.
+func policyFailedJob(ds *osrmv1alpha1.OSRMDataset) *batchv1.Job {
+	return existingJob(ds, batchv1.JobCondition{
+		Type: batchv1.JobFailed, Status: corev1.ConditionTrue,
+		Reason:  batchv1.JobReasonPodFailurePolicy,
+		Message: "Pod default/test-ds-compile-abc12 has condition matching FailJob rule at index 0",
+	})
+}
+
+// failedJobPod is a Failed pod labeled and controller-owned as one of the compile
+// Job's pods, created at the given time so tests can order retries.
+func failedJobPod(ds *osrmv1alpha1.OSRMDataset, name string, created time.Time) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              name,
+			Namespace:         ds.Namespace,
+			UID:               types.UID(name + "-uid"),
+			Labels:            map[string]string{batchv1.JobNameLabel: GetCompileJobName(ds.Name)},
+			CreationTimestamp: metav1.NewTime(created),
+			OwnerReferences:   []metav1.OwnerReference{compileJobOwnerRef(ds)},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+}
+
+// compileJobOwnerRef is a controller owner reference to the compile Job built by
+// existingJob, so IsControlledBy(pod, job) is true.
+func compileJobOwnerRef(ds *osrmv1alpha1.OSRMDataset) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: "batch/v1",
+		Kind:       "Job",
+		Name:       GetCompileJobName(ds.Name),
+		UID:        compileJobUID,
+		Controller: new(true),
+	}
+}
+
+// withoutJobOwner strips the pod's owner references: a pod carrying the job-name
+// label but no controller reference to the Job — forged, or left behind by an
+// earlier same-name Job incarnation.
+func withoutJobOwner(pod *corev1.Pod) *corev1.Pod {
+	pod.OwnerReferences = nil
+	return pod
+}
+
+// withCompileTermination records the compile container as terminated with the
+// given reason and exit code.
+func withCompileTermination(pod *corev1.Pod, reason string, exitCode int32) *corev1.Pod {
+	pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{
+		Name: compileContainerName,
+		State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: reason, ExitCode: exitCode},
+		},
+	})
+	return pod
+}
+
+// withDownloadTermination records the download initContainer as terminated with
+// the given exit code.
+func withDownloadTermination(pod *corev1.Pod, exitCode int32) *corev1.Pod {
+	pod.Status.InitContainerStatuses = append(pod.Status.InitContainerStatuses, corev1.ContainerStatus{
+		Name: downloadContainerName,
+		State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: exitCode},
+		},
+	})
+	return pod
+}
+
+// Every fail-fast rule stamps the same PodFailurePolicy Job reason, so the cause
+// must be attributed from the newest failed pod's container termination states.
+func TestReconcilePolicyFailureAttribution(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)
+
+	makePods := func(ds *osrmv1alpha1.OSRMDataset) map[string][]client.Object {
+		return map[string][]client.Object{
+			"compile OOMKilled": {
+				withCompileTermination(failedJobPod(ds, "pod-a", base), oomKilledTerminationReason, oomKilledExitCode),
+			},
+			// cgroup-v1 nodes and some runtimes report reason "Error" with a
+			// bare 137 for the same memory-limit kill.
+			"compile exit 137 with reason Error": {
+				withCompileTermination(failedJobPod(ds, "pod-a", base), "Error", oomKilledExitCode),
+			},
+			"download dedicated source-not-found exit code": {
+				withDownloadTermination(failedJobPod(ds, "pod-a", base), sourceNotFoundExitCode),
+			},
+			// backoffLimit retries leave older failed pods behind; the pod that
+			// tripped the fail-fast rule is always the newest, so it must win.
+			"newest failed pod wins over an older transient failure": {
+				withDownloadTermination(failedJobPod(ds, "pod-old", base.Add(-10*time.Minute)), 7),
+				withCompileTermination(failedJobPod(ds, "pod-new", base), oomKilledTerminationReason, oomKilledExitCode),
+			},
+			"no surviving pods": {},
+			"failed pod without a classifiable termination": {
+				failedJobPod(ds, "pod-a", base),
+			},
+			// A compile crash that is not an OOM kill must stay generic — the
+			// raise-your-memory-limit advice would be wrong.
+			"compile failed with a non-OOM exit code": {
+				withCompileTermination(failedJobPod(ds, "pod-a", base), "Error", 1),
+			},
+			// The job-name label is client-forgeable: a labeled pod the Job does
+			// not control must never drive attribution, even when it is newer
+			// than the owned pod that actually tripped the rule.
+			"unowned labeled pod loses to an owned pod": {
+				withDownloadTermination(failedJobPod(ds, "pod-owned", base.Add(-10*time.Minute)), sourceNotFoundExitCode),
+				withoutJobOwner(withCompileTermination(failedJobPod(ds, "pod-forged", base), oomKilledTerminationReason, oomKilledExitCode)),
+			},
+			// With only an unowned labeled pod there is nothing trustworthy to
+			// attribute from — the failure must stay generic.
+			"unowned labeled pod alone stays generic": {
+				withoutJobOwner(withCompileTermination(failedJobPod(ds, "pod-forged", base), oomKilledTerminationReason, oomKilledExitCode)),
+			},
+			// A pod that is not Failed (e.g. the running retry of an ignored
+			// eviction) must not be attributed from.
+			"non-failed pods are skipped": {
+				func() client.Object {
+					pod := withCompileTermination(failedJobPod(ds, "pod-running", base), oomKilledTerminationReason, oomKilledExitCode)
+					pod.Status.Phase = corev1.PodRunning
+					return pod
+				}(),
+			},
+		}
+	}
+
+	wants := map[string]JobPhase{
+		"compile OOMKilled":                                      JobCompileOOMKilled,
+		"compile exit 137 with reason Error":                     JobCompileOOMKilled,
+		"download dedicated source-not-found exit code":          JobSourceNotFound,
+		"newest failed pod wins over an older transient failure": JobCompileOOMKilled,
+		"no surviving pods":                                      JobFailed,
+		"unowned labeled pod loses to an owned pod":              JobSourceNotFound,
+		"unowned labeled pod alone stays generic":                JobFailed,
+		"failed pod without a classifiable termination":          JobFailed,
+		"compile failed with a non-OOM exit code":                JobFailed,
+		"non-failed pods are skipped":                            JobFailed,
+	}
+
+	for name, want := range wants {
+		t.Run(name, func(t *testing.T) {
+			ds := newOSRMDataset()
+			objs := append([]client.Object{ds, policyFailedJob(ds)}, makePods(ds)[name]...)
+
+			h := setup(t, objs...)
+
+			outcome, err := h.Reconcile(ctx, ds)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if outcome.Phase != want {
+				t.Errorf("phase = %q, want %q", outcome.Phase, want)
+			}
+		})
+	}
+}
+
+// A generic failure must relay the Job's own Failed condition so the dataset
+// condition reads e.g. "DeadlineExceeded: ..." instead of a bare failure.
+func TestReconcileGenericFailureRelaysJobCondition(t *testing.T) {
+	ctx := context.Background()
+	ds := newOSRMDataset()
+	job := existingJob(ds, batchv1.JobCondition{
+		Type: batchv1.JobFailed, Status: corev1.ConditionTrue,
+		Reason:  batchv1.JobReasonDeadlineExceeded,
+		Message: "Job was active longer than specified deadline",
+	})
+
+	h := setup(t, ds, job)
+
+	outcome, err := h.Reconcile(ctx, ds)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if outcome.Phase != JobFailed {
+		t.Errorf("phase = %q, want %q", outcome.Phase, JobFailed)
+	}
+	if !strings.Contains(outcome.FailureDetail, "DeadlineExceeded") ||
+		!strings.Contains(outcome.FailureDetail, "active longer") {
+		t.Errorf("FailureDetail = %q, want the Job's own reason and message relayed", outcome.FailureDetail)
+	}
+}
+
+// A policy failure that cannot be attributed still relays the Job's condition
+// as generic detail rather than losing it.
+func TestReconcileUnattributedPolicyFailureRelaysJobCondition(t *testing.T) {
+	ctx := context.Background()
+	ds := newOSRMDataset()
+
+	h := setup(t, ds, policyFailedJob(ds))
+
+	outcome, err := h.Reconcile(ctx, ds)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if outcome.Phase != JobFailed {
+		t.Errorf("phase = %q, want %q", outcome.Phase, JobFailed)
+	}
+	if !strings.Contains(outcome.FailureDetail, batchv1.JobReasonPodFailurePolicy) {
+		t.Errorf("FailureDetail = %q, want the PodFailurePolicy condition relayed", outcome.FailureDetail)
+	}
+}
+
+// withoutDatasetOwner strips the Job's owner references: a Job carrying the
+// expected name but not controlled by this dataset.
+func withoutDatasetOwner(job *batchv1.Job) *batchv1.Job {
+	job.OwnerReferences = nil
+	return job
+}
+
+// adoptedByAnotherJob points the pod's controller reference at a different Job
+// that merely reuses the compile Job's name.
+func adoptedByAnotherJob(pod *corev1.Pod) *corev1.Pod {
+	ref := pod.OwnerReferences[0]
+	ref.UID = "a-different-job-uid"
+	pod.OwnerReferences = []metav1.OwnerReference{ref}
+	return pod
+}
+
+func podNames(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset) []string {
+	t.Helper()
+	pods := &corev1.PodList{}
+	if err := c.List(context.Background(), pods, client.InNamespace(ds.Namespace)); err != nil {
+		t.Fatalf("listing pods: %v", err)
+	}
+	names := make([]string, 0, len(pods.Items))
+	for i := range pods.Items {
+		names = append(names, pods.Items[i].Name)
+	}
+	return names
+}
+
+func TestReclaimPods(t *testing.T) {
+	created := time.Now()
+
+	tests := []struct {
+		name        string
+		objects     func(ds *osrmv1alpha1.OSRMDataset) []client.Object
+		wantPending bool
+		wantKept    []string
+	}{
+		{
+			name: "deletes the pods the compile Job owns",
+			objects: func(ds *osrmv1alpha1.OSRMDataset) []client.Object {
+				return []client.Object{
+					policyFailedJob(ds),
+					failedJobPod(ds, "test-ds-compile-a", created),
+					failedJobPod(ds, "test-ds-compile-b", created),
+				}
+			},
+			wantPending: true,
+			wantKept:    nil,
+		},
+		{
+			name: "keeps a labeled pod with no controller owner",
+			objects: func(ds *osrmv1alpha1.OSRMDataset) []client.Object {
+				return []client.Object{
+					policyFailedJob(ds),
+					withoutJobOwner(failedJobPod(ds, "forged", created)),
+				}
+			},
+			wantPending: false,
+			wantKept:    []string{"forged"},
+		},
+		{
+			name: "keeps a pod controlled by a different Job of the same name",
+			objects: func(ds *osrmv1alpha1.OSRMDataset) []client.Object {
+				return []client.Object{
+					policyFailedJob(ds),
+					adoptedByAnotherJob(failedJobPod(ds, "another-jobs-pod", created)),
+				}
+			},
+			wantPending: false,
+			wantKept:    []string{"another-jobs-pod"},
+		},
+		{
+			name: "keeps everything when the Job is not controlled by the dataset",
+			objects: func(ds *osrmv1alpha1.OSRMDataset) []client.Object {
+				return []client.Object{
+					withoutDatasetOwner(policyFailedJob(ds)),
+					failedJobPod(ds, "not-ours", created),
+				}
+			},
+			wantPending: false,
+			wantKept:    []string{"not-ours"},
+		},
+		{
+			name: "is a no-op when the Job is already collected",
+			objects: func(ds *osrmv1alpha1.OSRMDataset) []client.Object {
+				return []client.Object{}
+			},
+			wantPending: false,
+			wantKept:    nil,
+		},
+		{
+			name: "is a no-op when the Job has no pods left",
+			objects: func(ds *osrmv1alpha1.OSRMDataset) []client.Object {
+				return []client.Object{policyFailedJob(ds)}
+			},
+			wantPending: false,
+			wantKept:    nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := newOSRMDataset()
+			h := setup(t, tc.objects(ds)...)
+
+			pending, err := h.ReclaimPods(context.Background(), ds)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if pending != tc.wantPending {
+				t.Errorf("pending = %v, want %v", pending, tc.wantPending)
+			}
+
+			kept := podNames(t, h.k8s.client, ds)
+			if len(kept) != len(tc.wantKept) {
+				t.Fatalf("surviving pods = %v, want %v", kept, tc.wantKept)
+			}
+			for i := range kept {
+				if kept[i] != tc.wantKept[i] {
+					t.Errorf("surviving pods = %v, want %v", kept, tc.wantKept)
+				}
+			}
+		})
+	}
+}
+
+// A delete that fails must report no reclaim, so the caller raises it rather than
+// recording a cleanup that did not happen.
+func TestReclaimPodsReportsADeleteFailure(t *testing.T) {
+	ds := newOSRMDataset()
+	wantErr := errors.New("boom")
+
+	h := setupWithInterceptor(t, interceptor.Funcs{
+		Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+			return wantErr
+		},
+	}, policyFailedJob(ds), failedJobPod(ds, "test-ds-compile-a", time.Now()))
+
+	pending, err := h.ReclaimPods(context.Background(), ds)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("err = %v, want it to wrap %v", err, wantErr)
+	}
+	if pending {
+		t.Error("pending = true after a failed delete, want false")
+	}
+}
+
+// A pod already gone is a race, not a failure: the next pass re-lists.
+func TestReclaimPodsToleratesAnAlreadyDeletedPod(t *testing.T) {
+	ds := newOSRMDataset()
+
+	h := setupWithInterceptor(t, interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			// Delete twice: the second call is the NotFound the handler must tolerate.
+			_ = c.Delete(ctx, obj, opts...)
+			return c.Delete(ctx, obj, opts...)
+		},
+	}, policyFailedJob(ds), failedJobPod(ds, "test-ds-compile-a", time.Now()))
+
+	pending, err := h.ReclaimPods(context.Background(), ds)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !pending {
+		t.Error("pending = false, want true after asking a pod to go")
+	}
+	if err := h.k8s.client.Get(context.Background(),
+		types.NamespacedName{Name: "test-ds-compile-a", Namespace: ds.Namespace}, &corev1.Pod{}); err == nil {
+		t.Error("the pod should be gone")
+	}
+}
+
+// A pod replaced under the same name between the list and the delete must survive:
+// the delete is pinned to the UID that was ownership-checked. The fake client does
+// not enforce UID preconditions, so the interceptor plays the API server's part.
+func TestReclaimPodsSparesAPodReplacedUnderTheSameName(t *testing.T) {
+	ds := newOSRMDataset()
+	const replacementUID types.UID = "replacement-uid"
+
+	h := setupWithInterceptor(t, interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			replacement := failedJobPod(ds, obj.GetName(), time.Now())
+			replacement.UID = replacementUID
+			if err := c.Delete(ctx, obj); err != nil {
+				return err
+			}
+			if err := c.Create(ctx, replacement); err != nil {
+				return err
+			}
+			deleteOpts := &client.DeleteOptions{}
+			deleteOpts.ApplyOptions(opts)
+			if deleteOpts.Preconditions != nil && deleteOpts.Preconditions.UID != nil &&
+				*deleteOpts.Preconditions.UID != replacement.UID {
+				return apierrors.NewConflict(corev1.Resource("pods"), obj.GetName(),
+					errors.New("UID precondition failed"))
+			}
+			return c.Delete(ctx, obj)
+		},
+	}, policyFailedJob(ds), failedJobPod(ds, "test-ds-compile-a", time.Now()))
+
+	if _, err := h.ReclaimPods(context.Background(), ds); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	live := &corev1.Pod{}
+	if err := h.k8s.client.Get(context.Background(),
+		types.NamespacedName{Name: "test-ds-compile-a", Namespace: ds.Namespace}, live); err != nil {
+		t.Fatalf("the replacement pod was deleted: %v", err)
+	}
+	if live.UID != replacementUID {
+		t.Errorf("live pod UID = %q, want the replacement's %q", live.UID, replacementUID)
+	}
 }
