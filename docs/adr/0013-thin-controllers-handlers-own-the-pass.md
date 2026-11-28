@@ -89,6 +89,25 @@ an outcome still carries a phase, the one detail a message needs, and the object
 cannot re-derive. "Keep the field count as small as the mapping allows" still holds: every one of the
 seven is read by the pass that maps the outcome.
 
+## Amendment (2026-11-27): metrics are recorded once per pass, by the controller
+
+The operator now exposes metrics about its own resources (proposal 0007). Rule 2 gives the
+controller the logs and the events; it also records the metrics, in at most one call per pass.
+
+- The controller keeps a copy of the CR as read at the top of the pass, the same copy the status
+  patch diffs against. After the deferred status patch succeeds, it hands that copy and the patched
+  CR to `internal/metrics` (`Observer.ObserveDeployment`, `Observer.ObserveDataset`), which compares
+  the status before with the status after.
+- A pass whose patch fails records nothing, so a retried pass cannot count a change twice.
+- Handlers never record metrics, the same way they never log (rule 7). A step sees a state, not a
+  change, so it would count the same revert on every poll.
+- A deleted `OSRMDeployment` is forgotten where the controller reads the CR and finds it gone
+  (`Observer.ForgetDeployment`).
+
+`internal/metrics` is not a handler: it reads no cluster object and returns nothing, so no step
+maps its result. See `internal/controller/osrmdeployment_controller.go` and
+`internal/controller/osrmdataset_controller.go`.
+
 ## References
 
 - ADR-0001 (status conventions), ADR-0002 (package layout), ADR-0012 (readability).
