@@ -269,7 +269,11 @@ func TestBuildCompileJobScriptDropsSourceExtract(t *testing.T) {
 	if rm < 0 {
 		t.Fatalf("script does not delete the source extract:\n%s", script)
 	}
-	if rm < strings.Index(script, "esac") {
+	end := strings.Index(script, "esac")
+	if end < 0 {
+		t.Fatalf("script does not close the algorithm branch with esac:\n%s", script)
+	}
+	if rm < end {
 		t.Errorf("the source extract must be deleted only after preprocessing succeeded:\n%s", script)
 	}
 }
