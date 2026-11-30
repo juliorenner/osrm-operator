@@ -127,6 +127,13 @@ the same basename. Reading or changing one object then means reading one file.
 The by-layer files are the older shape, not a second allowed one. A later code PR brings the
 Deployment and the Service into the same layout.
 
+## Amendment (2026-11-27): `internal/metrics` is a package that is not a handler
+
+`internal/metrics` holds the operator's metrics. It reads no cluster object, so it has no handler,
+no `k8sHandler` and no `Build*` func. The controllers observe at most once per pass: a failed
+status patch, a finished dataset's short-circuit and a read that finds nothing observe nothing. See
+ADR-0013's amendment of the same date.
+
 ## References
 
 - `internal/storage/`, `internal/compiler/`, `internal/snapshot/` (`handler.go`, `kubernetes.go`).

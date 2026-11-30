@@ -24,6 +24,7 @@ import (
 	"path"
 	"time"
 
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
 	"k8s.io/utils/clock"
 )
@@ -43,9 +44,6 @@ const (
 	// userAgent identifies the operator to Geofabrik, whose robots.txt disallows
 	// anonymous crawlers on *.osm.pbf.
 	userAgent = "osrm-operator (+https://github.com/juliorenner/osrm-operator)"
-
-	// sourceDateLayout is the YYMMDD form Geofabrik puts in dated file names.
-	sourceDateLayout = "060102"
 )
 
 // Resolver answers which dated extract upstream serves newest for a region.
@@ -92,7 +90,7 @@ func stopRedirects(*http.Request, []*http.Request) error {
 func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string) (string, error) {
 	today := r.clock.Now().UTC()
 	for daysAgo := range r.ProbeDays {
-		sourceDate := today.AddDate(0, 0, -daysAgo).Format(sourceDateLayout)
+		sourceDate := today.AddDate(0, 0, -daysAgo).Format(osrmv1alpha1.SourceDateLayout)
 		exists, err := r.probe(ctx, compiler.SourceExtractURL(r.baseURL, region, sourceDate))
 		if err != nil {
 			return "", fmt.Errorf("resolving the newest extract for %s: %w", region, err)
@@ -102,7 +100,7 @@ func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string)
 		}
 	}
 	return "", fmt.Errorf("%w: region %s, %d days back from %s",
-		ErrNoExtractFound, region, r.ProbeDays, today.Format(sourceDateLayout))
+		ErrNoExtractFound, region, r.ProbeDays, today.Format(osrmv1alpha1.SourceDateLayout))
 }
 
 // probe reports whether the extract at url exists: 200 does, 404 does not, a

@@ -23,6 +23,10 @@ import (
 
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
+// SourceDateLayout is the Go time layout of a sourceDate: the YYMMDD form Geofabrik
+// puts in dated file names.
+const SourceDateLayout = "060102"
+
 // OSRMDatasetSpec defines the desired state of OSRMDataset
 type OSRMDatasetSpec struct {
 	// Region defines the data region to be made available by the OSRMDataset.

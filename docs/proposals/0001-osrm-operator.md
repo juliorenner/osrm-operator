@@ -864,12 +864,12 @@ added later.
 - **Upstream sources beyond Geofabrik.** Allow custom PBF sources / private mirrors.
 - **Data validation depth.** Define the exact post-deploy checks (endpoints, sample routes,
   expected data coverage) that gate promotion.
-- **Observability: metrics & events.** Expose Prometheus metrics from the controller (counters for
+- **Observability: metrics & events.** *(Metrics delivered by [proposal 0007](./0007-operator-metrics.md), without an in-flight builds gauge; the event audit is a follow-up there.)* Expose Prometheus metrics from the controller (counters for
   failed/succeeded upgrades, rollbacks, build failures; gauges for active dataset age, in-flight
   builds) and emit Kubernetes `Events` on notable transitions. Combined with the status
   `Conditions`, this lets users monitor and alert through their existing Prometheus/Alertmanager
   stack — the idiomatic operator approach, and the preferred first step.
-- **Notification channels (`OSRMNotification`?).** Optionally, a CRD to configure operator-native
+- **Notification channels (`OSRMNotification`?).** *(Closed as not planned by [proposal 0007](./0007-operator-metrics.md).)* Optionally, a CRD to configure operator-native
   notifications (e.g. Slack) on failed upgrades/deployments. Weigh against the metrics/events path:
   it reinvents alert routing that Alertmanager already does and pulls webhook-secret management,
   delivery retries, and rate-limiting into the operator, so it's mainly worth it for users without a

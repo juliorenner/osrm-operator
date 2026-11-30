@@ -33,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -41,6 +42,7 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/compiler"
 	"github.com/juliorenner/osrm-operator/internal/controller"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
+	"github.com/juliorenner/osrm-operator/internal/metrics"
 	"github.com/juliorenner/osrm-operator/internal/serving"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
@@ -207,13 +209,16 @@ func main() {
 // setupControllers wires both controllers and their domain handlers onto the manager.
 func setupControllers(mgr ctrl.Manager) error {
 	realClock := clock.RealClock{}
+	observer := metrics.New(ctrlmetrics.Registry)
 
 	if err := (&controller.OSRMDatasetReconciler{
 		Client:          mgr.GetClient(),
+		APIReader:       mgr.GetAPIReader(),
 		StorageHandler:  storage.New(mgr.GetClient(), mgr.GetScheme()),
 		CompilerHandler: compiler.New(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme()),
 		SnapshotHandler: snapshot.New(mgr.GetClient(), mgr.GetScheme()),
 		Recorder:        mgr.GetEventRecorder("osrmdataset-controller"),
+		Metrics:         observer,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the osrmdataset controller: %w", err)
 	}
@@ -229,6 +234,7 @@ func setupControllers(mgr ctrl.Manager) error {
 		ServingHandler: serving.New(mgr.GetClient()),
 		UpgradeHandler: upgrade.New(upstream, realClock),
 		Recorder:       mgr.GetEventRecorder("osrmdeployment-controller"),
+		Metrics:        observer,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the osrmdeployment controller: %w", err)
 	}

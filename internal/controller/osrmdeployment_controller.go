@@ -24,6 +24,7 @@ import (
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/dataset"
+	"github.com/juliorenner/osrm-operator/internal/metrics"
 	"github.com/juliorenner/osrm-operator/internal/serving"
 	"github.com/juliorenner/osrm-operator/internal/upgrade"
 
@@ -51,6 +52,7 @@ type OSRMDeploymentReconciler struct {
 	ServingHandler *serving.ServingHandler
 	UpgradeHandler *upgrade.UpgradeHandler
 	Recorder       events.EventRecorder
+	Metrics        *metrics.Observer
 }
 
 type OSRMDeploymentEvent string
@@ -133,6 +135,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err := r.APIReader.Get(ctx, req.NamespacedName, dep); err != nil {
 		if apierrors.IsNotFound(err) {
 			logger.V(1).Info("OSRMDeployment resource not found, ignoring since object must be deleted")
+			r.Metrics.ForgetDeployment(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 
@@ -140,14 +143,17 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	statusBase := client.MergeFrom(dep.DeepCopy())
+	before := dep.DeepCopy()
+	statusBase := client.MergeFrom(before)
 	defer func() {
 		if err := r.Status().Patch(ctx, dep, statusBase); err != nil {
 			logger.Error(err, "Failed to patch OSRMDeployment status")
 			if retErr == nil {
 				retErr = err
 			}
+			return
 		}
+		r.Metrics.ObserveDeployment(before, dep)
 	}()
 
 	// Step 1 — the tracked date: the pin, or the date the schedule follows, with an

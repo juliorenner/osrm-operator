@@ -20,10 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/compiler"
+	"github.com/juliorenner/osrm-operator/internal/metrics"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	"github.com/juliorenner/osrm-operator/internal/storage"
 
@@ -42,10 +44,14 @@ import (
 // OSRMDatasetReconciler reconciles a OSRMDataset object
 type OSRMDatasetReconciler struct {
 	client.Client
+	// APIReader bypasses the informer cache for the CR read at the top of every
+	// pass. See Reconcile for why the cache cannot be trusted there.
+	APIReader       client.Reader
 	StorageHandler  *storage.StorageHandler
 	CompilerHandler *compiler.CompilerHandler
 	SnapshotHandler *snapshot.SnapshotHandler
 	Recorder        events.EventRecorder
+	Metrics         *metrics.Observer
 }
 
 type OSRMDatasetEvent string
@@ -114,8 +120,10 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	logger.V(1).Info("Reconciling OSRMDataset")
 
+	// Read with the API reader, not the cache: right after the pass that finished the
+	// build, the cache can still show it unfinished, and a pass on that copy would count it again.
 	ds := &osrmv1alpha1.OSRMDataset{}
-	if err := r.Get(ctx, req.NamespacedName, ds); err != nil {
+	if err := r.APIReader.Get(ctx, req.NamespacedName, ds); err != nil {
 		if apierrors.IsNotFound(err) {
 			logger.V(1).Info("OSRMDataset resource not found, ignoring since object must be deleted")
 			return ctrl.Result{}, nil
@@ -136,7 +144,8 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return r.reclaimCompilePods(ctx, ds, finished.LastTransitionTime.Time)
 	}
 
-	statusBase := client.MergeFrom(ds.DeepCopy())
+	before := ds.DeepCopy()
+	statusBase := client.MergeFrom(before)
 	ds.Status.ObservedGeneration = ds.Generation
 	defer func() {
 		if err := r.Status().Patch(ctx, ds, statusBase); err != nil {
@@ -144,7 +153,9 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			if retErr == nil {
 				retErr = err
 			}
+			return
 		}
+		r.Metrics.ObserveDataset(before, ds)
 	}()
 
 	// Step 0 — build-prereq gate: the dataset validates the build-time
@@ -419,12 +430,7 @@ func isTerminal(status metav1.ConditionStatus, reason osrmv1alpha1.OSRMDatasetCo
 	if status == metav1.ConditionTrue { // success (ReasonSucceeded)
 		return true
 	}
-	switch reason {
-	case osrmv1alpha1.ReasonSourceNotFound, osrmv1alpha1.ReasonCompileJobFailed, osrmv1alpha1.ReasonCompileOOMKilled, osrmv1alpha1.ReasonSnapshotFailed:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(osrmv1alpha1.TerminalFailureReasons(), reason)
 }
 
 // SetupWithManager sets up the controller with the Manager.
