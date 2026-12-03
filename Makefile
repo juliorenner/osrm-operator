@@ -143,10 +143,30 @@ govulncheck: govulncheck-bin ## Scan for vulnerabilities Go code actually reache
 	"$(GOVULNCHECK)" ./...
 
 .PHONY: kube-linter
-kube-linter: kube-linter-bin kustomize manifests generate render-manifests ## Static-scan the install bundle + generated resources with kube-linter.
+kube-linter: kube-linter-bin kustomize manifests generate render-manifests helm-lint chart-drift render-chart ## Static-scan the install bundle, the rendered Helm chart + generated resources with kube-linter.
 	mkdir -p dist
 	"$(KUSTOMIZE)" build config/default > dist/install.yaml
-	"$(KUBE_LINTER)" lint --config .kube-linter.yaml dist/install.yaml dist/generated
+	"$(KUBE_LINTER)" lint --config .kube-linter.yaml dist/install.yaml dist/chart-rendered dist/generated
+
+.PHONY: helm-lint
+helm-lint: helm-bin ## Lint the Helm chart in both RBAC modes (cluster-wide and watchNamespace).
+	"$(HELM)" lint --strict $(HELM_CHART_DIR)
+	"$(HELM)" lint --strict $(HELM_CHART_DIR) --set watchNamespace=$(HELM_LINT_WATCH_NAMESPACE)
+
+.PHONY: chart-drift
+chart-drift: helm-bin manifests ## Fail if the Helm chart's CRDs or manager rules differ from config/.
+	./hack/chart-drift.sh "$(HELM)" $(HELM_CHART_DIR)
+
+.PHONY: render-chart
+render-chart: helm-bin ## Render the Helm chart (cluster-wide, watchNamespace, every optional object) to dist/chart-rendered for static scanning.
+	rm -rf dist/chart-rendered && mkdir -p dist/chart-rendered
+	"$(HELM)" template $(HELM_RELEASE) $(HELM_CHART_DIR) --namespace $(HELM_NAMESPACE) \
+		> dist/chart-rendered/cluster-wide.yaml
+	"$(HELM)" template $(HELM_RELEASE) $(HELM_CHART_DIR) --namespace $(HELM_NAMESPACE) \
+		--set watchNamespace=$(HELM_LINT_WATCH_NAMESPACE) > dist/chart-rendered/watch-namespace.yaml
+	"$(HELM)" template $(HELM_RELEASE) $(HELM_CHART_DIR) --namespace $(HELM_NAMESPACE) \
+		--set rbac.helpers.enabled=true --set networkPolicy.enabled=true --set prometheus.enabled=true \
+		> dist/chart-rendered/all-options.yaml
 
 .PHONY: trivy-scan
 trivy-scan: ## Scan Go dependencies (and for leaked secrets) with Trivy; fails on fixable vulns. Expects trivy on PATH (CI uses trivy-action; see go-gates.yml).
@@ -302,12 +322,14 @@ ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 CUSTOM_GCL_CONFIG := .custom-gcl.yml
 KUBE_LINTER ?= $(LOCALBIN)/kube-linter
+HELM ?= $(LOCALBIN)/helm
 GOVULNCHECK ?= $(LOCALBIN)/govulncheck
 # Trivy is expected on PATH (like kubectl/kind); CI installs a pinned version (see go-gates.yml).
 TRIVY ?= trivy
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.1
+HELM_VERSION ?= v4.3.2
 CONTROLLER_TOOLS_VERSION ?= v0.21.0
 
 #ENVTEST_VERSION is the controller-runtime version to use for setup-envtest, derived from go.mod
@@ -385,6 +407,11 @@ govulncheck-bin: $(GOVULNCHECK) ## Download govulncheck locally if necessary.
 $(GOVULNCHECK): $(LOCALBIN)
 	$(call go-install-tool,$(GOVULNCHECK),golang.org/x/vuln/cmd/govulncheck,$(GOVULNCHECK_VERSION))
 
+.PHONY: helm-bin
+helm-bin: $(HELM) ## Download helm locally if necessary.
+$(HELM): $(LOCALBIN)
+	$(call go-install-tool,$(HELM),helm.sh/helm/v4/cmd/helm,$(HELM_VERSION))
+
 .PHONY: kube-linter-bin
 kube-linter-bin: $(KUBE_LINTER) ## Download kube-linter locally if necessary.
 $(KUBE_LINTER): $(LOCALBIN)
@@ -409,3 +436,43 @@ endef
 define gomodver
 $(shell go list -m -f '{{if .Replace}}{{.Replace.Version}}{{else}}{{.Version}}{{end}}' $(1) 2>/dev/null)
 endef
+
+##@ Helm Deployment
+
+## Namespace to deploy the Helm release
+HELM_NAMESPACE ?= osrm-operator-system
+## Name of the Helm release
+HELM_RELEASE ?= osrm-operator
+## Path to the Helm chart directory
+HELM_CHART_DIR ?= charts/chart
+## Additional arguments to pass to helm commands
+HELM_EXTRA_ARGS ?=
+## Namespace the static checks render the chart's watchNamespace mode with
+HELM_LINT_WATCH_NAMESPACE ?= osrm-lint
+
+.PHONY: helm-deploy
+helm-deploy: helm-bin ## Deploy manager to the K8s cluster via Helm. Specify an image with IMG=<repository>:<tag>.
+	img="$(IMG)"; "$(HELM)" upgrade --install $(HELM_RELEASE) $(HELM_CHART_DIR) \
+		--namespace $(HELM_NAMESPACE) \
+		--create-namespace \
+		--set manager.image.repository="$${img%:*}" \
+		--set manager.image.tag="$${img##*:}" \
+		--wait \
+		--timeout 5m \
+		$(HELM_EXTRA_ARGS)
+
+.PHONY: helm-uninstall
+helm-uninstall: helm-bin ## Uninstall the Helm release from the K8s cluster.
+	"$(HELM)" uninstall $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)
+
+.PHONY: helm-status
+helm-status: helm-bin ## Show Helm release status.
+	"$(HELM)" status $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)
+
+.PHONY: helm-history
+helm-history: helm-bin ## Show Helm release history.
+	"$(HELM)" history $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)
+
+.PHONY: helm-rollback
+helm-rollback: helm-bin ## Rollback to previous Helm release.
+	"$(HELM)" rollback $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)

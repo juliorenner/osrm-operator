@@ -1,14 +1,16 @@
 # kube-linter configuration.
 #
 # Scans two sets of manifests (see `make kube-linter`):
-#   - the operator's rendered install bundle (dist/install.yaml), and
+#   - the operator's rendered install bundle (dist/install.yaml),
+#   - the Helm chart rendered cluster-wide and with watchNamespace (dist/chart-rendered), and
 #   - the resources the controller generates at runtime — the compile Job, the build PVC,
 #     and the VolumeSnapshot — rendered to YAML by `go run ./hack/render`. Those never
 #     exist as files on disk, so rendering them is how kube-linter can see them.
 checks:
   exclude:
     # The manager image in the install bundle is the kustomize placeholder
-    # "controller:latest", replaced with a versioned tag at deploy time
+    # "controller:latest" (the chart renders "controller:<appVersion>"), replaced with a
+    # versioned tag at deploy time
     # (make docker-build IMG=...). The controller-generated resources are rendered with
     # pinned image tags, so nothing real is on :latest.
     - "latest-tag"
