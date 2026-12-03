@@ -571,6 +571,84 @@ kubectl --context kind-<name> -n osrm-operator-system delete serviceaccount metr
 unset TOKEN
 ```
 
+## 4g. Exercise it — Helm install
+
+Installs the operator from [`charts/chart`](../charts/chart) instead of kustomize. Use a cluster
+with no kustomize install: the chart cannot adopt CRDs that `make install` created. A throwaway
+cluster with section 1 done is simplest.
+
+Install, with the image `make kind-load` builds:
+
+```bash
+make kind-load DEV_KIND_CLUSTER=<name>      # builds and loads osrm-operator:dev
+make helm-bin                               # pinned helm in bin/
+bin/helm --kube-context kind-<name> install osrm-operator charts/chart \
+  --namespace osrm-operator-system --create-namespace --wait \
+  --set manager.image.repository=osrm-operator --set manager.image.tag=dev
+```
+
+Expect: the NOTES say the manager reconciles every namespace, and one manager pod is `Running`.
+
+Then run the happy path (section 3) and the failure path (section 4) in a namespace of your own.
+Create it first, and add `-n osrm-a` to each `kubectl apply` and `kubectl wait`:
+
+```bash
+kubectl --context kind-<name> create namespace osrm-a
+```
+
+Expect the same results. The quickstart OSRMDeployment from the README works
+too: expect `READY=True` and a route through `svc/<name>`.
+
+Scale the manager and check that only one pod leads:
+
+```bash
+bin/helm --kube-context kind-<name> upgrade osrm-operator charts/chart -n osrm-operator-system \
+  --reuse-values --wait --set manager.replicas=2
+kubectl --context kind-<name> -n osrm-operator-system get lease e9cbfc72.juliorenner \
+  -o jsonpath='{.spec.holderIdentity}{"\n"}'
+```
+
+Expect two `Running` pods, and the lease held by one of them. Delete the holder: another pod takes
+the lease once it expires, in about 15 seconds.
+
+Scope the manager to one namespace:
+
+```bash
+kubectl --context kind-<name> create namespace osrm-b
+bin/helm --kube-context kind-<name> upgrade osrm-operator charts/chart -n osrm-operator-system \
+  --reuse-values --wait --set manager.replicas=1 --set watchNamespace=osrm-a
+```
+
+Expect:
+
+- The manager args include `--watch-namespace=osrm-a`.
+- The ClusterRole `osrm-operator-manager-role` is gone. A Role and RoleBinding of that name are in
+  `osrm-a`, and a ClusterRole `osrm-operator-cluster-reads` covers StorageClasses and
+  VolumeSnapshotClasses.
+- A new OSRMDataset in `osrm-a` (section 3's, with another name) reaches `Succeeded`.
+- The same OSRMDataset in `osrm-b` gets no status, no PVC and no Job.
+- Section 5 finds no `forbidden`.
+
+Uninstall:
+
+```bash
+bin/helm --kube-context kind-<name> uninstall osrm-operator -n osrm-operator-system
+kubectl --context kind-<name> get clusterrole,clusterrolebinding -o name | grep osrm-operator
+kubectl --context kind-<name> get role,rolebinding -A -o name | grep osrm-operator
+kubectl --context kind-<name> -n osrm-operator-system get all,lease
+kubectl --context kind-<name> get crd | grep osrm
+```
+
+Expect:
+
+- Helm lists the two CRDs as kept.
+- No ClusterRole, Role or binding of the release is left. Namespace `osrm-operator-system` holds
+  only the leader-election Lease, which the manager created, not Helm.
+- Both CRDs are still there, with every OSRMDataset and OSRMDeployment.
+
+Reinstall with the `bin/helm ... install` command at the top of this section. Expect the existing
+OSRMDeployment to stay `READY=True`.
+
 ## 5. Check for RBAC gaps
 
 ```bash
@@ -581,7 +659,7 @@ kubectl --context kind-<name> -n osrm-operator-system logs deploy/osrm-operator-
 ## 6. Static scans
 
 ```bash
-make kube-linter     # lints the install bundle + the controller-generated Job/PVC/Snapshot (via hack/render)
+make kube-linter     # lints the install bundle, the rendered Helm chart (both modes) + the controller-generated Job/PVC/Snapshot (via hack/render)
 make trivy-scan      # Go-dependency vulnerabilities (expects `trivy` on PATH)
 ```
 
@@ -611,7 +689,7 @@ trivial — no in-cluster debug images needed.
    ```
 
 3. **Debug.**
-   - **VS Code / Cursor:** add a Go launch configuration for `cmd/main.go` with
+   - **VS Code / Cursor:** add a Go launch configuration for the `cmd` package with
      `"env": {"KUBECONFIG": "${userHome}/.kube/kind-<name>.yaml"}` (`.vscode/` is gitignored),
      set breakpoints (reconcile entry points: `internal/controller/*_controller.go` `Reconcile`,
      or any handler's `Reconcile`), and hit F5. Trigger the code path with `kubectl apply` on a
@@ -619,7 +697,7 @@ trivial — no in-cluster debug images needed.
    - **Plain Delve:**
 
      ```sh
-     KUBECONFIG=~/.kube/kind-<name>.yaml dlv debug ./cmd/main.go
+     KUBECONFIG=~/.kube/kind-<name>.yaml dlv debug ./cmd
      (dlv) break internal/controller/osrmdeployment_controller.go:123
      (dlv) continue
      ```

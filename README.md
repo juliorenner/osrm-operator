@@ -54,6 +54,23 @@ flowchart TD
     Serving -->|restores per-pod from| Snapshot
 ```
 
+## Install with Helm
+
+The chart in [`charts/chart`](./charts/chart) installs the CRDs, RBAC, the manager and its metrics
+Service. Install the snapshot stack first (see the quickstart below): the chart does not include it.
+
+```bash
+helm install osrm-operator ./charts/chart \
+  --namespace osrm-operator-system --create-namespace \
+  --set manager.image.repository=<registry>/osrm-operator \
+  --set manager.image.tag=<tag>
+```
+
+No image or chart is published yet: build and push the image with
+`make docker-build docker-push IMG=<registry>/osrm-operator:<tag>`. Set `watchNamespace=<ns>` to
+reconcile one namespace only. `helm uninstall` keeps the CRDs and your resources. The
+[chart README](./charts/chart/README.md) lists the values and the upgrade and uninstall behaviour.
+
 ## Quickstart (local Kind)
 
 Prerequisites: [kind](https://kind.sigs.k8s.io/), Docker, and `kubectl`.
