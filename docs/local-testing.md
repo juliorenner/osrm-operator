@@ -183,9 +183,14 @@ before starting: the deadline drops to 360s, and the edit only rolls the serving
 ```bash
 kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
   -p '{"spec":{"serving":{"startupDeadlineSeconds":60}}}'
-kubectl --context kind-<name> get deploy osrmdeployment-sample \
-  -o jsonpath='{.spec.progressDeadlineSeconds}{"\n"}'   # 360
+# the patch only writes the CR: wait for the operator to apply it, then for the pods to roll
+until [ "$(kubectl --context kind-<name> get deploy osrmdeployment-sample \
+    -o jsonpath='{.spec.progressDeadlineSeconds}')" = "360" ]; do sleep 1; done
+kubectl --context kind-<name> rollout status deploy/osrmdeployment-sample --timeout=10m
 ```
+
+Start the swap only after that rollout has finished, or the two rollouts overlap and the deadline
+that fires may be the old one.
 
 Patching the live Deployment instead does **not** work: the next server-side apply restores it.
 
