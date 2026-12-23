@@ -1225,14 +1225,14 @@ namespace, on 2026-10-19.
 Queried 2026-11-04 against a live seven-region OSRM deployment via its Prometheus. This is **not** a
 deployment of this operator — it is a hand-rolled deployment of the same workload — so it
 establishes the shape of the problem and real sizing practice, not this operator's own behaviour.
-That Prometheus holds a production and a staging copy; every figure is filtered to
-`routific_env="production"` (14 pods, 2 per region, 7 nodes). Including the staging copy moved each
-ratio by under 3%, but the filter is what the figures above are taken from.
+That Prometheus holds a production and a staging copy; every figure is filtered to the production
+copy. Including the staging copy moved each ratio by under 3%, but the filter is what the figures
+above are taken from.
 
 | Check | Query | Result |
 | --- | --- | --- |
 | Peak working set per region | `max by (region) (container_memory_working_set_bytes{…})` | 1.84 GiB (central-america) to 53.07 GiB (asia) |
-| Dataset size per region | `max by (region) (kubelet_volume_stats_used_bytes{persistentvolumeclaim=~"osrm-map-.+"})` | 3.46 GiB to 95.28 GiB — a **28× span** |
+| Dataset size per region | `max by (region) (kubelet_volume_stats_used_bytes{…})` | 3.46 GiB to 95.28 GiB — a **28× span** |
 | **Working set ÷ dataset size** | the two above, per region | **0.421–0.573, mean 0.515.** The basis for the `0.6` coefficient |
 | Configured memory request | `max by (region) (kube_pod_container_resource_requests{resource="memory"})` | 0.45–0.75 × dataset size, mean 0.58 — hand-set practice brackets `0.6` |
 | Same-region pods per node | `max by (region) (count by (node, region) (…))` | **1 for every region** — no same-region co-location |
