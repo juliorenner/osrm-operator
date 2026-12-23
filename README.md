@@ -41,9 +41,8 @@ flowchart TD
     dep -->|owns| serving
     ds -->|owns| build
 
-    subgraph build [Build]
+    subgraph build [Build, runs once]
         job[Compile Job] -->|writes| pvc[(Build volume<br/>temporary)]
-        pvc -->|snapshot| snap[(VolumeSnapshot)]
     end
 
     subgraph serving [Serving]
@@ -52,6 +51,7 @@ flowchart TD
         pdb[Disruption budget<br/>optional] -.->|protects| pods
     end
 
+    pvc -->|snapshot| snap[(VolumeSnapshot<br/>compiled data)]
     pods -->|each pod restores from| snap
 ```
 
