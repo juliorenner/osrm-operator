@@ -738,6 +738,47 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			}
 		})
 
+		It("should default startupDeadlineSeconds to 40 minutes", func() {
+			deployment := newDeployment("startup-deadline-default")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			fetched := &osrmv1alpha1.OSRMDeployment{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deployment), fetched)).To(Succeed())
+			Expect(fetched.Spec.Serving.StartupDeadlineSeconds).To(Equal(ptr.To(int32(2400))))
+		})
+
+		It("should reject a startupDeadlineSeconds outside 60 to 21600", func() {
+			for _, seconds := range []int32{0, 59, 21601} {
+				deployment := newDeployment(fmt.Sprintf("startup-deadline-%d", seconds))
+				deployment.Spec.Serving.StartupDeadlineSeconds = ptr.To(seconds)
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "seconds=%d", seconds)
+				Expect(err.Error()).To(ContainSubstring("startupDeadlineSeconds"), "seconds=%d", seconds)
+			}
+		})
+
+		It("should accept the startupDeadlineSeconds bounds and an update", func() {
+			for _, seconds := range []int32{60, 21600} {
+				deployment := newDeployment(fmt.Sprintf("startup-deadline-%d", seconds))
+				deployment.Spec.Serving.StartupDeadlineSeconds = ptr.To(seconds)
+				Expect(k8sClient.Create(ctx, deployment)).To(Succeed(), "seconds=%d", seconds)
+				DeferCleanup(func() {
+					Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+				})
+			}
+
+			fetched := &osrmv1alpha1.OSRMDeployment{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "startup-deadline-60", Namespace: "default"},
+				fetched)).To(Succeed())
+			fetched.Spec.Serving.StartupDeadlineSeconds = ptr.To(int32(3600))
+			Expect(k8sClient.Update(ctx, fetched)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fetched), fetched)).To(Succeed())
+			Expect(fetched.Spec.Serving.StartupDeadlineSeconds).To(Equal(ptr.To(int32(3600))))
+		})
+
 		It("should reject a malformed priorityClassName", func() {
 			deployment := newDeployment("bad-priority-class")
 			deployment.Spec.Serving.PriorityClassName = "Bad_Name"

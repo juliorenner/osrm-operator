@@ -269,6 +269,19 @@ type ServingSpec struct {
 	// +optional
 	LoadMode string `json:"loadMode,omitempty"`
 
+	// StartupDeadlineSeconds is how long a new serving pod may take to start
+	// answering requests: to restore its disk from the dataset's snapshot and
+	// load the dataset. A pod that is still not answering when it runs out is
+	// restarted, and the rollout that created it is reported as stalled a few
+	// minutes later. Defaults to 2400 (40 minutes); raise it for datasets
+	// large enough to need longer. Serving config, like loadMode: an edit
+	// rolls the serving Deployment in place, never a rebuild or dataset swap.
+	// +kubebuilder:validation:Minimum=60
+	// +kubebuilder:validation:Maximum=21600
+	// +kubebuilder:default=2400
+	// +optional
+	StartupDeadlineSeconds *int32 `json:"startupDeadlineSeconds,omitempty"`
+
 	// ExtraArgs are additional osrm-routed command-line arguments, passed
 	// through as given (for example ["--max-table-size", "8000"] to raise the
 	// default cap of 100 coordinates per table request). They are placed

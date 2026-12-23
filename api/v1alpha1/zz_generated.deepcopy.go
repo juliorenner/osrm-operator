@@ -441,6 +441,11 @@ func (in *ServingSpec) DeepCopyInto(out *ServingSpec) {
 		*out = new(ComputeResources)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.StartupDeadlineSeconds != nil {
+		in, out := &in.StartupDeadlineSeconds, &out.StartupDeadlineSeconds
+		*out = new(int32)
+		**out = **in
+	}
 	if in.ExtraArgs != nil {
 		in, out := &in.ExtraArgs, &out.ExtraArgs
 		*out = make([]string, len(*in))

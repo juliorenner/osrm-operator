@@ -149,19 +149,46 @@ func TestBuildServingDeploymentProbes(t *testing.T) {
 		}
 	}
 
-	// The startup window must cover dataset load plus lazy snapshot hydration:
-	// 2s * 900 ≈ a 30-minute ceiling, with a short period so a fast load is
-	// noticed within seconds, not on a 10s tick.
 	checkHTTPGet(t, "startup", c.StartupProbe)
-	if c.StartupProbe.PeriodSeconds != 2 {
-		t.Errorf("startup periodSeconds = %d, want 2", c.StartupProbe.PeriodSeconds)
-	}
-	if c.StartupProbe.FailureThreshold != 900 {
-		t.Errorf("startup failureThreshold = %d, want 900", c.StartupProbe.FailureThreshold)
-	}
-
 	checkHTTPGet(t, "readiness", c.ReadinessProbe)
 	checkHTTPGet(t, "liveness", c.LivenessProbe)
+}
+
+// The startup window must cover dataset load plus lazy snapshot hydration, so it
+// comes from spec.serving.startupDeadlineSeconds and defaults to 40 minutes. The
+// period stays 2s so a fast load is noticed within seconds, not on a 10s tick; the
+// failure threshold is the window in whole periods, rounded up so the pod never gets
+// less time than asked for.
+func TestBuildServingDeploymentStartupProbeWindow(t *testing.T) {
+	tests := []struct {
+		name          string
+		deadline      *int32
+		wantThreshold int32
+	}{
+		{"unset defaults to 40 minutes", nil, 1200},
+		{"one hour", ptr.To(int32(3600)), 1800},
+		{"the minimum", ptr.To(int32(60)), 30},
+		{"the maximum", ptr.To(int32(21600)), 10800},
+		{"an odd window rounds up to a whole period", ptr.To(int32(61)), 31},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dep := newDeployment()
+			dep.Spec.Serving.StartupDeadlineSeconds = tt.deadline
+
+			probe := servingContainerOf(t, buildDeployment(t, dep, newBuiltDataset())).StartupProbe
+			if probe == nil {
+				t.Fatal("startup probe must be set")
+			}
+			if probe.PeriodSeconds != 2 {
+				t.Errorf("startup periodSeconds = %d, want 2", probe.PeriodSeconds)
+			}
+			if probe.FailureThreshold != tt.wantThreshold {
+				t.Errorf("startup failureThreshold = %d, want %d", probe.FailureThreshold, tt.wantThreshold)
+			}
+		})
+	}
 }
 
 // The serve command takes --algorithm from the DATASET (the effective value, never

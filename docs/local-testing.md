@@ -176,16 +176,18 @@ section is about proving the operator acts on it without losing a serving pod.
 Run this on a Kind cluster **dedicated to this exercise**, not a shared dev cluster: it taints every
 node, which would disrupt anything else running there.
 
-**Shorten the deadline first.** The progress deadline is derived from the startup-probe ceiling
-(`servingProgressDeadlineSeconds` in `internal/serving/utils.go`), so a real attempt takes ~35
-minutes. For a dev build only, drop `startupProbeFailureThreshold` to something like `30` (≈1 min
-ceiling at the 2s period) and redeploy. Patching the live Deployment instead does **not** work — the next
-server-side apply restores it. Revert the constant before committing.
+**Shorten the deadline first.** The progress deadline is the startup window plus 300s, and the
+window defaults to 40 minutes, so a real attempt takes ~45 minutes. Set the window to its minimum
+before starting: the deadline drops to 360s, and the edit only rolls the serving pods.
 
 ```bash
-# after editing internal/serving/utils.go
-make kind-deploy DEV_KIND_CLUSTER=<slice-3-cluster>
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"serving":{"startupDeadlineSeconds":60}}}'
+kubectl --context kind-<name> get deploy osrmdeployment-sample \
+  -o jsonpath='{.spec.progressDeadlineSeconds}{"\n"}'   # 360
 ```
+
+Patching the live Deployment instead does **not** work: the next server-side apply restores it.
 
 **The operator has to be frozen for this.** A small region compiles in seconds, so the operator
 repoints the pod template the instant the dataset goes Ready — there is no window in which to remove
@@ -660,6 +662,38 @@ Expect:
 
 Reinstall with the `bin/helm ... install` command at the top of this section. Expect the existing
 OSRMDeployment to stay `READY=True`.
+
+## 4h. Exercise it — startup window
+
+`spec.serving.startupDeadlineSeconds` sets how long a new serving pod may take to restore its disk
+and load the dataset. It is serving config: an edit rolls the pods in place. The probe period stays
+2s; the failure threshold is the window in 2s periods, rounded up. The Deployment's progress
+deadline is the window plus 300s.
+
+Run it on a `europe/monaco` OSRMDeployment that is `READY=True` (section 4b).
+
+```bash
+show() {
+  kubectl --context kind-<name> get deploy osrmdeployment-sample -o jsonpath='{.spec.template.spec.containers[0].startupProbe.periodSeconds} {.spec.template.spec.containers[0].startupProbe.failureThreshold} {.spec.progressDeadlineSeconds}{"\n"}'
+}
+
+# Unset: the API server stores the 2400s default.
+kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample \
+  -o jsonpath='{.spec.serving.startupDeadlineSeconds}{"\n"}'   # 2400
+show                                                              # 2 1200 2700
+
+# Set: one hour. The pods roll in place.
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"serving":{"startupDeadlineSeconds":3600}}}'
+show                                                              # 2 1800 3900
+kubectl --context kind-<name> rollout status deploy/osrmdeployment-sample
+
+# Out of bounds: rejected at admission.
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"serving":{"startupDeadlineSeconds":59}}}'      # should be greater than or equal to 60
+```
+
+Expect no new OSRMDataset and `DATASETUPTODATE=True` throughout.
 
 ## 5. Check for RBAC gaps
 

@@ -1460,6 +1460,20 @@ spec:
                     - message: memory request must not exceed memory limit
                       rule: '!has(self.requests) || !has(self.limits) || !has(self.requests.memory)
                         || !has(self.limits.memory) || !quantity(string(self.limits.memory)).isLessThan(quantity(string(self.requests.memory)))'
+                  startupDeadlineSeconds:
+                    default: 2400
+                    description: |-
+                      StartupDeadlineSeconds is how long a new serving pod may take to start
+                      answering requests: to restore its disk from the dataset's snapshot and
+                      load the dataset. A pod that is still not answering when it runs out is
+                      restarted, and the rollout that created it is reported as stalled a few
+                      minutes later. Defaults to 2400 (40 minutes); raise it for datasets
+                      large enough to need longer. Serving config, like loadMode: an edit
+                      rolls the serving Deployment in place, never a rebuild or dataset swap.
+                    format: int32
+                    maximum: 21600
+                    minimum: 60
+                    type: integer
                   tolerations:
                     description: |-
                       Tolerations lets the serving pods schedule onto matching tainted nodes,
