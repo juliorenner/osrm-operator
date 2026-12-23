@@ -54,12 +54,13 @@ const (
 
 	// The startup window must cover dataset load PLUS lazy snapshot hydration —
 	// restored cloud disks pull blocks on first read at ~50-100 MB/s — so the
-	// ceiling is generous. The period is short because the kubelet notices a
+	// ceiling is generous: 2s * 1200 = 40 minutes. A continent-sized dataset
+	// needs tens of minutes for the load alone. The period is short because the kubelet notices a
 	// started server only on the next tick, and a tick costs one refused
 	// connection while the server is still loading. Liveness and readiness only
 	// run after startup passes and use modest defaults.
 	startupProbePeriodSeconds    int32 = 2
-	startupProbeFailureThreshold int32 = 900
+	startupProbeFailureThreshold int32 = 1200
 	probePeriodSeconds           int32 = 10
 	probeFailureThreshold        int32 = 3
 )

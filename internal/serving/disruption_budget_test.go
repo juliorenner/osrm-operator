@@ -71,9 +71,9 @@ func TestBuildServingDisruptionBudgetSelectsExactlyTheServingPods(t *testing.T) 
 
 // Unhealthy serving pods must stay evictable. The API default,
 // IfHealthyBudget, counts a pod that is not ready yet against the budget, and a
-// serving pod is deliberately unready for up to the 30-minute startup window while it
+// serving pod is deliberately unready for as long as the startup probe allows while it
 // restores its snapshot and loads the graph — so a node drain overlapping any rollout
-// would block for half an hour per pod that carries no traffic anyway.
+// would block for that whole window per pod that carries no traffic anyway.
 func TestBuildServingDisruptionBudgetAlwaysAllowsUnhealthyEviction(t *testing.T) {
 	dep := newDeployment()
 	enableDisruptionBudget(dep)

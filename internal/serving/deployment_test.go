@@ -49,7 +49,7 @@ func TestBuildServingDeploymentReplicasAndStrategy(t *testing.T) {
 // already-garbage-collected snapshot (operator rollback is a spec edit that rebuilds
 // desired state, so retained ReplicaSets serve no purpose). The progress deadline must
 // be explicit and clear the startup-probe ceiling — the 600s API default is far below
-// the ~30-minute startup window, so every healthy swap would be stamped
+// the 40-minute startup window, so every healthy swap would be stamped
 // ProgressDeadlineExceeded.
 func TestBuildServingDeploymentRolloutMechanics(t *testing.T) {
 	obj := buildDeployment(t, newDeployment(), newBuiltDataset())
@@ -58,9 +58,9 @@ func TestBuildServingDeploymentRolloutMechanics(t *testing.T) {
 		t.Errorf("revisionHistoryLimit = %v, want 0", obj.Spec.RevisionHistoryLimit)
 	}
 
-	// Ceiling spelled with the same literals the probe test pins (10s * 180), so a
+	// Ceiling spelled with the same literals the probe test pins (2s * 1200), so a
 	// probe change that silently outgrows the deadline fails here.
-	const startupCeilingSeconds = int32(10 * 180)
+	const startupCeilingSeconds = int32(2 * 1200)
 	if servingProgressDeadlineSeconds < startupCeilingSeconds {
 		t.Errorf("servingProgressDeadlineSeconds = %d, want >= startup-probe ceiling %d",
 			servingProgressDeadlineSeconds, startupCeilingSeconds)

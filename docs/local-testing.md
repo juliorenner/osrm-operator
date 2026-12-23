@@ -177,9 +177,9 @@ Run this on a Kind cluster **dedicated to this exercise**, not a shared dev clus
 node, which would disrupt anything else running there.
 
 **Shorten the deadline first.** The progress deadline is derived from the startup-probe ceiling
-(`servingProgressDeadlineSeconds` in `internal/serving/utils.go`), so a real attempt takes ~35
-minutes. For a dev build only, drop `startupProbeFailureThreshold` to something like `30` (≈1 min
-ceiling at the 2s period) and redeploy. Patching the live Deployment instead does **not** work — the next
+(`servingProgressDeadlineSeconds` in `internal/serving/deployment.go`), so a real attempt takes ~45
+minutes. For a dev build only, drop `startupProbeFailureThreshold` in `internal/serving/pod_spec.go`
+to something like `30` (≈1 min ceiling at the 2s period) and redeploy. Patching the live Deployment instead does **not** work — the next
 server-side apply restores it. Revert the constant before committing.
 
 ```bash
@@ -511,7 +511,7 @@ TOKEN=$(kubectl --context kind-<name> -n osrm-operator-system create token metri
 
 Four hours covers sections 4 to 4b. Section 4c runs on its own cluster, where this token does not
 authenticate: run the same three commands there, with that cluster's context. Four hours also covers
-4c's 35-minute progress deadline. An expired token shows as a 401: create a new one.
+4c's 45-minute progress deadline. An expired token shows as a 401: create a new one.
 
 Scrape through a port-forward. The certificate is self-signed, so `curl` needs `-k`:
 
