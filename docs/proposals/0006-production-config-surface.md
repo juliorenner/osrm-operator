@@ -571,8 +571,8 @@ three pods of *different* regions. Node capacity was not measured (see the
 but a second `asia` pod needs a further 57 GiB (0.6 × its dataset) on a node that already holds
 other regions, which on a commonly sized node does not fit.
 
-**For the small regions it does not hold.** Two `central-america` pods at 2 GiB each fit on any node
-with room to spare. There, the soft anti-affinity is the only thing separating them —
+**For the small regions it does not hold.** Two `central-america` pods at about 2 GiB each (0.6 × the
+dataset) fit on any node with room to spare. There, the soft anti-affinity is the only thing separating them —
 which is the real reason rule 9 exists, and why the request is not a substitute for it.
 
 **2. Different-region co-location is good and must stay possible.** Those 2–3 pods per node are how
