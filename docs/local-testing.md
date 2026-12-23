@@ -690,6 +690,9 @@ show                                                              # 2 1200 2700
 # Set: one hour. The pods roll in place.
 kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
   -p '{"spec":{"serving":{"startupDeadlineSeconds":3600}}}'
+# the patch only writes the CR: wait for the operator to apply it before reading
+until [ "$(kubectl --context kind-<name> get deploy osrmdeployment-sample \
+    -o jsonpath='{.spec.progressDeadlineSeconds}')" = "3900" ]; do sleep 1; done
 show                                                              # 2 1800 3900
 kubectl --context kind-<name> rollout status deploy/osrmdeployment-sample
 

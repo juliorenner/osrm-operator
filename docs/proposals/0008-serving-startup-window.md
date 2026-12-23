@@ -32,6 +32,7 @@
 - [Compatibility and rollout](#compatibility-and-rollout)
 - [Alternatives considered](#alternatives-considered)
 - [Impact on earlier proposals and the ADRs](#impact-on-earlier-proposals-and-the-adrs)
+- [Open questions and future work](#open-questions-and-future-work)
 - [Verification record](#verification-record)
 
 ## Motivation
@@ -101,6 +102,9 @@ Deployment is not progressing" on `Ready`, and a swap is reverted (`SwapFailed`)
 
 Each row is a unit test on the generated Deployment. The bounds and the default are envtest specs.
 
+There is no scenario table of conditions and events: the reconcile pass and the status are
+unchanged, so no new reconcile test is needed.
+
 ## Compatibility and rollout
 
 - Additive field; old objects read the 2400 default.
@@ -123,6 +127,11 @@ Each row is a unit test on the generated Deployment. The bounds and the default 
   `startupDeadlineSeconds: 1800`. The default is 40 minutes, and the deadline 45.
 - ADR-0011: the field rides the existing server-side apply of the Deployment. No new owned field.
 - No RBAC change.
+
+## Open questions and future work
+
+None open. Sizing the window automatically from the dataset is a non-goal here; it would need a
+measured dataset size, which is proposal 0006's open question.
 
 ## Verification record
 
