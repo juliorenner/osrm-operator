@@ -40,6 +40,35 @@ No image is published yet. Build and push one with `make docker-build docker-pus
 | `networkPolicy.enabled` | `false` | Allow ingress to the metrics port only from namespaces labelled `metrics: enabled`. |
 | `certManager.enabled` | `false` | Not supported yet: the chart creates no Certificate, so leave it `false`. |
 
+## What the chart installs
+
+A default install creates 12 objects. The rest appear only when you turn a value on.
+
+| Object | Installed when | Why |
+| --- | --- | --- |
+| Deployment, ServiceAccount | always | The manager. |
+| 2 CRDs | `crd.enabled` (default) | OSRMDataset and OSRMDeployment. |
+| `manager-role` and its binding | always | What the manager reads and writes. A ClusterRole, or a Role in `watchNamespace`. |
+| `leader-election-role` and its binding | always | A Role in the release namespace for the Lease that lets only one manager pod reconcile. |
+| `cluster-reads` and its binding | `watchNamespace` is set | StorageClasses and VolumeSnapshotClasses have no namespace, so a Role cannot grant them. |
+| metrics Service | `metrics.enabled` (default) | A ClusterIP Service: reachable inside the cluster only. The chart has no value that makes it a LoadBalancer or NodePort. |
+| `metrics-auth-role` and its binding | `metrics.secure` (default) | Lets the manager check the token and the permission of whoever scrapes `/metrics`. |
+| `metrics-reader` | `metrics.secure` (default) | Bound to nothing. Bind it to your Prometheus ServiceAccount to let it scrape. |
+| 6 admin, editor and viewer roles | `rbac.helpers.enabled` | For people, not for the manager: roles a cluster admin can bind to give a user access to the two kinds. |
+| ServiceMonitor | `prometheus.enabled` | Scraping by prometheus-operator. |
+| NetworkPolicy | `networkPolicy.enabled` | Limits who reaches the metrics port. |
+
+Leader election is on by default (`--leader-elect` in `manager.args`). With one replica it still
+matters: during an upgrade the old and the new pod run together for a moment, and only the lease
+holder reconciles.
+
+`manager.enabled=false` installs the CRDs and RBAC without the manager. Use it to run the manager
+from your machine against the cluster (`make run`), or to keep the CRDs in a release of their own.
+
+`values.schema.json` makes Helm reject two mistakes that would otherwise fail late or silently: a
+`watchNamespace` that is not a valid namespace name, and a disabled ServiceAccount with no `name`.
+It does not describe every value.
+
 ## Upgrade and uninstall
 
 - `helm upgrade` applies CRD changes: the CRDs are templates, not files under `crds/`.
