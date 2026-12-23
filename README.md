@@ -141,7 +141,7 @@ Notes on the steps:
    `csi-hostpath-snapclass` VolumeSnapshotClass.
 3. Run `kind-deploy` again (not `kind-redeploy`) whenever CRDs or RBAC change.
 4. `sourceDate` is a Geofabrik dated snapshot (`YYMMDD`). Daily files stay about a week,
-   first-of-month files a few months: pick one on the [Monaco page](https://download.geofabrik.de/europe/monaco.html).
+   first-of-month files a few months, 1 January files for years: pick one on the [Monaco page](https://download.geofabrik.de/europe/monaco.html).
    To follow upstream instead, see [runbook 4d](./docs/local-testing.md).
 5. The operator builds an `OSRMDataset`, then rolls out the pods. `Ready=True` means it serves traffic.
 6. The Service has the resource's name (`status.serviceName`) and listens on port 80.
