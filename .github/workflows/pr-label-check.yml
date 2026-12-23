@@ -25,5 +25,5 @@ jobs:
         with:
           mode: minimum
           count: 1
-          labels: "feature, fix, bugfix, bug, docs, refactor, chore"
-          message: "This PR needs at least one release-drafter category label: `feature`, `fix`, `bugfix`, `bug`, `docs`, `refactor`, or `chore`."
+          labels: "breaking, feature, fix, bugfix, bug, docs, refactor, chore"
+          message: "This PR needs at least one release-drafter category label: `breaking`, `feature`, `fix`, `bugfix`, `bug`, `docs`, `refactor`, or `chore`."

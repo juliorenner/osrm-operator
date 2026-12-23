@@ -1,0 +1,128 @@
+name: Release
+
+# Publishes the manager image and the Helm chart to ghcr.io for one version.
+#
+# Runs when a GitHub release is published, not on a tag push. Release Drafter keeps
+# a draft release up to date on every push to main; cutting a release means
+# publishing that draft with a vX.Y.Z tag. Publishing creates the tag and fires this
+# event once, so the release notes, the tag and the artifacts always go together.
+# A bare tag push with no release publishes nothing.
+#
+# The version is the tag without its leading v: tag v0.2.0 publishes
+#   ghcr.io/juliorenner/osrm-operator:0.2.0
+#   oci://ghcr.io/juliorenner/charts/osrm-operator, chart version 0.2.0
+# The chart's version and appVersion are both set from the tag, and its image tag
+# defaults to appVersion, so a default install of chart 0.2.0 runs image 0.2.0.
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+# Never cancel a publish halfway: a cancelled run could leave the image pushed and
+# the chart not.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish image and chart
+    runs-on: ubuntu-latest
+    permissions:
+      # write: the job attaches the chart and the install bundle to the release.
+      contents: write
+      packages: write
+    env:
+      IMAGE: ghcr.io/juliorenner/osrm-operator
+      CHART_REGISTRY: oci://ghcr.io/juliorenner/charts
+    steps:
+      # Fails before any build when the release was tagged with something that is
+      # not a version: Helm needs SemVer, and the image tag must match the chart.
+      - name: Read the version from the release tag
+        id: version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          # Strict SemVer, as Helm checks it: no leading zeros, and no "+build"
+          # part, which an image tag cannot hold.
+          num='(0|[1-9][0-9]*)'
+          pre="(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          if ! printf '%s\n' "$TAG" | grep -Eq "^v${num}\.${num}\.${num}(-${pre}(\.${pre})*)?\$"; then
+            echo "::error::Release tag '$TAG' is not a SemVer tag of the form vX.Y.Z"
+            exit 1
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      # The release event checks out the release tag.
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      # For `make helm-bin`, which go-installs the Helm version the Makefile pins.
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      # The Dockerfile builds the binary on the target platform, so the arm64 image
+      # builds under emulation.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The image goes first: the chart must never point at an image that is not there.
+      - name: Build and push the manager image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Install Helm
+        run: make helm-bin
+
+      - name: Package and push the chart
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bin/helm package charts/chart --version "$VERSION" --app-version "$VERSION" \
+            --destination "$RUNNER_TEMP/chart"
+          printf '%s' "$REGISTRY_TOKEN" | bin/helm registry login ghcr.io \
+            --username "$REGISTRY_USER" --password-stdin
+          bin/helm push "$RUNNER_TEMP/chart/osrm-operator-$VERSION.tgz" "$CHART_REGISTRY"
+
+      # The same install without Helm: one YAML with the CRDs, RBAC and the manager,
+      # pointing at the image pushed above.
+      - name: Build the kubectl install bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make build-installer IMG="$IMAGE:$VERSION"
+
+      - name: Attach the chart and the install bundle to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release upload "$TAG" --clobber \
+            "$RUNNER_TEMP/chart/osrm-operator-$VERSION.tgz" dist/install.yaml

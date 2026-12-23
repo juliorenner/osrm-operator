@@ -56,20 +56,20 @@ flowchart TD
 
 ## Install with Helm
 
-The chart in [`charts/chart`](./charts/chart) installs the CRDs, RBAC, the manager and its metrics
-Service. Install the snapshot stack first (see the quickstart below): the chart does not include it.
+The chart installs the CRDs, RBAC, the manager and its metrics Service. Install the snapshot stack
+first (see the quickstart below): the chart does not include it.
 
 ```bash
-helm install osrm-operator ./charts/chart \
-  --namespace osrm-operator-system --create-namespace \
-  --set manager.image.repository=<registry>/osrm-operator \
-  --set manager.image.tag=<tag>
+helm install osrm-operator oci://ghcr.io/juliorenner/charts/osrm-operator --version <version> \
+  --namespace osrm-operator-system --create-namespace
 ```
 
-No image or chart is published yet: build and push the image with
-`make docker-build docker-push IMG=<registry>/osrm-operator:<tag>`. Set `watchNamespace=<ns>` to
-reconcile one namespace only. `helm uninstall` keeps the CRDs and your resources. The
-[chart README](./charts/chart/README.md) lists the values and the upgrade and uninstall behaviour.
+`<version>` is a [release](https://github.com/juliorenner/osrm-operator/releases) without its `v`
+(release `v0.2.0` is chart `0.2.0`). The chart runs the manager image of the same version,
+`ghcr.io/juliorenner/osrm-operator:<version>`. Set `watchNamespace=<ns>` to reconcile one namespace
+only. `helm uninstall` keeps the CRDs and your resources. The
+[chart README](./charts/chart/README.md) lists the values, the upgrade and uninstall behaviour, how
+to install from a checkout of [`charts/chart`](./charts/chart), and how to cut a release.
 
 ## Quickstart (local Kind)
 

@@ -14,19 +14,28 @@ give each release its own namespace and its own `watchNamespace`; set `crd.enabl
 but one.
 
 ```bash
+helm install osrm-operator oci://ghcr.io/juliorenner/charts/osrm-operator --version <version> \
+  --namespace osrm-operator-system --create-namespace
+```
+
+`<version>` is a release without its `v`: release `v0.2.0` is chart `0.2.0`. The chart runs the
+manager image of the same version, `ghcr.io/juliorenner/osrm-operator:<version>`.
+
+To install from a checkout instead, with an image you built and pushed
+(`make docker-build docker-push IMG=<registry>/osrm-operator:<tag>`):
+
+```bash
 helm install osrm-operator ./charts/chart \
   --namespace osrm-operator-system --create-namespace \
   --set manager.image.repository=<registry>/osrm-operator \
   --set manager.image.tag=<tag>
 ```
 
-No image is published yet. Build and push one with `make docker-build docker-push IMG=...`.
-
 ## Values
 
 | Value | Default | What it does |
 | --- | --- | --- |
-| `manager.image.repository`, `manager.image.tag` | `controller`, `Chart.appVersion` | The manager image. The default is a placeholder: set both. |
+| `manager.image.repository`, `manager.image.tag` | `ghcr.io/juliorenner/osrm-operator`, `Chart.appVersion` | The manager image. The default is the published image of the chart's version. |
 | `manager.replicas` | `1` | Manager pods. Only the leader reconciles; the others wait for the lease. |
 | `manager.args` | `[--leader-elect]` | Extra manager flags. Keep `--leader-elect` when `replicas` > 1. |
 | `manager.resources` | 10m/64Mi requests, 500m/128Mi limits | Manager CPU and memory. |
@@ -86,12 +95,14 @@ manager rules or `cluster-reads` no longer match `config/`. Then re-run the plug
 and restore these hand edits, which the regenerate overwrites:
 
 - `values.yaml`: `watchNamespace` and its comment, in place of `rbac.namespaced`; the
-  `certManager` comment.
+  `certManager` comment; `manager.image.repository` is `ghcr.io/juliorenner/osrm-operator` and
+  its comment, in place of the placeholder `controller`.
 - `templates/_helpers.tpl`: `serviceAccountName` tests `eq .Values.serviceAccount.enabled false`.
 - `templates/manager/manager.yaml`: the `--watch-namespace` arg.
 - `templates/rbac/*.yaml`: every `.Values.rbac.namespaced` becomes `.Values.watchNamespace`, and
   the Role's namespace is `.Values.watchNamespace`, not `.Release.Namespace`.
-- `templates/NOTES.txt`: the manager and CRD lines, and the image, scope and prerequisite notes.
+- `templates/NOTES.txt`: the manager and CRD lines, the scope and prerequisite notes, and the
+  image warning, which names the published image.
 - This README, `values.schema.json` and `templates/rbac/cluster-reads.yaml` are hand-written; the
   plugin leaves them. Edit `cluster-reads.yaml` by hand when its two rules change.
 
@@ -99,4 +110,37 @@ The plugin runs `make build-installer` itself, which sets the image in
 `config/manager/kustomization.yaml`. Revert that file and the plugin's new
 `.github/workflows/test-chart.yml` before committing.
 
-Bump `version` in `Chart.yaml` on every chart change.
+Bump `version` in `Chart.yaml` on every chart change. A release overrides it: the release workflow
+packages the chart with `version` and `appVersion` taken from the release tag.
+
+## Releasing
+
+Publishing a GitHub release publishes the image and the chart.
+[`.github/workflows/release.yml`](../../.github/workflows/release.yml) does the work.
+
+Release Drafter keeps one draft release up to date on every merge to `main`
+([`.github/release-drafter.yml`](../../.github/release-drafter.yml)). The draft is the changelog:
+
+- **Notes:** one line per merged PR, grouped by its label (Breaking Changes, Features, Bug Fixes,
+  Documentation, Maintenance), then the install commands for that version.
+- **Version:** worked out from the same labels. `feature` or `breaking` raises the minor version,
+  anything else the patch version. Before v1 a breaking change does not raise the major version.
+
+To release:
+
+1. Merge everything the release needs to `main`.
+2. On GitHub, open the draft under Releases. Check the tag (`vX.Y.Z`, on `main`) and the notes. If
+   you change the tag, change the version in the install commands too. A pre-release tag such as
+   `v0.2.0-rc.1` works.
+3. Publish it. The workflow pushes `ghcr.io/juliorenner/osrm-operator:X.Y.Z` (linux/amd64 and
+   linux/arm64), then chart `X.Y.Z` to `oci://ghcr.io/juliorenner/charts/osrm-operator`. It then
+   attaches two files to the release: the chart (`osrm-operator-X.Y.Z.tgz`) and `install.yaml`,
+   the same install for `kubectl apply -f`.
+4. Check that the Release workflow run is green, then install the chart (see Install).
+
+After the first release only: both ghcr packages start private. Make `osrm-operator` and
+`charts/osrm-operator` public once, in the package settings on GitHub (Package settings, Danger
+Zone, Change visibility). Until then an install without registry credentials fails.
+
+If the run fails, re-run it from the Actions tab. The image is pushed before the chart, so a
+failed run never leaves a chart without its image.

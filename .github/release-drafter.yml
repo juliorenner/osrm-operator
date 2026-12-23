@@ -1,9 +1,54 @@
+# The draft release is named and tagged with the next version, worked out from the
+# labels of the merged PRs. Before v1 a breaking change raises the minor version;
+# move `breaking` to `major` when v1.0.0 ships.
+name-template: "v$RESOLVED_VERSION"
+tag-template: "v$RESOLVED_VERSION"
+
+version-resolver:
+  minor:
+    labels:
+      - "breaking"
+      - "feature"
+  patch:
+    labels:
+      - "fix"
+      - "bugfix"
+      - "bug"
+      - "docs"
+      - "refactor"
+      - "chore"
+  default: patch
+
 template: |
   ## What's Changed
 
   $CHANGES
 
+  ## Install
+
+  The cluster needs the VolumeSnapshot CRDs, the snapshot controller, a snapshot-capable
+  StorageClass and a VolumeSnapshotClass first.
+
+  With Helm:
+
+  ```bash
+  helm install osrm-operator oci://ghcr.io/juliorenner/charts/osrm-operator \
+    --version $RESOLVED_VERSION \
+    --namespace osrm-operator-system --create-namespace
+  ```
+
+  With kubectl:
+
+  ```bash
+  kubectl apply -f https://github.com/juliorenner/osrm-operator/releases/download/v$RESOLVED_VERSION/install.yaml
+  ```
+
+  Image: `ghcr.io/juliorenner/osrm-operator:$RESOLVED_VERSION` (linux/amd64, linux/arm64)
+
+# A PR lands in the first category whose label it carries, so `breaking` comes first.
 categories:
+  - title: "⚠️ Breaking Changes"
+    label: "breaking"
   - title: "🚀 Features"
     label: "feature"
   - title: "🐛 Bug Fixes"
