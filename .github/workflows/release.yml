@@ -43,8 +43,12 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "::error::Release tag '$TAG' is not a version tag of the form vX.Y.Z"
+          # Strict SemVer, as Helm checks it: no leading zeros, and no "+build"
+          # part, which an image tag cannot hold.
+          num='(0|[1-9][0-9]*)'
+          pre="(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          if ! printf '%s\n' "$TAG" | grep -Eq "^v${num}\.${num}\.${num}(-${pre}(\.${pre})*)?\$"; then
+            echo "::error::Release tag '$TAG' is not a SemVer tag of the form vX.Y.Z"
             exit 1
           fi
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
