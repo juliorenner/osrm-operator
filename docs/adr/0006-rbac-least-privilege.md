@@ -40,6 +40,23 @@ actual usage when it's implemented (tracked in [issue #13](https://github.com/ju
   — caught by the Kind verification step (ADR-0007), not by unit tests.
 - Leader-election still needs core `""` events (controller-runtime writes them), so that grant stays.
 
+## Amendment (2026-12-03): one namespace, and the Helm chart
+
+The Helm chart adds a second install path and a one-namespace mode (`watchNamespace`, the manager's
+`--watch-namespace` flag). The rules above still hold. Three rules cover the new mode:
+
+- **Same rules, narrower binding.** With `watchNamespace` set, the chart grants the generated rules
+  as a Role and RoleBinding in that namespace, not a ClusterRole. The rules come from
+  `config/rbac/role.yaml` through the chart scaffold, so markers stay the one source.
+- **Cluster-scoped reads stay cluster-wide.** controller-runtime caches cluster-scoped kinds across
+  the cluster even when the cache is scoped to one namespace. So the chart keeps a small ClusterRole,
+  `cluster-reads`, for `storageclasses` and `volumesnapshotclasses` (`get`, `list`, `watch`). It is
+  hand-written: when the markers change those two rules, change it too; `make chart-drift` fails
+  until you do. The metrics auth ClusterRoles (token and access reviews) are cluster-scoped by
+  nature and stay as they are in both modes.
+- **Verify both modes.** The Kind check runs once cluster-wide and once with `watchNamespace`
+  (`docs/local-testing.md` section 4g), and both must show zero `forbidden`.
+
 ## References
 
 - `internal/controller/osrmdataset_controller.go` (`+kubebuilder:rbac` markers) → `config/rbac/role.yaml`.

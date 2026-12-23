@@ -1,0 +1,43 @@
+Thank you for installing {{ .Chart.Name }}.
+
+Your release is named {{ .Release.Name }}.
+
+{{- if .Values.manager.enabled }}
+
+The manager has been installed in namespace {{ .Release.Namespace }}.
+{{- end }}
+{{- if .Values.crd.enabled }}
+The CRDs are part of this release{{ if .Values.crd.keep }} and stay after helm uninstall{{ end }}.
+{{- end }}
+
+{{- if eq .Values.manager.image.repository "controller" }}
+
+WARNING: manager.image.repository is still the placeholder "controller". No image of
+that name exists in a registry; set manager.image.repository and manager.image.tag to
+the manager image you built and pushed.
+{{- end }}
+
+{{- if not .Values.manager.enabled }}
+
+No manager is installed: manager.enabled is false.
+{{- else if .Values.watchNamespace }}
+
+The manager reconciles OSRM resources in namespace {{ .Values.watchNamespace }} only.
+{{- else }}
+
+The manager reconciles OSRM resources in every namespace.
+{{- end }}
+
+Prerequisite: the cluster needs the VolumeSnapshot CRDs, the snapshot controller, a
+snapshot-capable CSI StorageClass and a VolumeSnapshotClass. Without the VolumeSnapshot
+CRDs the manager cannot start.
+
+To verify the installation:
+
+  kubectl get pods -n {{ .Release.Namespace }}
+  kubectl get customresourcedefinitions
+
+To learn more about the release, try:
+
+  $ helm status {{ .Release.Name }} -n {{ .Release.Namespace }}
+  $ helm get all {{ .Release.Name }} -n {{ .Release.Namespace }}

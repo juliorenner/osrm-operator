@@ -43,3 +43,5 @@ Two rules when taking a PR to review-ready here, which override the general proc
 - Never commit the `newTag: dev` edit `make kind-deploy` makes to `config/manager/kustomization.yaml`, or the
   gitignored `dist/`.
 - Definition of done: `make manifests generate fmt vet lint test` + `make kube-linter trivy-scan`.
+- A CRD or RBAC change also needs the Helm chart regenerated (`make chart-drift` fails until it is; steps
+  in [`charts/chart/README.md`](./charts/chart/README.md)). Any chart change bumps `version` in its `Chart.yaml`.
