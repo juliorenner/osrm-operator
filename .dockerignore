@@ -6,6 +6,9 @@
 !**/*.go
 **/*_test.go
 
+# Re-include the data files the binary embeds (go:embed)
+!internal/serving/data_check_points.json
+
 # Re-include Go module files
 !go.mod
 !go.sum

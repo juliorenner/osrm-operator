@@ -31,6 +31,13 @@ const (
 	LoadModeMmap = "mmap"
 )
 
+// The values of spec.serving.dataCheck.mode.
+const (
+	DataCheckModeAuto   = "auto"
+	DataCheckModeCustom = "custom"
+	DataCheckModeOff    = "off"
+)
+
 // AlgorithmOrDefault is the algorithm the dataset was compiled for, reading an
 // empty field as "ch": an OSRMDataset created before the field existed was
 // contracted for CH, and a reader that skips API-server defaulting (a stale

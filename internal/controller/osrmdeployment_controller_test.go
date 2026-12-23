@@ -2244,6 +2244,56 @@ func TestDeployLoadModeEditRollsInPlace(t *testing.T) {
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 }
 
+func servingStartupPath(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment) string {
+	t.Helper()
+	deploy := &appsv1.Deployment{}
+	if err := c.Get(context.Background(),
+		types.NamespacedName{Name: dep.Name, Namespace: dep.Namespace}, deploy); err != nil {
+		t.Fatalf("get serving Deployment: %v", err)
+	}
+	return deploy.Spec.Template.Spec.Containers[0].StartupProbe.HTTPGet.Path
+}
+
+// A dataCheck edit is serving config, like loadMode: it moves the startup probe in
+// place and mints no dataset. With no dataCheck, a region in the built-in list gets a
+// route request; "off" brings back the plain health request.
+func TestDeployDataCheckEditRollsInPlace(t *testing.T) {
+	cases := []struct {
+		name      string
+		check     *osrmv1alpha1.DataCheckSpec
+		wantRoute bool
+	}{
+		{"unset checks a route", nil, true},
+		{"off keeps the health request", &osrmv1alpha1.DataCheckSpec{Mode: osrmv1alpha1.DataCheckModeOff}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dep, servedDS, live := servedFixture()
+			dep.Spec.Serving.DataCheck = tc.check
+
+			s := deployUnitScheme(t)
+			rec := events.NewFakeRecorder(10)
+			c := deployFakeClientBuilder(s).
+				WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, live).
+				Build()
+
+			if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			path := servingStartupPath(t, c, dep)
+			if got := strings.HasPrefix(path, "/route/v1/"); got != tc.wantRoute {
+				t.Errorf("startup path = %q, want a route request: %v", path, tc.wantRoute)
+			}
+			if n := datasetCount(t, c, dep); n != 1 {
+				t.Errorf("datasets = %d, want 1 (a dataCheck edit never mints a dataset)", n)
+			}
+			assertDeployReadyTrue(t, c, dep)
+			assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+		})
+	}
+}
+
 // An algorithm edit is dataset intent: it mints a new dataset through the ordinary
 // create-and-swap path, and until that dataset is built the pods keep serving the
 // old dataset with the old dataset's algorithm flag.

@@ -661,6 +661,52 @@ Expect:
 Reinstall with the `bin/helm ... install` command at the top of this section. Expect the existing
 OSRMDeployment to stay `READY=True`.
 
+## 4h. Exercise it — data check
+
+A new serving pod must answer a route request between two known points of its region before it
+starts ([proposal 0009](./proposals/0009-serving-data-check.md)). Three cases, on a deployment that is
+serving (section 4b, `europe/monaco`).
+
+**Default (`auto`).** The startup probe sends the built-in Monaco route; liveness and readiness keep
+the health request:
+
+```bash
+kubectl --context kind-<name> get deploy osrmdeployment-sample -o jsonpath='{.spec.template.spec.containers[0].startupProbe.httpGet.path}{"\n"}'
+# /route/v1/driving/...;...?overview=false&radiuses=2000;2000
+kubectl --context kind-<name> get deploy osrmdeployment-sample -o jsonpath='{.spec.template.spec.containers[0].readinessProbe.httpGet.path}{"\n"}'
+# /nearest/v1/healthz/0,0
+```
+
+Expect `READY=True`, and the pod `Ready` without any `Unhealthy` event.
+
+**A request the data cannot answer.** Point a custom request far outside the region (Paris):
+
+```bash
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"serving":{"dataCheck":{"mode":"custom","path":"/route/v1/driving/2.35,48.85;2.37,48.86?radiuses=2000;2000"}}}}'
+kubectl --context kind-<name> get pods -l app.kubernetes.io/instance=osrmdeployment-sample -w
+kubectl --context kind-<name> get events --field-selector reason=Unhealthy
+```
+
+Expect: a new pod that stays `0/1`, with `Startup probe failed: HTTP probe failed with statuscode:
+400` every 2 seconds, while the old pod keeps serving. This is a serving-config roll, not a swap, so
+nothing is reverted: at the progress deadline the Deployment reports `ProgressDeadlineExceeded`.
+On a swap the same failure ends in `SwapFailed` (section 4c). The full window is long; you do not
+need to wait it out.
+
+**Off.** Bring back the health request:
+
+```bash
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"serving":{"dataCheck":{"mode":"off","path":null}}}}'
+kubectl --context kind-<name> get deploy osrmdeployment-sample -o jsonpath='{.spec.template.spec.containers[0].startupProbe.httpGet.path}{"\n"}'
+# /nearest/v1/healthz/0,0
+```
+
+Expect the stuck pod replaced, the rollout complete, and no dataset built (`kubectl get osrmdatasets`
+unchanged). Admission rejects a custom mode with no path, a path with any other mode, and a path
+that is not a plain OSRM request (`http://...`, `/metrics`).
+
 ## 5. Check for RBAC gaps
 
 ```bash

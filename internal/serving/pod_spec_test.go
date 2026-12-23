@@ -133,7 +133,7 @@ func TestBuildServingDeploymentPodSecurity(t *testing.T) {
 func TestBuildServingDeploymentProbes(t *testing.T) {
 	c := servingContainerOf(t, buildDeployment(t, newDeployment(), newBuiltDataset()))
 
-	checkHTTPGet := func(t *testing.T, name string, p *corev1.Probe) {
+	checkHTTPGet := func(t *testing.T, name string, p *corev1.Probe, wantPath string) {
 		t.Helper()
 		if p == nil {
 			t.Fatalf("%s probe must be set", name)
@@ -141,8 +141,8 @@ func TestBuildServingDeploymentProbes(t *testing.T) {
 		if p.HTTPGet == nil {
 			t.Fatalf("%s probe must be an httpGet", name)
 		}
-		if p.HTTPGet.Path != "/nearest/v1/healthz/0,0" {
-			t.Errorf("%s path = %q, want /nearest/v1/healthz/0,0", name, p.HTTPGet.Path)
+		if p.HTTPGet.Path != wantPath {
+			t.Errorf("%s path = %q, want %q", name, p.HTTPGet.Path, wantPath)
 		}
 		if p.HTTPGet.Port != intstr.FromInt32(5000) {
 			t.Errorf("%s port = %v, want 5000", name, p.HTTPGet.Port)
@@ -152,7 +152,7 @@ func TestBuildServingDeploymentProbes(t *testing.T) {
 	// The startup window must cover dataset load plus lazy snapshot hydration:
 	// 2s * 900 ≈ a 30-minute ceiling, with a short period so a fast load is
 	// noticed within seconds, not on a 10s tick.
-	checkHTTPGet(t, "startup", c.StartupProbe)
+	checkHTTPGet(t, "startup", c.StartupProbe, startupProbePath(testRegion, nil))
 	if c.StartupProbe.PeriodSeconds != 2 {
 		t.Errorf("startup periodSeconds = %d, want 2", c.StartupProbe.PeriodSeconds)
 	}
@@ -160,8 +160,52 @@ func TestBuildServingDeploymentProbes(t *testing.T) {
 		t.Errorf("startup failureThreshold = %d, want 900", c.StartupProbe.FailureThreshold)
 	}
 
-	checkHTTPGet(t, "readiness", c.ReadinessProbe)
-	checkHTTPGet(t, "liveness", c.LivenessProbe)
+	checkHTTPGet(t, "readiness", c.ReadinessProbe, "/nearest/v1/healthz/0,0")
+	checkHTTPGet(t, "liveness", c.LivenessProbe, "/nearest/v1/healthz/0,0")
+}
+
+// Only the startup probe checks the data: it runs once per pod, before the pod takes
+// traffic. Readiness and liveness keep the cheap health request.
+func TestBuildServingDeploymentStartupProbeChecksData(t *testing.T) {
+	builtIn := RouteCheckPath(builtInRouteChecks[testRegion].pair())
+	custom := "/route/v1/driving/15.97,45.81;15.99,45.81?radiuses=1000;1000"
+	cases := []struct {
+		name  string
+		check *osrmv1alpha1.DataCheckSpec
+		want  string
+	}{
+		{"unset uses the built-in route", nil, builtIn},
+		{"custom uses its path", &osrmv1alpha1.DataCheckSpec{Mode: osrmv1alpha1.DataCheckModeCustom, Path: custom}, custom},
+		{"off uses the health request", &osrmv1alpha1.DataCheckSpec{Mode: osrmv1alpha1.DataCheckModeOff},
+			"/nearest/v1/healthz/0,0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dep := newDeployment()
+			dep.Spec.Serving.DataCheck = tc.check
+			c := servingContainerOf(t, buildDeployment(t, dep, newBuiltDataset()))
+			if got := c.StartupProbe.HTTPGet.Path; got != tc.want {
+				t.Errorf("startup path = %q, want %q", got, tc.want)
+			}
+			for name, p := range map[string]*corev1.Probe{"readiness": c.ReadinessProbe, "liveness": c.LivenessProbe} {
+				if p.HTTPGet.Path != "/nearest/v1/healthz/0,0" {
+					t.Errorf("%s path = %q, want the health request", name, p.HTTPGet.Path)
+				}
+			}
+		})
+	}
+}
+
+// The region comes from the DATASET the pod restores, like the image and the
+// algorithm: the probe has to ask about the data this pod actually loads.
+func TestBuildServingDeploymentStartupProbeFollowsDatasetRegion(t *testing.T) {
+	ds := newBuiltDataset()
+	ds.Spec.Region = monacoRegion
+	c := servingContainerOf(t, buildDeployment(t, newDeployment(), ds))
+	want := RouteCheckPath(builtInRouteChecks[monacoRegion].pair())
+	if got := c.StartupProbe.HTTPGet.Path; got != want {
+		t.Errorf("startup path = %q, want the dataset region's route %q", got, want)
+	}
 }
 
 // The serve command takes --algorithm from the DATASET (the effective value, never

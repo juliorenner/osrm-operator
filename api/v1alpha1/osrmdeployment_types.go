@@ -285,6 +285,44 @@ type ServingSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(a, !(a in ['--algorithm', '-a', '--mmap', '-m', '--memory_file', '--shared-memory', '-s', '--dataset-name', '--port', '-p', '--ip', '-i', '--trial', '-t', '--help', '-h', '--version', '-v']) && !a.startsWith('--algorithm=') && !a.startsWith('--mmap=') && !a.startsWith('--memory_file=') && !a.startsWith('--shared-memory=') && !a.startsWith('--dataset-name=') && !a.startsWith('--port=') && !a.startsWith('--ip=') && !a.startsWith('--trial=') && !a.endsWith('.osrm'))",message="extraArgs must not set an argument the operator owns (algorithm, mmap/memory_file, shared-memory, dataset-name, port, ip, trial, help, version) or a dataset path"
 	// +optional
 	ExtraArgs []string `json:"extraArgs,omitempty"`
+
+	// DataCheck sets the request a new serving pod must answer before it
+	// counts as started. Unset means mode "auto". Serving config, like
+	// loadMode: an edit rolls the serving Deployment in place.
+	// +optional
+	DataCheck *DataCheckSpec `json:"dataCheck,omitempty"`
+}
+
+// DataCheckSpec sets the request the startup probe of each new serving pod
+// sends. A pod that cannot answer it never becomes ready: a new dataset that
+// fails it is not served, and the previous one keeps serving. The probe
+// cannot tell a pod that is still loading from one whose data is wrong, so a
+// failing pod is given up on only when its startup window runs out.
+// +kubebuilder:validation:XValidation:rule="(has(self.mode) && self.mode == 'custom') == has(self.path)",message="spec.serving.dataCheck.path is required when mode is custom and not allowed otherwise"
+type DataCheckSpec struct {
+	// Mode picks the request. "auto" (the default) asks for a route between
+	// two known points on the roads of the dataset's region, from a list
+	// built into the operator, and falls back to a plain health request for a
+	// region the list does not have. "custom" sends path instead. "off" sends
+	// only the plain health request, which proves the server started but not
+	// that its data covers the region.
+	// +kubebuilder:validation:Enum=auto;custom;off
+	// +kubebuilder:default=auto
+	// +optional
+	Mode string `json:"mode,omitempty"`
+
+	// Path is the request mode "custom" sends to the serving pod's own HTTP
+	// port: an OSRM route, nearest, table, match or trip request with
+	// coordinates written as numbers, for example
+	// "/route/v1/driving/7.4197,43.7307;7.4283,43.7420?radiuses=2000;2000".
+	// Give each coordinate a radius: without one, osrm-routed snaps a point
+	// to the nearest road however far away it is, and the check proves
+	// nothing. osrm-routed answers 400 when no road lies within the radius or
+	// no route joins the points, so the pod does not start.
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:Pattern=`^/(route|nearest|table|match|trip)/v1/[a-z0-9_-]+/[-0-9.,;]+(\?[A-Za-z0-9_.,;=&-]*)?$`
+	// +optional
+	Path string `json:"path,omitempty"`
 }
 
 // UpgradeSpec opts the deployment in to scheduled upstream checks. On each

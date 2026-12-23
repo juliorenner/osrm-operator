@@ -59,6 +59,13 @@ spec:
     # are rejected at admission. osrm-routed caps /table requests at 100
     # coordinates by default; matrix workloads raise it here.
     # extraArgs: ["--max-table-size", "8000"]
+    # The request a new pod must answer before it starts. Unset means auto:
+    # a route between two known points of the region, built into the
+    # operator (a plain health request for a region it does not know).
+    # custom sends your own request; off sends only the health request.
+    # dataCheck:
+    #   mode: custom
+    #   path: /route/v1/driving/7.4197,43.7307;7.4283,43.742?radiuses=2000;2000
     # Optional serving-pod scheduling. Reconciles in place (rolling update, never a
     # dataset swap). A selector that no node satisfies leaves the new pod Pending
     # while old pods keep serving — a stalled rollout surfaces as

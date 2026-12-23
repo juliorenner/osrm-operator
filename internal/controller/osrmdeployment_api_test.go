@@ -179,6 +179,58 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(deployment.Spec.Serving.ExtraArgs).To(Equal([]string{"--max-table-size", "8000", "--threads", "4"}))
 		})
 
+		It("should default an empty dataCheck to auto and round-trip a custom path", func() {
+			empty := newDeployment("data-check-empty")
+			empty.Spec.Serving.DataCheck = &osrmv1alpha1.DataCheckSpec{}
+			Expect(k8sClient.Create(ctx, empty)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, empty)).To(Succeed()) })
+			Expect(empty.Spec.Serving.DataCheck.Mode).To(Equal(osrmv1alpha1.DataCheckModeAuto))
+
+			path := "/route/v1/driving/7.4197,43.7307;7.4283,43.742?overview=false&radiuses=2000;2000"
+			custom := newDeployment("data-check-custom")
+			custom.Spec.Serving.DataCheck = &osrmv1alpha1.DataCheckSpec{Mode: osrmv1alpha1.DataCheckModeCustom, Path: path}
+			Expect(k8sClient.Create(ctx, custom)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, custom)).To(Succeed()) })
+			Expect(custom.Spec.Serving.DataCheck.Path).To(Equal(path))
+
+			custom.Spec.Serving.DataCheck = &osrmv1alpha1.DataCheckSpec{Mode: osrmv1alpha1.DataCheckModeOff}
+			Expect(k8sClient.Update(ctx, custom)).To(Succeed())
+		})
+
+		It("should reject a dataCheck path that is missing, misplaced, or not an OSRM request", func() {
+			custom := osrmv1alpha1.DataCheckModeCustom
+			for _, check := range []osrmv1alpha1.DataCheckSpec{
+				{Mode: custom},
+				{Mode: osrmv1alpha1.DataCheckModeAuto, Path: "/route/v1/driving/7.4,43.7;7.5,43.8"},
+				{Mode: osrmv1alpha1.DataCheckModeOff, Path: "/route/v1/driving/7.4,43.7;7.5,43.8"},
+			} {
+				deployment := newDeployment("bad-data-check")
+				deployment.Spec.Serving.DataCheck = &check
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "dataCheck %+v should be rejected", check)
+				Expect(err.Error()).To(ContainSubstring("dataCheck.path is required when mode is custom"))
+			}
+
+			for _, path := range []string{
+				"http://example.com/route/v1/driving/7.4,43.7;7.5,43.8",
+				"//example.com/route/v1/driving/7.4,43.7;7.5,43.8",
+				"/route/v1/driving/7.4,43.7;7.5,43.8#fragment",
+				"/route/v1/driving/7.4,43.7;7.5,43.8?a=b c",
+				"/metrics",
+				"/route/v1/driving/polyline(abc)",
+			} {
+				deployment := newDeployment("bad-data-check")
+				deployment.Spec.Serving.DataCheck = &osrmv1alpha1.DataCheckSpec{Mode: custom, Path: path}
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "path %q should be rejected", path)
+				Expect(err.Error()).To(ContainSubstring("spec.serving.dataCheck.path"), path)
+			}
+
+			deployment := newDeployment("bad-data-check")
+			deployment.Spec.Serving.DataCheck = &osrmv1alpha1.DataCheckSpec{Mode: "Auto"}
+			Expect(k8sClient.Create(ctx, deployment)).NotTo(Succeed())
+		})
+
 		It("should accept updating spec.dataset.backendVersion", func() {
 			deployment := newDeployment("mutable-backend-version")
 			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())

@@ -48,8 +48,9 @@ const (
 	servingPort     int32 = 5000
 	servingPortName       = "http"
 
-	// healthzPath is the probe endpoint: a trivial nearest-neighbor query that only
-	// answers once the dataset is loaded.
+	// healthzPath is the liveness and readiness endpoint, and the startup one when
+	// there is no data check: a trivial nearest-neighbor query that only answers
+	// once the dataset is loaded.
 	healthzPath = "/nearest/v1/healthz/0,0"
 
 	// The startup window must cover dataset load PLUS lazy snapshot hydration —
@@ -216,9 +217,11 @@ func servingContainer(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.Serving
 			WithMountPath(dataMountPath).
 			WithReadOnly(true)).
 		// See startupProbePeriodSeconds for why the startup window is this wide.
-		WithStartupProbe(probe(startupProbePeriodSeconds, startupProbeFailureThreshold)).
-		WithLivenessProbe(probe(probePeriodSeconds, probeFailureThreshold)).
-		WithReadinessProbe(probe(probePeriodSeconds, probeFailureThreshold))
+		// Only the startup probe checks the data (see startupProbePath).
+		WithStartupProbe(probe(startupProbePath(ds.Spec.Region, serving.DataCheck),
+			startupProbePeriodSeconds, startupProbeFailureThreshold)).
+		WithLivenessProbe(probe(healthzPath, probePeriodSeconds, probeFailureThreshold)).
+		WithReadinessProbe(probe(healthzPath, probePeriodSeconds, probeFailureThreshold))
 }
 
 // servingCommand is the osrm-routed command line. The algorithm comes from the
@@ -245,12 +248,11 @@ func servingCommand(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.ServingSp
 	return append(command, datasetPath)
 }
 
-// probe returns an HTTP probe against osrm-routed's health endpoint: a trivial
-// nearest query that only answers once the dataset is loaded.
-func probe(periodSeconds, failureThreshold int32) *corev1ac.ProbeApplyConfiguration {
+// probe returns an HTTP probe that sends path to osrm-routed's port.
+func probe(path string, periodSeconds, failureThreshold int32) *corev1ac.ProbeApplyConfiguration {
 	return corev1ac.Probe().
 		WithHTTPGet(corev1ac.HTTPGetAction().
-			WithPath(healthzPath).
+			WithPath(path).
 			WithPort(intstr.FromInt32(servingPort))).
 		WithPeriodSeconds(periodSeconds).
 		WithFailureThreshold(failureThreshold)

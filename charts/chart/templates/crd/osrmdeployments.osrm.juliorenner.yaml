@@ -1275,6 +1275,44 @@ spec:
                     x-kubernetes-validations:
                     - message: maxReplicas must not be below minReplicas
                       rule: self.maxReplicas >= self.minReplicas
+                  dataCheck:
+                    description: |-
+                      DataCheck sets the request a new serving pod must answer before it
+                      counts as started. Unset means mode "auto". Serving config, like
+                      loadMode: an edit rolls the serving Deployment in place.
+                    properties:
+                      mode:
+                        default: auto
+                        description: |-
+                          Mode picks the request. "auto" (the default) asks for a route between
+                          two known points on the roads of the dataset's region, from a list
+                          built into the operator, and falls back to a plain health request for a
+                          region the list does not have. "custom" sends path instead. "off" sends
+                          only the plain health request, which proves the server started but not
+                          that its data covers the region.
+                        enum:
+                        - auto
+                        - custom
+                        - "off"
+                        type: string
+                      path:
+                        description: |-
+                          Path is the request mode "custom" sends to the serving pod's own HTTP
+                          port: an OSRM route, nearest, table, match or trip request with
+                          coordinates written as numbers, for example
+                          "/route/v1/driving/7.4197,43.7307;7.4283,43.7420?radiuses=2000;2000".
+                          Give each coordinate a radius: without one, osrm-routed snaps a point
+                          to the nearest road however far away it is, and the check proves
+                          nothing. osrm-routed answers 400 when no road lies within the radius or
+                          no route joins the points, so the pod does not start.
+                        maxLength: 1024
+                        pattern: ^/(route|nearest|table|match|trip)/v1/[a-z0-9_-]+/[-0-9.,;]+(\?[A-Za-z0-9_.,;=&-]*)?$
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: spec.serving.dataCheck.path is required when mode is
+                        custom and not allowed otherwise
+                      rule: (has(self.mode) && self.mode == 'custom') == has(self.path)
                   disruptionBudget:
                     description: |-
                       DisruptionBudget limits how many serving pods voluntary disruptions may
