@@ -9,7 +9,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
-	"k8s.io/utils/ptr"
 )
 
 const (
@@ -55,15 +54,15 @@ const (
 
 	// The startup window must cover dataset load PLUS lazy snapshot hydration —
 	// restored cloud disks pull blocks on first read at ~50-100 MB/s — so the
-	// default is generous, and spec.serving.startupDeadlineSeconds raises it for
-	// datasets that need more. The period is short because the kubelet notices a
+	// ceiling is generous: 2s * 1200 = 40 minutes. A continent-sized dataset
+	// needs tens of minutes for the load alone. The period is short because the kubelet notices a
 	// started server only on the next tick, and a tick costs one refused
 	// connection while the server is still loading. Liveness and readiness only
 	// run after startup passes and use modest defaults.
-	defaultStartupDeadlineSeconds int32 = 2400
-	startupProbePeriodSeconds     int32 = 2
-	probePeriodSeconds            int32 = 10
-	probeFailureThreshold         int32 = 3
+	startupProbePeriodSeconds    int32 = 2
+	startupProbeFailureThreshold int32 = 1200
+	probePeriodSeconds           int32 = 10
+	probeFailureThreshold        int32 = 3
 )
 
 const (
@@ -217,7 +216,8 @@ func servingContainer(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.Serving
 			WithName(dataVolumeName).
 			WithMountPath(dataMountPath).
 			WithReadOnly(true)).
-		WithStartupProbe(probe(startupProbePeriodSeconds, startupProbeFailureThreshold(serving))).
+		// See startupProbePeriodSeconds for why the startup window is this wide.
+		WithStartupProbe(probe(startupProbePeriodSeconds, startupProbeFailureThreshold)).
 		WithLivenessProbe(probe(probePeriodSeconds, probeFailureThreshold)).
 		WithReadinessProbe(probe(probePeriodSeconds, probeFailureThreshold))
 }
@@ -244,20 +244,6 @@ func servingCommand(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.ServingSp
 		command = append(command, mmapFlag)
 	}
 	return append(command, datasetPath)
-}
-
-// startupProbeFailureThreshold is spec.serving.startupDeadlineSeconds counted in
-// startup probe periods, rounded up so a pod never gets less time than the spec
-// asks for. Unset reads as the default, because a pure builder cannot rely on
-// API-server defaulting.
-func startupProbeFailureThreshold(serving osrmv1alpha1.ServingSpec) int32 {
-	deadline := ptr.Deref(serving.StartupDeadlineSeconds, defaultStartupDeadlineSeconds)
-	return (deadline + startupProbePeriodSeconds - 1) / startupProbePeriodSeconds
-}
-
-// startupWindowSeconds is how long the startup probe actually lets a pod take.
-func startupWindowSeconds(serving osrmv1alpha1.ServingSpec) int32 {
-	return startupProbePeriodSeconds * startupProbeFailureThreshold(serving)
 }
 
 // probe returns an HTTP probe against osrm-routed's health endpoint: a trivial

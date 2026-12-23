@@ -6,7 +6,6 @@
 | **Authors**              | @juliorenner                                                                                 |
 | **Created**              | 2026-10-19                                                                                   |
 | **Supersedes (in part)** | [Proposal 0003](./0003-osrmdeployment-api.md) — its reserved "new serving knobs (HPA, PDB, placement, probes)" note, all but probes |
-| **Superseded (in part) by** | [Proposal 0008](./0008-serving-startup-window.md) — the fixed "2s × 900 ≈ 30 minutes" startup window and the 35-minute progress deadline quoted below are now the configurable `startupDeadlineSeconds` (default 40 minutes, deadline 45) |
 | **Tracking issue**       | [#20](https://github.com/juliorenner/osrm-operator/issues/20)                                |
 
 > This is the design of record for the OSRMDeployment production config surface: how many pods run,
@@ -395,9 +394,9 @@ Numbered, one line each.
 
 `unhealthyPodEvictionPolicy` defaults to `IfHealthyBudget`, which counts a not-yet-ready pod against
 the budget and refuses to evict it. A serving pod is not ready for a long time by design: the startup
-probe allows 2s × 900 ≈ **30 minutes** while the pod restores its snapshot and loads the graph. Under
-the default policy a node drain that overlaps any rollout or scale-up would block for up to half an
-hour per pod, for pods that are not serving traffic anyway. `AlwaysAllow` lets those be evicted while
+probe allows 2s × 1200 = **40 minutes** while the pod restores its snapshot and loads the graph. Under
+the default policy a node drain that overlaps any rollout or scale-up would block for up to 40
+minutes per pod, for pods that are not serving traffic anyway. `AlwaysAllow` lets those be evicted while
 still protecting the pods that *are* serving.
 
 ### Why both directions are slow
@@ -411,7 +410,7 @@ Scaling here is asymmetric in cost, so the `behavior` is asymmetric in caution.
 
 In practice scale-up is slower than the policy allows, because the HPA treats a not-yet-ready pod as
 using none of its request and will not count it toward the metric. A serving pod is unready for up
-to the 30-minute startup window, so the real bound is one pod per *readiness* rather than one per
+to the 40-minute startup window, so the real bound is one pod per *readiness* rather than one per
 600s, and the 120s scale-up stabilisation window is effectively dead weight. The policy is still
 worth setting: it is what holds when pods become ready quickly, on a small region.
 
@@ -661,15 +660,15 @@ gives up, the operator points the template back at the **served** dataset, so a 
 find a template already aimed at the target: it re-arms the verdict and the next pass applies the
 target again — a full rollout, one surge pod, one snapshot restore. What it cannot do is compound.
 While that rollout runs `DatasetUpToDate` reads `RollingOut` rather than `SwapFailed`, so there is
-no verdict left to re-arm and further bumps change nothing until it stalls again at the 35-minute
-progress deadline. The cost is therefore about one rollout per 35 minutes whatever the load — more
+no verdict left to re-arm and further bumps change nothing until it stalls again at the 45-minute
+progress deadline. The cost is therefore about one rollout per 45 minutes whatever the load — more
 than a no-op, and still bounded by the deadline rather than by how often the autoscaler writes.
 
 Nothing is incorrect, only wasteful. Without suppression the attempt happens and the stall-and-revert
 path handles it, with `maxUnavailable: 0` keeping traffic up throughout.
 
 The residual, stated so it is not a surprise: a deployment sitting in `SwapFailed` burns about one
-snapshot restore per 35 minutes against the ~6-per-snapshot-per-zone-per-hour budget its own
+snapshot restore per 45 minutes against the ~6-per-snapshot-per-zone-per-hour budget its own
 scale-ups draw on, and spends most of its time `Progressing`, which stops being a useful signal for
 that deployment. It also buys something: a stall the user fixes — a selector that matched no node —
 now recovers on the next retry with no edit and no recompile.
@@ -852,10 +851,10 @@ code moves (5m = `terminalRequeueAfter`).
 | P18 | `priorityClassName` added | per prior | – | – | rolled, T `Ready` | – | – |
 | P19 | `priorityClassName` names a missing class, something already served | per prior | – | – | T `Ready` on the old pods, **indefinitely** — no pod is created, so the stall is never detected and no event fires | – | – |
 | P19b | same, on a first deploy with nothing served | per prior | – | – | F `Deploying` indefinitely — `Unavailable` needs something previously served, so it is never reached | – | – |
-| P19c | a *required* `podAntiAffinity` through the pass-through that no node satisfies | per prior | – | – | the pod is created and stays Pending, so after ~35 min the stall **is** detected — and with target == served it is reported as a swap given up on, emitting a `SwapReverted` warning naming the same dataset on both sides, every pass | yes, repeatedly | 5m |
+| P19c | a *required* `podAntiAffinity` through the pass-through that no node satisfies | per prior | – | – | the pod is created and stays Pending, so after ~45 min the stall **is** detected — and with target == served it is reported as a swap given up on, emitting a `SwapReverted` warning naming the same dataset on both sides, every pass | yes, repeatedly | 5m |
 | P20 | any `spec.serving` edit during `RollingOut` | per prior | – | – | T `Ready` (`DatasetUpToDate` stays F `RollingOut`) | – | – |
 | P21 | pre-0006 CR, no spec change | `1` | none | none | T `Ready` | – | – (the two new status fields are written; nothing else diffs) |
-| P22 | autoscale while a persisted `SwapFailed` is held | per the HPA | – | – | T `Ready`; the swap is retried, stalls, and reverts once per ~35 min | – | – |
+| P22 | autoscale while a persisted `SwapFailed` is held | per the HPA | – | – | T `Ready`; the swap is retried, stalls, and reverts once per ~45 min | – | – |
 | P23 | `status.replicas` / `status.selector` with no `autoscaling` | per prior | none | – | T `Ready`, both status fields still written | – | – |
 | P23b | a pass that aborts on `DeploymentConflict` | per prior | – | – | F `DeploymentConflict`; both status fields keep their previous values | yes | 5m |
 

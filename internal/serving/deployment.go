@@ -19,20 +19,16 @@ const (
 	// defaults it to 1, but a pure builder cannot rely on API-server defaulting).
 	defaultReplicas int32 = 1
 
-	// servingProgressDeadlineMarginSeconds is what the progress deadline adds on top
-	// of the startup window: it absorbs pod scheduling, snapshot-restore
-	// provisioning, and image pull — the time before the startup probe even begins
-	// counting.
+	// The Deployment's progress deadline must be explicit: the API default is far
+	// below the startup-probe ceiling (see the pod spec's probe constants), so every
+	// healthy dataset swap would be stamped ProgressDeadlineExceeded mid-rollout.
+	// Derived from the startup probe constants so the arithmetic has one owner; the
+	// margin absorbs pod scheduling, snapshot-restore provisioning, and image pull —
+	// the time before the startup probe even begins counting.
 	servingProgressDeadlineMarginSeconds int32 = 300
+	servingProgressDeadlineSeconds             = startupProbePeriodSeconds*startupProbeFailureThreshold +
+		servingProgressDeadlineMarginSeconds
 )
-
-// servingProgressDeadlineSeconds is the Deployment's progress deadline. It must be
-// explicit, because the API default is far below the startup window, and it must
-// follow the window the spec configures, or every healthy dataset swap would be
-// stamped ProgressDeadlineExceeded before its pods were allowed to finish starting.
-func servingProgressDeadlineSeconds(serving osrmv1alpha1.ServingSpec) int32 {
-	return startupWindowSeconds(serving) + servingProgressDeadlineMarginSeconds
-}
 
 func (k *k8sHandler) getDeployment(ctx context.Context, key client.ObjectKey) (*appsv1.Deployment, bool, error) {
 	return getDeploymentFrom(ctx, k.client, key)
@@ -103,7 +99,9 @@ func BuildServingDeployment(dep *osrmv1alpha1.OSRMDeployment,
 			// template that references an already-garbage-collected snapshot; operator
 			// rollback is a spec edit, which rebuilds desired state instead.
 			WithRevisionHistoryLimit(0).
-			WithProgressDeadlineSeconds(servingProgressDeadlineSeconds(dep.Spec.Serving)).
+			// Explicit deadline sized to the startup-probe ceiling: the 600s API
+			// default would stamp every healthy dataset swap ProgressDeadlineExceeded.
+			WithProgressDeadlineSeconds(servingProgressDeadlineSeconds).
 			WithSelector(metav1ac.LabelSelector().WithMatchLabels(labels)).
 			WithStrategy(appsv1ac.DeploymentStrategy().
 				WithType(appsv1.RollingUpdateDeploymentStrategyType).

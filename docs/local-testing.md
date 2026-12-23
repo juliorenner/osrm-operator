@@ -176,23 +176,16 @@ section is about proving the operator acts on it without losing a serving pod.
 Run this on a Kind cluster **dedicated to this exercise**, not a shared dev cluster: it taints every
 node, which would disrupt anything else running there.
 
-**Shorten the deadline first.** The progress deadline is the startup window plus 300s, and the
-window defaults to 40 minutes, so a real attempt takes ~45 minutes. Set the window to its minimum
-before starting: the deadline drops to 360s, and the edit only rolls the serving pods.
+**Shorten the deadline first.** The progress deadline is derived from the startup-probe ceiling
+(`servingProgressDeadlineSeconds` in `internal/serving/deployment.go`), so a real attempt takes ~45
+minutes. For a dev build only, drop `startupProbeFailureThreshold` in `internal/serving/pod_spec.go`
+to something like `30` (≈1 min ceiling at the 2s period) and redeploy. Patching the live Deployment instead does **not** work — the next
+server-side apply restores it. Revert the constant before committing.
 
 ```bash
-kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
-  -p '{"spec":{"serving":{"startupDeadlineSeconds":60}}}'
-# the patch only writes the CR: wait for the operator to apply it, then for the pods to roll
-until [ "$(kubectl --context kind-<name> get deploy osrmdeployment-sample \
-    -o jsonpath='{.spec.progressDeadlineSeconds}')" = "360" ]; do sleep 1; done
-kubectl --context kind-<name> rollout status deploy/osrmdeployment-sample --timeout=10m
+# after editing internal/serving/utils.go
+make kind-deploy DEV_KIND_CLUSTER=<slice-3-cluster>
 ```
-
-Start the swap only after that rollout has finished, or the two rollouts overlap and the deadline
-that fires may be the old one.
-
-Patching the live Deployment instead does **not** work: the next server-side apply restores it.
 
 **The operator has to be frozen for this.** A small region compiles in seconds, so the operator
 repoints the pod template the instant the dataset goes Ready — there is no window in which to remove
@@ -518,7 +511,7 @@ TOKEN=$(kubectl --context kind-<name> -n osrm-operator-system create token metri
 
 Four hours covers sections 4 to 4b. Section 4c runs on its own cluster, where this token does not
 authenticate: run the same three commands there, with that cluster's context. Four hours also covers
-4c's progress deadline (about 45 minutes by default). An expired token shows as a 401: create a new one.
+4c's 45-minute progress deadline. An expired token shows as a 401: create a new one.
 
 Scrape through a port-forward. The certificate is self-signed, so `curl` needs `-k`:
 
@@ -667,41 +660,6 @@ Expect:
 
 Reinstall with the `bin/helm ... install` command at the top of this section. Expect the existing
 OSRMDeployment to stay `READY=True`.
-
-## 4h. Exercise it — startup window
-
-`spec.serving.startupDeadlineSeconds` sets how long a new serving pod may take to restore its disk
-and load the dataset. It is serving config: an edit rolls the pods in place. The probe period stays
-2s; the failure threshold is the window in 2s periods, rounded up. The Deployment's progress
-deadline is the window plus 300s.
-
-Run it on a `europe/monaco` OSRMDeployment that is `READY=True` (section 4b).
-
-```bash
-show() {
-  kubectl --context kind-<name> get deploy osrmdeployment-sample -o jsonpath='{.spec.template.spec.containers[0].startupProbe.periodSeconds} {.spec.template.spec.containers[0].startupProbe.failureThreshold} {.spec.progressDeadlineSeconds}{"\n"}'
-}
-
-# Unset: the API server stores the 2400s default.
-kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample \
-  -o jsonpath='{.spec.serving.startupDeadlineSeconds}{"\n"}'   # 2400
-show                                                              # 2 1200 2700
-
-# Set: one hour. The pods roll in place.
-kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
-  -p '{"spec":{"serving":{"startupDeadlineSeconds":3600}}}'
-# the patch only writes the CR: wait for the operator to apply it before reading
-until [ "$(kubectl --context kind-<name> get deploy osrmdeployment-sample \
-    -o jsonpath='{.spec.progressDeadlineSeconds}')" = "3900" ]; do sleep 1; done
-show                                                              # 2 1800 3900
-kubectl --context kind-<name> rollout status deploy/osrmdeployment-sample
-
-# Out of bounds: rejected at admission.
-kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
-  -p '{"spec":{"serving":{"startupDeadlineSeconds":59}}}'      # should be greater than or equal to 60
-```
-
-Expect no new OSRMDataset and `DATASETUPTODATE=True` throughout.
 
 ## 5. Check for RBAC gaps
 

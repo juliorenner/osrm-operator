@@ -59,10 +59,6 @@ spec:
     # are rejected at admission. osrm-routed caps /table requests at 100
     # coordinates by default; matrix workloads raise it here.
     # extraArgs: ["--max-table-size", "8000"]
-    # How long a new pod may take to restore its disk and load the dataset,
-    # in seconds (60 to 21600, default 2400 = 40 minutes). Raise it for
-    # datasets that need longer. Rolls out in place.
-    # startupDeadlineSeconds: 3600
     # Optional serving-pod scheduling. Reconciles in place (rolling update, never a
     # dataset swap). A selector that no node satisfies leaves the new pod Pending
     # while old pods keep serving — a stalled rollout surfaces as

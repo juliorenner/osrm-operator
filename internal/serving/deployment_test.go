@@ -47,45 +47,30 @@ func TestBuildServingDeploymentReplicasAndStrategy(t *testing.T) {
 // Rollout mechanics for dataset swaps: revisionHistoryLimit 0 removes the
 // kubectl-rollout-undo path, which could resurrect a pod template pointing at an
 // already-garbage-collected snapshot (operator rollback is a spec edit that rebuilds
-// desired state, so retained ReplicaSets serve no purpose).
+// desired state, so retained ReplicaSets serve no purpose). The progress deadline must
+// be explicit and clear the startup-probe ceiling — the 600s API default is far below
+// the 40-minute startup window, so every healthy swap would be stamped
+// ProgressDeadlineExceeded.
 func TestBuildServingDeploymentRolloutMechanics(t *testing.T) {
 	obj := buildDeployment(t, newDeployment(), newBuiltDataset())
 
 	if obj.Spec.RevisionHistoryLimit == nil || *obj.Spec.RevisionHistoryLimit != 0 {
 		t.Errorf("revisionHistoryLimit = %v, want 0", obj.Spec.RevisionHistoryLimit)
 	}
-}
 
-// The progress deadline must be explicit and follow the startup window plus a
-// 300s margin for scheduling, disk restore and image pull: the 600s API default,
-// or a deadline that ignored a longer window, would stamp a healthy swap
-// ProgressDeadlineExceeded before its pods were allowed to finish starting.
-func TestBuildServingDeploymentProgressDeadlineFollowsStartupWindow(t *testing.T) {
-	tests := []struct {
-		name     string
-		deadline *int32
-		want     int32
-	}{
-		{"unset window: 40 minutes plus the margin", nil, 2400 + 300},
-		{"one-hour window", ptr.To(int32(3600)), 3600 + 300},
-		{"the minimum window", ptr.To(int32(60)), 60 + 300},
-		{"the maximum window", ptr.To(int32(21600)), 21600 + 300},
-		{"an odd window counts its rounded-up probe time", ptr.To(int32(61)), 62 + 300},
+	// Ceiling spelled with the same literals the probe test pins (2s * 1200), so a
+	// probe change that silently outgrows the deadline fails here.
+	const startupCeilingSeconds = int32(2 * 1200)
+	if servingProgressDeadlineSeconds < startupCeilingSeconds {
+		t.Errorf("servingProgressDeadlineSeconds = %d, want >= startup-probe ceiling %d",
+			servingProgressDeadlineSeconds, startupCeilingSeconds)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dep := newDeployment()
-			dep.Spec.Serving.StartupDeadlineSeconds = tt.deadline
-
-			obj := buildDeployment(t, dep, newBuiltDataset())
-			if obj.Spec.ProgressDeadlineSeconds == nil {
-				t.Fatal("progressDeadlineSeconds must be set explicitly (the 600s default is below the startup window)")
-			}
-			if *obj.Spec.ProgressDeadlineSeconds != tt.want {
-				t.Errorf("progressDeadlineSeconds = %d, want %d", *obj.Spec.ProgressDeadlineSeconds, tt.want)
-			}
-		})
+	if obj.Spec.ProgressDeadlineSeconds == nil {
+		t.Fatal("progressDeadlineSeconds must be set explicitly (the 600s default is below the startup window)")
+	}
+	if *obj.Spec.ProgressDeadlineSeconds != servingProgressDeadlineSeconds {
+		t.Errorf("progressDeadlineSeconds = %d, want %d",
+			*obj.Spec.ProgressDeadlineSeconds, servingProgressDeadlineSeconds)
 	}
 }
 
