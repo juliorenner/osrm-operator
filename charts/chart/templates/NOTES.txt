@@ -12,9 +12,9 @@ The CRDs are part of this release{{ if .Values.crd.keep }} and stay after helm u
 
 {{- if eq .Values.manager.image.repository "controller" }}
 
-WARNING: manager.image.repository is still the placeholder "controller". No image of
-that name exists in a registry; set manager.image.repository and manager.image.tag to
-the manager image you built and pushed.
+WARNING: manager.image.repository is the placeholder "controller". No image of that
+name exists in a registry. Set it to ghcr.io/juliorenner/osrm-operator for the published
+image, or to an image you built and pushed, with manager.image.tag.
 {{- end }}
 
 {{- if not .Values.manager.enabled }}

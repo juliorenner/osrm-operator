@@ -589,6 +589,18 @@ bin/helm --kube-context kind-<name> install osrm-operator charts/chart \
 
 Expect: the NOTES say the manager reconciles every namespace, and one manager pod is `Running`.
 
+To check a published release instead of your change, install it from ghcr.io (the image comes from
+ghcr.io too, so skip `make kind-load`):
+
+```bash
+bin/helm --kube-context kind-<name> install osrm-operator \
+  oci://ghcr.io/juliorenner/charts/osrm-operator --version <version> \
+  --namespace osrm-operator-system --create-namespace --wait
+```
+
+Expect the same, and the manager pod runs `ghcr.io/juliorenner/osrm-operator:<version>`. The rest
+of this section uses `charts/chart`; for a release, swap in the `oci://` reference and `--version`.
+
 Then run the happy path (section 3) and the failure path (section 4) in a namespace of your own.
 Create it first, and add `-n osrm-a` to each `kubectl apply` and `kubectl wait`:
 
