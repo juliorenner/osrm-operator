@@ -35,10 +35,8 @@
   2× memory with no sharing in this architecture, so they are worth separating — but a **hard**
   anti-affinity is deliberately not the default: it would deadlock every dataset swap, and for the
   large regions a correctly sized memory request already separates them on its own.
-- Memory sizing is **documented, not derived.** Measured per-region figures from a live
-  seven-region production deployment go in the runbook: a serving pod's working set is 0.42–0.57 of
-  the compiled
-  dataset across a 28× size span. A derived default is deferred — the operator has no input that
+- Memory sizing is **documented, not derived.** Measured per-region figures go in the runbook: a
+  serving pod's working set is 0.42–0.57 of the compiled dataset across a 28× size span. A derived default is deferred — the operator has no input that
   measures the compiled bytes (see [Alternatives](#alternatives-considered)).
 - The operator-owned HPA carries a **deliberately slow `behavior`** in both directions: one pod per
   600s up (matching the documented snapshot-restore cap) and one pod per 600s down behind a 30-minute
@@ -521,12 +519,10 @@ operator forgoes every part of it:
 So neither load mode shares: `heap` gives each pod its own resident copy, and `mmap` maps a
 *distinct* volume per pod, so the page cache holds one copy per pod rather than one per node.
 
-### What production actually looks like
+### What a serving pod actually uses
 
-Measured 2026-11-04 on a live seven-region deployment — **not** this operator, a hand-rolled
-deployment of the same workload. Its Prometheus holds both a production and a staging copy; every
-figure below is filtered to **production** (14 pods, 2 per region, on 7 nodes). Dataset size is
-`kubelet_volume_stats_used_bytes` on each region's dataset volume; peak memory is `max` of
+Measured 2026-11-04 on a running deployment of the same workload — **not** this operator. Dataset
+size is `kubelet_volume_stats_used_bytes` on each region's dataset volume; peak memory is `max` of
 `container_memory_working_set_bytes`.
 
 **"Working set", not RSS.** The two are different and the difference matters here. RSS is a
@@ -542,16 +538,16 @@ directly. Under `mmap` the data is page cache, which counts toward the working s
 active but not toward RSS — so the same number would both over-reserve and move with memory
 pressure, which is why `mmap` sizing is an open question rather than a reuse of this one.
 
-| Region | Dataset on disk | Peak working set | Working set ÷ disk | Configured request | Request ÷ disk |
-| --- | --- | --- | --- | --- | --- |
-| central-america | 3.46 GiB | 1.84 GiB | 0.53 | 2 GiB | 0.58 |
-| australia-oceania | 4.75 GiB | 2.28 GiB | 0.48 | 2.5 GiB | 0.53 |
-| south-america | 24.75 GiB | 14.19 GiB | 0.57 | 15 GiB | 0.61 |
-| africa | 34.86 GiB | 18.80 GiB | 0.54 | 26 GiB | 0.75 |
-| north-america | 79.86 GiB | 39.90 GiB | 0.50 | 45 GiB | 0.56 |
-| europe | 92.97 GiB | 39.17 GiB | 0.42 | 42 GiB | 0.45 |
-| asia | 95.28 GiB | 53.07 GiB | 0.56 | 57 GiB | 0.60 |
-| | | | **0.42–0.57**<br>mean 0.52 | | **0.45–0.75**<br>mean 0.58 |
+| Region | Dataset on disk | Peak working set | Working set ÷ disk |
+| --- | --- | --- | --- |
+| central-america | 3.46 GiB | 1.84 GiB | 0.53 |
+| australia-oceania | 4.75 GiB | 2.28 GiB | 0.48 |
+| south-america | 24.75 GiB | 14.19 GiB | 0.57 |
+| africa | 34.86 GiB | 18.80 GiB | 0.54 |
+| north-america | 79.86 GiB | 39.90 GiB | 0.50 |
+| europe | 92.97 GiB | 39.17 GiB | 0.42 |
+| asia | 95.28 GiB | 53.07 GiB | 0.56 |
+| | | | **0.42–0.57**<br>mean 0.52 |
 
 **A serving pod's working set is about half the compiled dataset, and the ratio holds across a 28×
 span of dataset sizes.** `osrm-routed` loads only the `.osrm.*` blocks it needs, not the whole file
@@ -568,16 +564,15 @@ this section is about **serving** memory.
 
 Two more facts follow, and they decide the placement design.
 
-**1. For the large regions, a right-sized request already separates same-region pods.** No node
-carried two pods of the *same* region, while 5 of the 7 nodes carried two or three pods of
-*different* regions. Per-node OSRM memory requests reached **71 GiB** on the busiest node
-(`africa` 26 + `north-america` 45). Node capacity itself was not retrievable (see the
-[Verification record](#verification-record)), so this is an inference from the request sums rather
-than a measurement — but a second `asia` pod needs a further 57 GiB on top of that, which on nodes
-of the size those sums imply does not fit.
+**1. For the large regions, a right-sized request already separates same-region pods.** In the
+measured deployment no node carried two pods of the *same* region, while most nodes carried two or
+three pods of *different* regions. Node capacity was not measured (see the
+[Verification record](#verification-record)), so this is an inference rather than a measurement —
+but a second `asia` pod needs a further 57 GiB (0.6 × its dataset) on a node that already holds
+other regions, which on a commonly sized node does not fit.
 
-**For the small regions it does not hold.** Two `central-america` pods at 2 GiB each fit on any node
-in that fleet with room to spare. There, the soft anti-affinity is the only thing separating them —
+**For the small regions it does not hold.** Two `central-america` pods at about 2 GiB each (0.6 × the
+dataset) fit on any node with room to spare. There, the soft anti-affinity is the only thing separating them —
 which is the real reason rule 9 exists, and why the request is not a substitute for it.
 
 **2. Different-region co-location is good and must stay possible.** Those 2–3 pods per node are how
@@ -598,8 +593,7 @@ large amount of capacity, so the anti-affinity has to select only this deploymen
 - The operator derives **no memory request.** Sizing is the user's, guided by the table above.
 
 The table is the guidance: a serving pod needs roughly **0.6 × the compiled dataset size** as a
-memory request, which clears every measured working-set ratio (max 0.57) and sits inside what operators
-configured by hand (0.45–0.75, mean 0.58). The runbook carries it with the per-region figures.
+memory request, which clears every measured working-set ratio (max 0.57). The runbook carries it with the per-region figures.
 
 Deriving that automatically is deferred, and not for want of a coefficient: the operator has no
 input that measures the compiled bytes. The one candidate, the VolumeSnapshot's `restoreSize`, is a
@@ -1220,26 +1214,21 @@ namespace, on 2026-10-19.
 | A live HPA claims `.spec.replicas` the way the probes' writes did | inferred from the scale-subresource probes | **Partly unverified.** The probes used `kubectl` and a raw PATCH, not a live HPA; confirm in the Kind run |
 | VPA in-place resize maturity | not checked | **Unverified.** Not relied on — VPA appears only as a rejected alternative |
 
-### Production measurements
+### Sizing measurements
 
-Queried 2026-11-04 against a live seven-region OSRM deployment via its Prometheus. This is **not** a
-deployment of this operator — it is a hand-rolled deployment of the same workload — so it
-establishes the shape of the problem and real sizing practice, not this operator's own behaviour.
-That Prometheus holds a production and a staging copy; every figure is filtered to the production
-copy. Including the staging copy moved each ratio by under 3%, but the filter is what the figures
-above are taken from.
+Queried 2026-11-04 against a running OSRM deployment via its Prometheus. This is **not** a
+deployment of this operator — it is a separate deployment of the same workload — so it establishes
+the shape of the problem, not this operator's own behaviour.
 
 | Check | Query | Result |
 | --- | --- | --- |
 | Peak working set per region | `max by (region) (container_memory_working_set_bytes{…})` | 1.84 GiB (central-america) to 53.07 GiB (asia) |
 | Dataset size per region | `max by (region) (kubelet_volume_stats_used_bytes{…})` | 3.46 GiB to 95.28 GiB — a **28× span** |
 | **Working set ÷ dataset size** | the two above, per region | **0.421–0.573, mean 0.515.** The basis for the `0.6` coefficient |
-| Configured memory request | `max by (region) (kube_pod_container_resource_requests{resource="memory"})` | 0.45–0.75 × dataset size, mean 0.58 — hand-set practice brackets `0.6` |
 | Same-region pods per node | `max by (region) (count by (node, region) (…))` | **1 for every region** — no same-region co-location |
-| Any OSRM pods per node | `count by (node) (…)` | 5 of 7 nodes carry **2–3** pods, all of *different* regions |
-| Per-node memory requests | `topk(3, sum by (node) (…))` | **71, 62, 59.5 GiB** — a second asia pod (+57 GiB) fits nowhere |
-| Peak CPU per pod, 7 days | `max_over_time(rate(container_cpu_usage_seconds_total[5m])[7d:10m])` | 0.003–0.99 cores against requests of 1–2.5 cores: **under 40% of request for the busiest region, under 10% for the other six.** This workload is memory-sized, not CPU-sized |
-| Node allocatable memory | `kube_node_status_allocatable` | **Not retrievable** — node-level series are aggregated away, so node size is inferred from the per-node request sums, not measured |
+| Any OSRM pods per node | `count by (node) (…)` | Most nodes carry **2–3** pods, all of *different* regions |
+| Peak CPU per pod, 7 days | `max_over_time(rate(container_cpu_usage_seconds_total[5m])[7d:10m])` | **Under 40% of request for the busiest region, under 10% for the other six.** This workload is memory-sized, not CPU-sized |
+| Node allocatable memory | `kube_node_status_allocatable` | **Not retrievable** — node-level series are aggregated away, so node size was not measured |
 | Whether that deployment sets anti-affinity | not determinable from metrics | **Unverified.** The separation is consistent with both an explicit rule and the request arithmetic; the arithmetic alone suffices for the large regions |
 | `restoreSize` → working set on an operator-built dataset | not measurable there | **Unverified.** Open question 6; this operator's snapshot is PBF-free by construction, so the quantities should match, but it has not been measured |
 | HPA writes Scale only when desired ≠ current | reasoned from the controller's write condition | **Source-confirmed, cluster-unverified.** It is the third of the three reasons Alternative 1 fails |
