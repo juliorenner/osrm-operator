@@ -184,7 +184,7 @@ operator's storage responsibility is essentially "create a PVC, ensure it's Read
 **Mechanism.** Compile writes to a Regional Persistent Disk in ReadWriteOnce mode. After compile,
 create a new PV with `accessModes: [ReadOnlyMany]` over the same underlying `volumeHandle`, delete
 the RW PV/PVC, and bind a ROX PVC that all serving pods mount read-only. This is what 0001
-describes and what `osrm-deploy` implements.
+describes and what an existing hand-rolled deployment implements.
 
 **K8s API shape.** One Deployment. Two PVs and two PVCs (RW during build, ROX during serve). The
 operator manages the ordered RW → ROX PV surgery under a finalizer.
@@ -196,7 +196,7 @@ operator manages the ordered RW → ROX PV surgery under a finalizer.
 - Warm page-cache reuse across all pods on the same node (they share OS page cache for the same
   block file).
 - mmap-compatible.
-- Already validated in production by `osrm-deploy`.
+- Already validated in production by an existing hand-rolled deployment.
 
 **Cons.**
 
@@ -375,8 +375,8 @@ per cloud CSI driver before committing.
 
 ## Cost analysis with right-sized disks
 
-The osrm-deploy hardcode of 200 GB per PVC inflated cost estimates in proposal 0001. Actual
-compiled OSRM dataset sizes vary by more than two orders of magnitude:
+A hardcoded 200 GB per PVC, taken from an existing deployment, inflated cost estimates in proposal
+0001. Actual compiled OSRM dataset sizes vary by more than two orders of magnitude:
 
 | Region          | Raw PBF (approx) | Compiled `.osrm.*` (approx, 2–4× PBF) |
 | --------------- | ---------------- | ------------------------------------- |
