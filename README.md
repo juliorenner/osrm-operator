@@ -7,6 +7,10 @@ A Kubernetes operator for [OSRM](https://github.com/Project-OSRM/osrm-backend) (
 Machine) servers. You describe one routing server; the operator builds the map data, serves it, and
 upgrades it with no downtime.
 
+> [!WARNING]
+> **Alpha, not validated for production.** The API is `v1alpha1` and may change between releases
+> without a migration path. Try it on a test cluster first, and expect rough edges.
+
 Both controllers work end to end. One-step rollback is not there yet: see [Status](#status).
 
 ## What it does
