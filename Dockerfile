@@ -1,5 +1,8 @@
-# Build the manager binary
-FROM golang:1.26 AS builder
+# Build the manager binary.
+# The builder runs on the machine's own platform and cross-compiles for the target
+# (GOARCH below). Without --platform a multi-arch build compiles under CPU emulation,
+# which takes many minutes.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
