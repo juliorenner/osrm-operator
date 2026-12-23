@@ -118,12 +118,24 @@ packages the chart with `version` and `appVersion` taken from the release tag.
 Publishing a GitHub release publishes the image and the chart.
 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) does the work.
 
-1. Merge everything the release needs to `main`. Release Drafter keeps a draft release with the
-   notes up to date.
-2. On GitHub, open the draft under Releases. Set its tag to `vX.Y.Z` on `main` (SemVer; a
-   pre-release such as `v0.2.0-rc.1` works too). Edit the notes if needed.
+Release Drafter keeps one draft release up to date on every merge to `main`
+([`.github/release-drafter.yml`](../../.github/release-drafter.yml)). The draft is the changelog:
+
+- **Notes:** one line per merged PR, grouped by its label (Breaking Changes, Features, Bug Fixes,
+  Documentation, Maintenance), then the install commands for that version.
+- **Version:** worked out from the same labels. `feature` or `breaking` raises the minor version,
+  anything else the patch version. Before v1 a breaking change does not raise the major version.
+
+To release:
+
+1. Merge everything the release needs to `main`.
+2. On GitHub, open the draft under Releases. Check the tag (`vX.Y.Z`, on `main`) and the notes. If
+   you change the tag, change the version in the install commands too. A pre-release tag such as
+   `v0.2.0-rc.1` works.
 3. Publish it. The workflow pushes `ghcr.io/juliorenner/osrm-operator:X.Y.Z` (linux/amd64 and
-   linux/arm64), then chart `X.Y.Z` to `oci://ghcr.io/juliorenner/charts/osrm-operator`.
+   linux/arm64), then chart `X.Y.Z` to `oci://ghcr.io/juliorenner/charts/osrm-operator`. It then
+   attaches two files to the release: the chart (`osrm-operator-X.Y.Z.tgz`) and `install.yaml`,
+   the same install for `kubectl apply -f`.
 4. Check that the Release workflow run is green, then install the chart (see Install).
 
 After the first release only: both ghcr packages start private. Make `osrm-operator` and
