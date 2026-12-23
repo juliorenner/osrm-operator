@@ -518,7 +518,7 @@ TOKEN=$(kubectl --context kind-<name> -n osrm-operator-system create token metri
 
 Four hours covers sections 4 to 4b. Section 4c runs on its own cluster, where this token does not
 authenticate: run the same three commands there, with that cluster's context. Four hours also covers
-4c's 35-minute progress deadline. An expired token shows as a 401: create a new one.
+4c's progress deadline (about 45 minutes by default). An expired token shows as a 401: create a new one.
 
 Scrape through a port-forward. The certificate is self-signed, so `curl` needs `-k`:
 

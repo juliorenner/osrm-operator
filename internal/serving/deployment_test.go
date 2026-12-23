@@ -68,6 +68,7 @@ func TestBuildServingDeploymentProgressDeadlineFollowsStartupWindow(t *testing.T
 	}{
 		{"unset window: 40 minutes plus the margin", nil, 2400 + 300},
 		{"one-hour window", ptr.To(int32(3600)), 3600 + 300},
+		{"the minimum window", ptr.To(int32(60)), 60 + 300},
 		{"the maximum window", ptr.To(int32(21600)), 21600 + 300},
 		{"an odd window counts its rounded-up probe time", ptr.To(int32(61)), 62 + 300},
 	}

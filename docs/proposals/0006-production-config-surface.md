@@ -6,6 +6,7 @@
 | **Authors**              | @juliorenner                                                                                 |
 | **Created**              | 2026-10-19                                                                                   |
 | **Supersedes (in part)** | [Proposal 0003](./0003-osrmdeployment-api.md) — its reserved "new serving knobs (HPA, PDB, placement, probes)" note, all but probes |
+| **Superseded (in part) by** | [Proposal 0008](./0008-serving-startup-window.md) — the fixed "2s × 900 ≈ 30 minutes" startup window and the 35-minute progress deadline quoted below are now the configurable `startupDeadlineSeconds` (default 40 minutes, deadline 45) |
 | **Tracking issue**       | [#20](https://github.com/juliorenner/osrm-operator/issues/20)                                |
 
 > This is the design of record for the OSRMDeployment production config surface: how many pods run,
