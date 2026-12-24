@@ -224,7 +224,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// Step 5 — garbage-collect superseded datasets, then requeue for the earliest of
 	// the terminal poll and the next scheduled check.
-	if err := r.collectDatasetGarbage(ctx, dep); err != nil {
+	if err := r.collectDatasetGarbage(ctx, dep, outcome.Deploy); err != nil {
 		return ctrl.Result{}, fmt.Errorf("collecting superseded datasets: %w", err)
 	}
 	return requeueFor(target, outcome, tracked.WakeAfter), nil
@@ -580,14 +580,21 @@ func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDep
 
 // collectDatasetGarbage deletes the owned datasets this deployment no longer needs
 // (see dataset.SupersededDatasets for the rules) and records the history it kept.
-// Finished datasets are only released once DatasetUpToDate is True, which
-// setDatasetUpToDate writes in step 4 for a served target, because that means no pod
-// can still restore from any other dataset. A failure is reported as a warning event
-// and returned so the pass backs off and retries.
+// Finished datasets are only released once the target is served (DatasetUpToDate is
+// True) and the live Deployment has finished rolling out the template step 3 applied.
+// The name match alone is not enough: a swap given up on mid-rollout makes the target
+// the served dataset again while pods of the abandoned target are still running or
+// restoring from its snapshot. The trade-off is deliberate: while the Deployment has
+// not settled (a replica that stays unavailable, say), superseded datasets and their
+// snapshots are kept, with no upper bound. The check is the same rollout-complete rule
+// that records the served dataset, and it can only delay a delete, never cause one. A
+// failure is reported as a warning event and returned so the pass backs off and
+// retries.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment) error {
+	dep *osrmv1alpha1.OSRMDeployment, live *appsv1.Deployment) error {
 	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
-	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, upToDate)
+	targetServed := upToDate && serving.RolloutComplete(live)
+	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, targetServed)
 	dep.Status.History = garbage.History
 
 	logger := logf.FromContext(ctx)
