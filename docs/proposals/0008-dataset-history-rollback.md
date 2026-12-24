@@ -262,8 +262,11 @@ specs, and the full rollback is a spec of `make test-e2e`.
   `spec.history.limit` and a spec-edit rollback. "Point the Deployment at the previous dataset by
   name" becomes "set `spec.dataset` back to its values".
 - **0003.** Unchanged. Open question 2 (by-name pin) stays open.
-- **0005.** Unchanged. Unpinning after a rollback moves forward to the tracked date, which may
-  be a kept dataset, so it may need no build either.
+- **0005.** Unchanged. On a scheduled deployment a rollback sets `sourceDate`, which pins it:
+  scheduled upgrades stop until `sourceDate` is removed (`UpstreamTracking` is `False`, reason
+  `Pinned`). Nothing else pins. Removing the pin keeps the served date and checks at the next
+  slot; if upstream still has the date rolled back from as its newest, that check goes back to
+  it, with no build when it is kept. So keep the pin until upstream publishes a newer date.
 - **ADR-0009.** Amended: the superseded-dataset delete keeps the datasets in the history. Still
   no finalizer.
 - **ADR-0003, ADR-0008.** Unchanged. A kept dataset is not edited; going back to it is a
