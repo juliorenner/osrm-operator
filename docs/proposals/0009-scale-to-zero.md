@@ -83,13 +83,13 @@ Each rule sits in the function that already owns its concern. "Pinned by" names 
 | Condition | At zero |
 | --- | --- |
 | `Ready` | True `ScaledToZero` once the Deployment is applied at 0. The message names the dataset in the template, the one the scale-up starts on, and says the pods are "stopped or stopping". Conflicts still read False, as above zero |
-| `DatasetUpToDate` | True `UpToDate` as soon as the template is on the built target, "Target dataset … is in the pod template and serves once spec.serving.replicas is above 0": at zero nothing rolls out, and the Deployment matches the spec, as for Ready. While the target builds it reads `BuildingDataset` as usual. On the scale-up pass it reads `RollingOut` until that rollout completes. Since it does not read `RollingOut` at zero, `UpgradeInFlight` does not hold a due check on the scale-up pass: the check runs at once, as a missed slot does, while the pods start on the target |
+| `DatasetUpToDate` | True `UpToDate` as soon as the template is on the built target, "Target dataset … is in the pod template and serves once spec.serving.replicas is above 0": at zero nothing rolls out, and the Deployment matches the spec, as for Ready. While the target builds it reads `BuildingDataset` as usual. On the scale-up pass it reads `RollingOut` until that rollout completes. Since it does not read `RollingOut` at zero, `UpgradeInFlight` does not hold a due check on the scale-up pass: the check runs at once, as a missed slot does, while the pods start on the template's dataset. If the check finds a newer date, that dataset builds as on any pass (`BuildingDataset`) and swaps in once built |
 | `UpstreamTracking` | Computed as on any pass; only the check itself waits |
 
 - No Warning event: zero is asked for, not a failure.
 - Printer columns: `READY=True`, `REASON=ScaledToZero`, `REPLICAS=0`. `SERVING` shows the date of
-  `status.served`, the last dataset pods ran. After an edit at zero the template is already on a
-  newer one: `SOURCEDATE` shows its date, `DATASETUPTODATE=True UpToDate`, and the `DatasetUpToDate`
+  `status.served`, the last dataset pods ran. Once the dataset of an edit at zero is built, the
+  template is on it: `SOURCEDATE` shows its date, `DATASETUPTODATE=True UpToDate`, and the `DatasetUpToDate`
   and Ready messages name it.
 - Metrics (proposal 0007) carry the reason:
   `osrm_deployment_condition{type="Ready",status="True",reason="ScaledToZero"}`.

@@ -505,7 +505,7 @@ type OSRMDeploymentStatus struct {
 	//   pointed back at the dataset they were already serving; it persists until the
 	//   target dataset is rebuilt or spec.dataset names a different one.
 	//   While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
-	//   template is on the built target, which serves once the count rises;
+	//   template is on the built target, whose pods start once the count rises;
 	//   status.served keeps the last dataset pods ran.
 	// - "UpstreamTracking": present only while spec.upgrade is set. True with
 	//   reason "Tracking" while checks run on the schedule; False with reason
