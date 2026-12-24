@@ -32,8 +32,12 @@ Prerequisite: the cluster needs the VolumeSnapshot CRDs, the snapshot controller
 snapshot-capable CSI StorageClass and a VolumeSnapshotClass. Without the VolumeSnapshot
 CRDs the manager cannot start.
 {{- if .Values.snapshotClass.create }}
-This release creates the VolumeSnapshotClass {{ .Values.snapshotClass.name }}. Set
-spec.storage.snapshotClassName to it{{ if not .Values.snapshotClass.default }}, or set snapshotClass.default=true{{ end }}.
+This release creates the VolumeSnapshotClass {{ .Values.snapshotClass.name }}.
+{{- if .Values.snapshotClass.default }} It is the default
+class, so spec.storage.snapshotClassName can stay empty.
+{{- else }} Set
+spec.storage.snapshotClassName to it, or set snapshotClass.default=true.
+{{- end }}
 {{- else }}
 The chart can create the VolumeSnapshotClass: set snapshotClass.create=true.
 {{- end }}

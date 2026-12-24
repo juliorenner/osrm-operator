@@ -136,9 +136,9 @@ It does not describe every value.
 ## Upgrade and uninstall
 
 - `helm upgrade` applies CRD changes: the CRDs are templates, not files under `crds/`.
-- `helm uninstall` removes everything the chart created except the CRDs and the snapshot class
-  (`crd.keep`). The CRs and the OSRM workloads they own keep running, unreconciled, until you
-  reinstall.
+- `helm uninstall` removes everything the chart created except the CRDs (`crd.keep`) and the
+  snapshot class (`crd.keep`, or `crd.enabled=false`). The CRs and the OSRM workloads they own
+  keep running, unreconciled, until you reinstall.
 - One namespaced object outlives the release: the leader-election Lease
   `e9cbfc72.juliorenner`. The manager creates it at runtime, so Helm does not own it. Delete the
   release namespace to remove it.
