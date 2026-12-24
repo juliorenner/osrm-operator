@@ -246,7 +246,9 @@ orchestration).
 
 ### D. `snapshot-per-pod` — generic ephemeral + VolumeSnapshot (recommended)
 
-**Mechanism.** Compile writes to a source PVC. Take a `VolumeSnapshot`. Each serving pod uses a
+**Mechanism.** Compile writes to a source PVC and flushes it to disk before the Job exits, since the
+snapshot is cut while the volume is still mounted and captures only what reached the disk. Take a
+`VolumeSnapshot`. Each serving pod uses a
 Kubernetes **generic ephemeral volume** whose `volumeClaimTemplate` references the snapshot as its
 `dataSource`. When the pod is scheduled, Kubernetes automatically creates a per-pod PVC named
 `<pod>-<volume>` in the pod's zone (via CSI `WaitForFirstConsumer`), restored from the snapshot.
