@@ -711,15 +711,16 @@ Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
 
 ## 4i. Exercise it — scale to zero (proposal 0009)
 
-`replicas: 0` stops the serving pods and keeps every dataset. The autoscaler step needs
-metrics-server (section 4e, "Scaling for real needs a metrics source"). Run on a throwaway cluster.
+`replicas: 0` stops the serving pods and keeps every dataset. Builds still run at zero; nothing
+is served or swapped until the count rises. The autoscaler step needs metrics-server (section 4e,
+"Scaling for real needs a metrics source"). Run on a throwaway cluster.
 
 ```bash
 # 1. serve a dataset (section 4b); note the datasets, snapshots and Jobs
 kubectl --context kind-<name> get osrmdatasets,volumesnapshots,jobs \
   -o custom-columns=KIND:.kind,NAME:.metadata.name,UID:.metadata.uid > /tmp/before
 
-# 2. scale to 0: pods go, READY=True REASON=ScaledToZero REPLICAS=0; DATASETUPTODATE keeps its value
+# 2. scale to 0: pods go, READY=True REASON=ScaledToZero REPLICAS=0; DATASETUPTODATE stays True
 kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=0
 kubectl --context kind-<name> wait --for=delete pod -l osrm.juliorenner/deployment=osrmdeployment-sample
 kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample -o wide
@@ -745,13 +746,30 @@ kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --repli
 kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample \
   --for=jsonpath='{.spec.serving.replicas}'=2
 
-# 5. a new deployment created at 0 builds nothing until it is scaled up
+# 5. a new deployment created at 0 builds its first dataset, then waits at 0 with no pod
+#    (the sample's pinned date may be too old to download; pin one from the last few days)
 sed -e 's/name: osrmdeployment-sample/name: created-at-zero/' -e 's/replicas: 1/replicas: 0/' \
+  -e 's/sourceDate: "[0-9]*"/sourceDate: "<a recent date>"/' \
   config/samples/osrm_v1alpha1_osrmdeployment.yaml | kubectl --context kind-<name> create -f -
-kubectl --context kind-<name> wait osrmdeployment/created-at-zero --timeout=120s \
+kubectl --context kind-<name> wait osrmdeployment/created-at-zero --timeout=600s \
   --for=jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'=ScaledToZero
-kubectl --context kind-<name> get osrmdatasets   # no new <created-at-zero>-<hash> dataset
-kubectl --context kind-<name> scale osrmdeployment created-at-zero --replicas=1   # the build starts
+kubectl --context kind-<name> get osrmdatasets                  # created-at-zero-<hash> Succeeded
+kubectl --context kind-<name> get pods -l osrm.juliorenner/deployment=created-at-zero   # none
+kubectl --context kind-<name> scale osrmdeployment created-at-zero --replicas=1
+kubectl --context kind-<name> wait osrmdeployment/created-at-zero --timeout=300s \
+  --for=jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'=Ready
+
+# 6. a date edit at 0 builds at once and is served only after the scale-up, served dataset first
+kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=0
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"dataset":{"sourceDate":"<a newer date>"}}}'
+kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample --timeout=600s \
+  --for=jsonpath='{.status.conditions[?(@.type=="DatasetUpToDate")].reason}'=RollingOut
+kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample \
+  -o jsonpath='{.status.served.dataset}'                        # still the old dataset
+kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=1
+kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample --timeout=300s \
+  --for=jsonpath='{.status.conditions[?(@.type=="DatasetUpToDate")].reason}'=UpToDate
 ```
 
 Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.

@@ -120,15 +120,22 @@ kubectl scale osrmdeployment monaco --replicas=2   # serves the kept dataset aga
 
 | Situation | What happens |
 | --- | --- |
-| Status at zero | `READY=True`, `REASON=ScaledToZero`, `REPLICAS=0`: no pod serves, as asked. Two exceptions: a serving Deployment the operator does not own gives `READY=False` with reason `DeploymentConflict`, as above zero; and if nothing is recorded as served and the dataset the pods restore from is gone, the pods keep running and `READY=False` with reason `DatasetNotReady` names the Deployment to delete. `ScaledToZero` shows as soon as the Deployment is at 0, while the last pods may still be stopping. `DatasetUpToDate` and `UpstreamTracking` keep their last value at zero. Alerts tell it apart with `osrm_deployment_condition{type="Ready",reason="ScaledToZero"}` |
-| Upstream schedule (`spec.upgrade`, no pinned `sourceDate`) | No check at zero. After the scale-up it checks at its next slot, not at once |
-| Dataset edit at zero (`sourceDate`, `backendVersion`, ...) | Nothing is built until you scale up; then it builds and swaps as usual |
-| Serving edit at zero (`resources`, `loadMode`, `extraArgs`, ...) | Reaches the serving Deployment at once; no pod runs until you scale up |
-| Swap still rolling out, or a ready target not yet served | Goes back to the served dataset. On the scale-up the served dataset comes up first; the swap starts once one of its pods is available |
-| Build already running | Finishes; the scale-up swaps to it |
-| New deployment created at 0 | Builds nothing until you scale it up |
-| Autoscaling | The autoscaler stops at 0 and resumes once you scale up by hand |
-| Scale-up | The pods restore the kept dataset, with no rebuild, unless a newer target finished building at zero (then it swaps to that one) |
+| Status at zero | `READY=True`, `REASON=ScaledToZero`, `REPLICAS=0`, as soon as the serving Deployment is at 0 (the last pods may still be stopping). A serving Deployment the operator does not own still gives `READY=False DeploymentConflict`. The other conditions are computed as usual |
+| Build already running | Finishes. It is served after the scale-up |
+| Dataset edit at zero (`sourceDate`, `backendVersion`, `algorithm`) | Builds at once. `DATASETUPTODATE` reads `False RollingOut` until the scale-up, then the served dataset comes up first and the swap starts once one of its pods is available. A second edit at zero deletes the first edit's unserved dataset |
+| New deployment created at 0 | Builds its first dataset, then waits at 0. It serves once you scale it up |
+| Upstream schedule (`spec.upgrade`, no pinned `sourceDate`) | No check at zero. A slot that came due at zero is checked on the scale-up |
+| Autoscaler, budget, Service | Applied as usual. The autoscaler stops at 0 and resumes once you scale up by hand |
+| Served dataset deleted by hand at zero | As above zero: it is rebuilt, and the pods stay until that build is done |
+
+At zero the served date stays where it was, so an alert on the age of the served data fires for a
+region you stopped on purpose. Leave those out:
+
+```promql
+(time() - osrm_deployment_served_source_timestamp_seconds) > 14 * 86400
+  unless on (namespace, name)
+  osrm_deployment_condition{type="Ready", reason="ScaledToZero"}
+```
 
 See [proposal 0009](./docs/proposals/0009-scale-to-zero.md) and [runbook 4i](./docs/local-testing.md).
 

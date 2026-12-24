@@ -140,10 +140,7 @@ is defined as **the serving state matches the spec**:
 | Pods should serve and do not, or a conflict blocks the operator | False | as before |
 
 A Kubernetes Deployment at 0 replicas is `Available=True` for the same reason. The rest of this
-ADR stands: the pass at zero writes `Ready` through `setReady` and sets `observedGeneration`.
-`DatasetUpToDate` and `UpstreamTracking` keep their last value, because the first pass above zero
-reads them back. It returns with no requeue, and the watches on the CR and the serving Deployment
-wake the next pass. The one exception is a `DeploymentConflict`, which polls as it does above zero.
+ADR stands: the pass at zero is the normal pass, and every condition is computed as on any pass.
 
 ## References
 
