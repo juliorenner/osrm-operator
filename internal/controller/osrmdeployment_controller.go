@@ -303,11 +303,11 @@ func classifyReady(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcom
 
 // scaledToZeroReady is Ready once the serving Deployment was applied at 0, as the
 // spec asks. It is reported at once: pods still in their shutdown are not waited
-// for, and the message says so.
-func scaledToZeroReady(applied string) deployCondition {
+// for.
+func scaledToZeroReady(appliedName string) deployCondition {
 	return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonScaledToZero,
 		fmt.Sprintf("Scaled to zero by request: serving pods are stopped or stopping; "+
-			"dataset %q serves when spec.serving.replicas is above 0", applied)}
+			"dataset %q serves when spec.serving.replicas is above 0", appliedName)}
 }
 
 // upToDateReason is the DatasetUpToDate reason for a target that is not ready.

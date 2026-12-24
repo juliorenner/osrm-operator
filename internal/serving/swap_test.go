@@ -127,9 +127,9 @@ func TestDecideSwap(t *testing.T) {
 	suppressed := withSwapFailed(newDeployment())
 	rearmed := withSwapFailed(newDeployment())
 	rearmed.Generation++
-	scaledToZero := withSwapFailed(newDeployment())
-	scaledToZero.Generation++
-	scaledToZero.Spec.Serving.Replicas = ptr.To(int32(0))
+	failedThenScaledToZero := withSwapFailed(newDeployment())
+	failedThenScaledToZero.Generation++
+	failedThenScaledToZero.Spec.Serving.Replicas = ptr.To(int32(0))
 
 	for _, tc := range []struct {
 		name           string
@@ -162,7 +162,7 @@ func TestDecideSwap(t *testing.T) {
 		{"a spec edit re-arms a persisted SwapFailed",
 			rearmed, served, target, liveOnServed, target, SwapProceeding, ""},
 		{"a scale to zero does not re-arm a persisted SwapFailed",
-			scaledToZero, served, target, liveOnServed, served, SwapFailed, ""},
+			failedThenScaledToZero, served, target, liveOnServed, served, SwapFailed, ""},
 		{"no live Deployment proceeds",
 			dep, served, target, nil, target, SwapProceeding, ""},
 		{"served is already the target",

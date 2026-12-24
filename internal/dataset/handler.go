@@ -213,16 +213,16 @@ func BuildPhaseOf(ds *osrmv1alpha1.OSRMDataset) BuildPhase {
 // selected.
 // Beyond that, two rules:
 //
-//  1. A dataset that is not built and not the target goes on any pass. An unfinished
+//  1. A dataset that is not built and not in use goes on any pass. An unfinished
 //     one is a superseded build: its compile Job is burning compute for a dataset
 //     nobody will serve, and it has never had serving pods, because the pod template
 //     only repoints to a dataset once it is built. A failed one is a tombstone that
 //     would otherwise pile up, one per failed scheduled upgrade; the failed target
 //     itself stays until the target moves on, so the user can inspect it.
-//  2. A built dataset is selected only once otherDatasetsUnused: no pod can still
+//  2. A built dataset is selected only once builtDatasetsReleasable: no pod can still
 //     restore from it. Until then a failed swap's target and a target the spec
 //     moved off stay put.
-func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, inUse []string, otherDatasetsUnused bool,
+func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, inUse []string, builtDatasetsReleasable bool,
 	kept []osrmv1alpha1.PreviousDataset) []*osrmv1alpha1.OSRMDataset {
 	var superseded []*osrmv1alpha1.OSRMDataset
 	for i := range owned {
@@ -230,7 +230,7 @@ func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, inUse []string, otherD
 		if slices.Contains(inUse, ds.Name) || inHistory(kept, ds.Name) {
 			continue
 		}
-		if BuildPhaseOf(ds) == BuildSucceeded && !otherDatasetsUnused {
+		if BuildPhaseOf(ds) == BuildSucceeded && !builtDatasetsReleasable {
 			continue
 		}
 		superseded = append(superseded, ds)
@@ -245,18 +245,17 @@ type GarbageOutcome struct {
 	History []osrmv1alpha1.PreviousDataset
 }
 
-// CollectGarbage lists the datasets this OSRMDeployment owns, keeps the ones its
-// history still holds (KeptHistory), the target, the served one and applied (the one
-// the serving template was applied with this pass; nil when nothing was), deletes the ones SupersededDatasets
-// selects and returns them, stopping at the first failure so the caller can back off
-// and retry — the datasets deleted before the failure are still returned. When the
-// list itself fails nothing is known, so the history returned is the one status
-// already holds.
+// CollectGarbage lists the datasets this OSRMDeployment owns, deletes the ones
+// SupersededDatasets selects and returns them, stopping at the first failure so the
+// caller can back off and retry — the datasets deleted before the failure are still
+// returned. Never collected: the target, the served dataset, applied (nil when this
+// pass applied nothing) and the kept history (KeptHistory). When the list itself
+// fails nothing is known, so the history returned is the one status already holds.
 // Each delete cascades the dataset's compile Job and VolumeSnapshot through owner
 // references (ADR-0009). Like the other domain handlers it does not log; the
 // controller narrates.
 func (h *DatasetHandler) CollectGarbage(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
-	applied *osrmv1alpha1.OSRMDataset, otherDatasetsUnused bool) (GarbageOutcome, error) {
+	applied *osrmv1alpha1.OSRMDataset, builtDatasetsReleasable bool) (GarbageOutcome, error) {
 	owned, err := h.listOwned(ctx, dep)
 	if err != nil {
 		return GarbageOutcome{History: dep.Status.History}, err
@@ -266,7 +265,7 @@ func (h *DatasetHandler) CollectGarbage(ctx context.Context, dep *osrmv1alpha1.O
 	if applied != nil {
 		inUse = append(inUse, applied.Name)
 	}
-	for _, ds := range SupersededDatasets(owned, inUse, otherDatasetsUnused, outcome.History) {
+	for _, ds := range SupersededDatasets(owned, inUse, builtDatasetsReleasable, outcome.History) {
 		if err := h.deleteOwned(ctx, dep, ds); err != nil {
 			return outcome, fmt.Errorf("garbage-collecting dataset %q: %w", ds.Name, err)
 		}

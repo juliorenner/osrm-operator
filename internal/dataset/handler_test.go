@@ -443,16 +443,16 @@ func namesOf(list []*osrmv1alpha1.OSRMDataset) []string {
 func TestSupersededDatasets(t *testing.T) {
 	list, targetName := gcFixture(t, newDeployment())
 
-	target := []string{targetName}
+	onlyTarget := []string{targetName}
 	// Rule 1: the abandoned build and the failed build go; a built dataset waits for
-	// the target, because it may be the one serving.
-	if got := namesOf(SupersededDatasets(list, target, false, nil)); !reflect.DeepEqual(got, []string{abandonedDatasetName, failedDatasetName}) {
-		t.Errorf("target not served: superseded = %v, want the abandoned and the failed builds", got)
+	// the built datasets to be releasable, because it may be the one serving.
+	if got := namesOf(SupersededDatasets(list, onlyTarget, false, nil)); !reflect.DeepEqual(got, []string{abandonedDatasetName, failedDatasetName}) {
+		t.Errorf("not releasable: superseded = %v, want the abandoned and the failed builds", got)
 	}
-	// Rule 2: once the target is served, every non-target dataset goes.
+	// Rule 2: once built datasets are releasable, every dataset not in use goes.
 	want := []string{abandonedDatasetName, servedDatasetName, failedDatasetName, keptDatasetName}
-	if got := namesOf(SupersededDatasets(list, target, true, nil)); !reflect.DeepEqual(got, want) {
-		t.Errorf("target served: superseded = %v, want %v", got, want)
+	if got := namesOf(SupersededDatasets(list, onlyTarget, true, nil)); !reflect.DeepEqual(got, want) {
+		t.Errorf("releasable: superseded = %v, want %v", got, want)
 	}
 	// A dataset in use is never selected, even with the others released.
 	want = []string{abandonedDatasetName, failedDatasetName, keptDatasetName}
@@ -461,7 +461,7 @@ func TestSupersededDatasets(t *testing.T) {
 	}
 	// A dataset the history keeps is never selected.
 	want = []string{abandonedDatasetName, servedDatasetName, failedDatasetName}
-	if got := namesOf(SupersededDatasets(list, target, true, keptHistory())); !reflect.DeepEqual(got, want) {
+	if got := namesOf(SupersededDatasets(list, onlyTarget, true, keptHistory())); !reflect.DeepEqual(got, want) {
 		t.Errorf("target served, history kept: superseded = %v, want %v", got, want)
 	}
 }

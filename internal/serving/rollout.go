@@ -32,8 +32,7 @@ func RolloutComplete(deploy *appsv1.Deployment) bool {
 		deploy.Status.AvailableReplicas >= desired
 }
 
-// RolloutStalled reports whether the current rollout was given up on. A scale-up
-// from zero onto an unchanged template is no rollout, so it never reads stalled. A stale
+// RolloutStalled reports whether the current rollout was given up on. A stale
 // "timed out" condition from an earlier rollout can survive until new pods appear,
 // so it only counts once the Deployment has seen the new template and at least one
 // of its pods exists. Available replicas are ignored on purpose: a stalled rollout

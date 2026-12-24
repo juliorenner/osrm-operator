@@ -5240,9 +5240,7 @@ func TestDeployAtZeroKeepsTheServedDataset(t *testing.T) {
 	if ready := assertScaledToZeroReady(t, c, dep); !strings.Contains(ready.Message, servedDS.Name) {
 		t.Errorf("Ready message %q should name the kept dataset %q", ready.Message, servedDS.Name)
 	}
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
-	upToDate := meta.FindStatusCondition(getDeploy(t, c, dep).Status.Conditions,
-		string(osrmv1alpha1.DeployConditionDatasetUpToDate))
+	upToDate := assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 	if strings.HasPrefix(upToDate.Message, "Serving") {
 		t.Errorf("DatasetUpToDate message %q claims serving at zero", upToDate.Message)
 	}
@@ -5633,4 +5631,27 @@ func TestDeployAtZeroAnEditPastAFailedSwapProceeds(t *testing.T) {
 	assertTemplateRestoresFrom(t, c, dep, newTarget)
 	assertServingReplicas(t, c, dep, 0)
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+}
+
+// An edit at zero to a dataset that is already built starts no build, so nothing
+// replaces the recorded SwapFailed: it is kept at zero, the template stays on the
+// served dataset, and the scale-up retries toward the edited target.
+func TestDeployAtZeroAnEditToABuiltDatasetKeepsTheFailedSwap(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	failedDS := builtDataset(dep)
+	markSwapFailed(dep)
+	atZero(dep)
+	builtDS := builtDatasetForDate(dep, newestDate)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, builtDS, live)
+	r := newDeployReconciler(c, s, rec)
+
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = newestDate })
+	mustReconcile(t, r, dep, "pass after the edit")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+
+	scaleTo(t, c, dep, 2)
+	mustReconcile(t, r, dep, "pass after the scale-up")
+	assertTemplateRestoresFrom(t, c, dep, builtDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
 }

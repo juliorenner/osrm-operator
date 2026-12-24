@@ -402,9 +402,8 @@ func TestReconcileDueCheckWaitsWhileAnUpgradeIsInFlight(t *testing.T) {
 	}
 }
 
-// At spec.serving.replicas 0 a due check waits, like one held back by a build in
-// flight: the slot stays armed. The first-date lookup of a deployment with nothing
-// known is not a check, and still runs: there is nothing to build without it.
+// At spec.serving.replicas 0 a due check is deferred, like one deferred by a build
+// in flight: the slot stays armed.
 func TestReconcileNoCheckAtZero(t *testing.T) {
 	scheduledDue := func() *osrmv1alpha1.OSRMDeployment {
 		dep := servingDeployment()
@@ -419,14 +418,12 @@ func TestReconcileNoCheckAtZero(t *testing.T) {
 		return dep
 	}
 	for _, tc := range []struct {
-		name      string
-		dep       func() *osrmv1alpha1.OSRMDeployment
-		wantCalls int
-		wantNext  *time.Time
+		name     string
+		dep      func() *osrmv1alpha1.OSRMDeployment
+		wantNext time.Time
 	}{
-		{"a due scheduled check waits", scheduledDue, 0, ptr.To(now.Add(-time.Minute))},
-		{"an engine bump's check waits", engineBump, 0, ptr.To(now)},
-		{"the first-date lookup runs", trackingDeployment, 1, nil},
+		{"a due scheduled check is deferred", scheduledDue, now.Add(-time.Minute)},
+		{"an engine bump's check is deferred", engineBump, now},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := &fakeResolver{date: newerDate}
@@ -435,13 +432,25 @@ func TestReconcileNoCheckAtZero(t *testing.T) {
 
 			out := reconcile(t, newHandler(resolver), dep)
 
-			if resolver.calls != tc.wantCalls {
-				t.Errorf("calls = %d, want %d", resolver.calls, tc.wantCalls)
+			if resolver.calls != 0 {
+				t.Errorf("calls = %d, want none at zero", resolver.calls)
 			}
-			if tc.wantNext != nil {
-				assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, *tc.wantNext)
-			}
+			assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, tc.wantNext)
 		})
+	}
+}
+
+// The first-date lookup of a deployment with nothing known is not a check, so it
+// runs at zero too: there is nothing to build without it.
+func TestReconcileFirstDateLookupRunsAtZero(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := trackingDeployment()
+	dep.Spec.Serving.Replicas = ptr.To(int32(0))
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if resolver.calls != 1 || out.Upgrade.SourceDate != newerDate {
+		t.Errorf("%d calls, sourceDate %q; want one call adopting %q", resolver.calls, out.Upgrade.SourceDate, newerDate)
 	}
 }
 
@@ -758,7 +767,7 @@ func TestReconcileRemovingTheScheduleDropsADeferredSlot(t *testing.T) {
 		upToDate osrmv1alpha1.OSRMDeploymentConditionReason
 	}{
 		{"deferred by the rollout", 1, osrmv1alpha1.DeployReasonRollingOut},
-		{"held at zero", 0, osrmv1alpha1.DeployReasonUpToDate},
+		{"deferred at zero", 0, osrmv1alpha1.DeployReasonUpToDate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := &fakeResolver{date: newerDate}

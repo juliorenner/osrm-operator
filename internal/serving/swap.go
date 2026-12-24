@@ -65,8 +65,8 @@ type ServingOutcome struct {
 //  1. Nothing served: apply the target. There is nothing to revert to, so a stalled
 //     first rollout is not reverted, and a persisted failure from an earlier life of
 //     the deployment does not block the first deploy.
-//  2. A persisted SwapFailed for this target and generation, or held at zero: keep
-//     serving, silently. Retrying would restart a rollout that was already given up on.
+//  2. A persisted SwapFailed (see PersistedSwapFailure): keep serving, silently.
+//     Retrying would restart a rollout that was already given up on.
 //  3. The live template already restores from the target and the Deployment
 //     controller gave up on that rollout: go back to the served dataset, once, and
 //     relay why. A scale-up from zero onto a template already on the target is no
@@ -90,8 +90,8 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 }
 
 // PersistedSwapFailure returns the DatasetUpToDate condition when it records a swap
-// to the current target that a previous pass gave up on, and nil otherwise. The
-// generation clause re-arms the swap on any spec edit, which is what makes a stall
+// a previous pass gave up on and still holds, and nil otherwise. Above zero it holds
+// for the generation it was recorded at. The generation clause re-arms the swap on any spec edit, which is what makes a stall
 // the user can fix recoverable without paying a full recompile; a scheduled upgrade
 // bumps no generation, so the controller forgets the verdict itself
 // (releaseSwapVerdict) when a tick moves the tracked date.
@@ -100,8 +100,10 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 // an autoscaler re-arms an abandoned swap with no human behind it. That is an accepted
 // cost of putting the autoscaler on the CR rather than on the Deployment
 // (Proposal 0006): the retried swap stalls and reverts once per progress deadline,
-// and traffic stays up throughout. A scale to zero re-arms nothing: the verdict holds
-// while the spec asks for 0, and the scale-up is the retry.
+// and traffic stays up throughout. A scale to zero re-arms nothing: at zero a
+// recorded SwapFailed is kept until the scale-up, which is the retry, or until a new
+// build replaces the condition. An edit at zero to an already-built dataset therefore
+// keeps reading SwapFailed until the scale-up.
 //
 // Single owner of that encoding: the controller writes the condition and reads this
 // for the message it keeps.
