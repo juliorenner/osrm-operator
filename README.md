@@ -108,6 +108,30 @@ kubectl patch osrmdeployment monaco --type merge \
 
 See [proposal 0008](./docs/proposals/0008-dataset-history-rollback.md) and [runbook 4h](./docs/local-testing.md).
 
+## Scale to zero
+
+Set `replicas` to 0 to stop the serving pods and keep the data. Deleting the `OSRMDeployment`
+would delete its datasets too, and a large region can take hours to build again.
+
+```bash
+kubectl scale osrmdeployment monaco --replicas=0   # pods go; datasets, snapshots and history stay
+kubectl scale osrmdeployment monaco --replicas=2   # serves the kept dataset again, no rebuild
+```
+
+| Situation | What happens |
+| --- | --- |
+| Status at zero | `READY=True`, `REASON=ScaledToZero`, `REPLICAS=0`: no pod serves, as asked. Two exceptions: a serving Deployment the operator does not own gives `READY=False` with reason `DeploymentConflict`, as above zero; and if nothing is recorded as served and the dataset the pods restore from is gone, the pods keep running and `READY=False` with reason `DatasetNotReady` names the Deployment to delete. `ScaledToZero` shows as soon as the Deployment is at 0, while the last pods may still be stopping. `DatasetUpToDate` and `UpstreamTracking` keep their last value at zero. Alerts tell it apart with `osrm_deployment_condition{type="Ready",reason="ScaledToZero"}` |
+| Upstream schedule (`spec.upgrade`, no pinned `sourceDate`) | No check at zero. After the scale-up it checks at its next slot, not at once |
+| Dataset edit at zero (`sourceDate`, `backendVersion`, ...) | Nothing is built until you scale up; then it builds and swaps as usual |
+| Serving edit at zero (`resources`, `loadMode`, `extraArgs`, ...) | Reaches the serving Deployment at once; no pod runs until you scale up |
+| Swap still rolling out, or a ready target not yet served | Goes back to the served dataset. On the scale-up the served dataset comes up first; the swap starts once one of its pods is available |
+| Build already running | Finishes; the scale-up swaps to it |
+| New deployment created at 0 | Builds nothing until you scale it up |
+| Autoscaling | The autoscaler stops at 0 and resumes once you scale up by hand |
+| Scale-up | The pods restore the kept dataset, with no rebuild, unless a newer target finished building at zero (then it swaps to that one) |
+
+See [proposal 0009](./docs/proposals/0009-scale-to-zero.md) and [runbook 4i](./docs/local-testing.md).
+
 ## Install with Helm
 
 The chart installs the CRDs, RBAC, the manager and its metrics Service. It does **not** install the
@@ -189,7 +213,7 @@ Notes on the steps:
 4. `sourceDate` is a Geofabrik dated snapshot (`YYMMDD`). Daily files stay about a week,
    first-of-month files a few months, 1 January files for years: pick one on the [Monaco page](https://download.geofabrik.de/europe/monaco.html).
    To follow upstream instead, see [runbook 4d](./docs/local-testing.md).
-5. The operator builds an `OSRMDataset`, then rolls out the pods. `Ready=True` means it serves traffic.
+5. The operator builds an `OSRMDataset`, then rolls out the pods. `Ready=True` means the serving state matches the spec: pods serve traffic, or `replicas` is 0 (reason `ScaledToZero`).
 6. The Service has the resource's name (`status.serviceName`) and listens on port 80.
 
 Start with a tiny region like `europe/monaco`: a large region needs far more memory to compile than
@@ -217,7 +241,7 @@ The full local runbook, with Delve debugging, is [docs/local-testing.md](./docs/
 
 ## Status
 
-- [x] Design proposals (0001–0008) and ADRs (0001–0013)
+- [x] Design proposals (0001–0009) and ADRs (0001–0013)
 - [x] `OSRMDataset` controller: build volume, compile Job, VolumeSnapshot, cleanup
 - [x] `OSRMDeployment` controller: Deployment + ClusterIP Service, snapshot-per-pod restore
 - [x] Dataset swap: create-and-swap upgrades on spec edits, retention-safe cleanup
@@ -228,3 +252,4 @@ The full local runbook, with Delve debugging, is [docs/local-testing.md](./docs/
 - [x] Operator metrics ([proposal 0007](./docs/proposals/0007-operator-metrics.md))
 - [x] Helm chart and release images on ghcr.io
 - [x] One-step rollback: the last served dataset is kept, so going back needs no rebuild
+- [x] Scale to zero: `replicas: 0` stops the pods and keeps the datasets

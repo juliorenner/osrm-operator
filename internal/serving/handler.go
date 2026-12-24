@@ -102,6 +102,20 @@ func (h *ServingHandler) datasetServedByDeployment(ctx context.Context,
 	if live == nil || !metav1.IsControlledBy(live, dep) {
 		return nil, nil
 	}
+	ds, err := h.datasetRestoredBy(ctx, dep, live)
+	if err != nil || ds == nil {
+		return nil, err
+	}
+	if rollingTowardTarget(dep, ds, live) {
+		return nil, nil
+	}
+	return ds, nil
+}
+
+// datasetRestoredBy is the built dataset of ours that live's pod template restores
+// from, or nil when the template references none.
+func (h *ServingHandler) datasetRestoredBy(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	live *appsv1.Deployment) (*osrmv1alpha1.OSRMDataset, error) {
 	snapshotName, ok := ServedSnapshotName(live)
 	if !ok {
 		return nil, nil
@@ -111,9 +125,6 @@ func (h *ServingHandler) datasetServedByDeployment(ctx context.Context,
 		return nil, err
 	}
 	if ds == nil || snapshot.GetSnapshotName(ds.Name) != snapshotName {
-		return nil, nil
-	}
-	if rollingTowardTarget(dep, ds, live) {
 		return nil, nil
 	}
 	return ds, nil

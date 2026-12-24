@@ -7,6 +7,7 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -26,6 +27,10 @@ const (
 	// SwapProceeding means the target was applied. Its rollout is under way or
 	// complete.
 	SwapProceeding SwapPhase = "Proceeding"
+	// SwapHeld means the target is ready but no pod of the served dataset is
+	// available, as after a scale-up from zero. The served dataset was applied; the
+	// swap starts once one of its pods is available.
+	SwapHeld SwapPhase = "Held"
 )
 
 // ServingOutcome is what one Deployment-side pass reports, shaped like
@@ -69,7 +74,10 @@ type ServingOutcome struct {
 //  3. The live template already restores from the target and the Deployment
 //     controller gave up on that rollout: go back to the served dataset, once, and
 //     relay why.
-//  4. Otherwise apply the target.
+//  4. The live template restores from the served dataset and none of its pods is
+//     available yet (a scale-up from zero): bring it up first. A target applied now
+//     would replace every pod with no proven one left to fall back to.
+//  5. Otherwise apply the target.
 func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.OSRMDataset,
 	live *appsv1.Deployment) (payload *osrmv1alpha1.OSRMDataset, phase SwapPhase, detail string) {
 	if target == nil {
@@ -84,7 +92,25 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 	if templateRestoresFrom(live, target) && RolloutStalled(live) {
 		return served, SwapFailed, revertDetail(live)
 	}
+	if servedPodsComingUp(live, served, target) {
+		return served, SwapHeld, ""
+	}
 	return target, SwapProceeding, ""
+}
+
+// servedPodsComingUp is rule 4 of decideSwap. Any progress deadline the Deployment
+// controller reports on the served template releases the hold, even one with no pod
+// created yet, so the target can still replace pods that never come up.
+func servedPodsComingUp(live *appsv1.Deployment, served, target *osrmv1alpha1.OSRMDataset) bool {
+	return served.Name != target.Name && templateRestoresFrom(live, served) &&
+		live.Status.AvailableReplicas == 0 && !progressDeadlineExceeded(live)
+}
+
+// progressDeadlineExceeded reports whether the Deployment's Progressing condition
+// says it timed out, whatever its pod counts.
+func progressDeadlineExceeded(deploy *appsv1.Deployment) bool {
+	cond := progressingCondition(deploy)
+	return cond != nil && cond.Status == corev1.ConditionFalse && cond.Reason == progressDeadlineExceededReason
 }
 
 // PersistedSwapFailure returns the DatasetUpToDate condition when it records a swap
@@ -146,8 +172,9 @@ func templateRestoresFrom(deploy *appsv1.Deployment, ds *osrmv1alpha1.OSRMDatase
 // The pod template repoints to the target at apply time, before any target pod
 // runs; with maxUnavailable 0 the old ReplicaSet keeps serving the previous
 // dataset until the rollout completes. Only a completed rollout makes the
-// template's dataset the served one — until then the recorded one is.
+// template's dataset the served one — until then the recorded one is. A Deployment
+// at 0 replicas reads as complete with no pod run, so it proves nothing either.
 func rollingTowardTarget(dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset,
 	live *appsv1.Deployment) bool {
-	return ds.Name == dataset.GetTargetDatasetName(dep) && !RolloutComplete(live)
+	return ds.Name == dataset.GetTargetDatasetName(dep) && (!RolloutComplete(live) || DesiredReplicas(live) == 0)
 }

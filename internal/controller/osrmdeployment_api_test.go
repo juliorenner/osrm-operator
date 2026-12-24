@@ -896,6 +896,97 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(err.Error()).To(ContainSubstring("replicas must not be above the pod count ceiling"))
 		})
 
+		It("should accept replicas 0 and reject a negative count", func() {
+			atZero := newDeployment("replicas-zero")
+			atZero.Spec.Serving.Replicas = ptr.To(int32(0))
+			Expect(k8sClient.Create(ctx, atZero)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, atZero)).To(Succeed())
+
+			negative := newDeployment("replicas-negative")
+			negative.Spec.Serving.Replicas = ptr.To(int32(-1))
+			err := k8sClient.Create(ctx, negative)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.serving.replicas"))
+		})
+
+		It("should accept replicas 0 with autoscaling, and still reject minReplicas 0", func() {
+			atZero := newDeployment("replicas-zero-autoscaling")
+			atZero.Spec.Serving.Replicas = ptr.To(int32(0))
+			atZero.Spec.Serving.Autoscaling = &osrmv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 4}
+			atZero.Spec.Serving.Resources = cpuRequest("2")
+			Expect(k8sClient.Create(ctx, atZero)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, atZero)).To(Succeed())
+
+			zeroFloor := newDeployment("replicas-zero-min-zero")
+			zeroFloor.Spec.Serving.Replicas = ptr.To(int32(0))
+			zeroFloor.Spec.Serving.Autoscaling = &osrmv1alpha1.AutoscalingSpec{MinReplicas: 0, MaxReplicas: 4}
+			zeroFloor.Spec.Serving.Resources = cpuRequest("2")
+			err := k8sClient.Create(ctx, zeroFloor)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("minReplicas"))
+		})
+
+		It("should accept any minAvailable at replicas 0 and keep the floor rules above it", func() {
+			// With no pods there is nothing to evict, so the floor rules have
+			// nothing to protect; the budget stays as written for the scale-up.
+			for i, budget := range []*osrmv1alpha1.DisruptionBudgetSpec{
+				minAvailable(intstr.FromInt32(0)),
+				minAvailable(intstr.FromInt32(1)),
+				minAvailable(intstr.FromString("50%")),
+				maxUnavailable(intstr.FromInt32(1)),
+			} {
+				atZero := newDeployment(fmt.Sprintf("budget-zero-%d", i))
+				atZero.Spec.Serving.Replicas = ptr.To(int32(0))
+				atZero.Spec.Serving.DisruptionBudget = budget
+				Expect(k8sClient.Create(ctx, atZero)).To(Succeed(), "case %d", i)
+				Expect(k8sClient.Delete(ctx, atZero)).To(Succeed())
+			}
+
+			// A zero maxUnavailable blocks every drain at any count, so it is
+			// rejected at zero too.
+			blocked := newDeployment("budget-zero-max-unavailable")
+			blocked.Spec.Serving.Replicas = ptr.To(int32(0))
+			blocked.Spec.Serving.DisruptionBudget = maxUnavailable(intstr.FromInt32(0))
+			err := k8sClient.Create(ctx, blocked)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("maxUnavailable must not resolve to zero pods"))
+		})
+
+		It("should admit a scale write to 0 and back up", func() {
+			deployment := newDeployment("scale-write-zero")
+			deployment.Spec.Serving.Replicas = ptr.To(int32(2))
+			deployment.Spec.Serving.DisruptionBudget = minAvailable(intstr.FromInt32(1))
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			scale := &autoscalingv1.Scale{}
+			Expect(k8sClient.SubResource("scale").Get(ctx, deployment, scale)).To(Succeed())
+			scale.Spec.Replicas = 0
+			Expect(k8sClient.SubResource("scale").Update(ctx, deployment,
+				client.WithSubResourceBody(scale))).To(Succeed())
+
+			fetched := &osrmv1alpha1.OSRMDeployment{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deployment), fetched)).To(Succeed())
+			Expect(fetched.Spec.Serving.Replicas).To(Equal(ptr.To(int32(0))))
+
+			// The budget is checked again once the count rises: minAvailable 1
+			// leaves no pod to evict at 1, so that scale-up is refused.
+			Expect(k8sClient.SubResource("scale").Get(ctx, fetched, scale)).To(Succeed())
+			scale.Spec.Replicas = 1
+			err := k8sClient.SubResource("scale").Update(ctx, fetched, client.WithSubResourceBody(scale))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("minAvailable must be below the pod count floor"))
+
+			Expect(k8sClient.SubResource("scale").Get(ctx, fetched, scale)).To(Succeed())
+			scale.Spec.Replicas = 2
+			Expect(k8sClient.SubResource("scale").Update(ctx, fetched,
+				client.WithSubResourceBody(scale))).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deployment), fetched)).To(Succeed())
+			Expect(fetched.Spec.Serving.Replicas).To(Equal(ptr.To(int32(2))))
+		})
+
 		It("should serve the scale subresource for a resource that never mentions spec.serving", func() {
 			// The Go struct always sends an (empty) serving object, so only a
 			// hand-written manifest can leave the parent out — and the scale
