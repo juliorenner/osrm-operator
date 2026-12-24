@@ -120,7 +120,7 @@ number is a storage bill, not a feature.
 **Edit class.** `spec.history` is not part of the dataset identity hash. Editing it never builds
 or swaps. Lowering it drops the entries past the new limit on the next pass that reaches garbage
 collection (a pass stopped by a tracking or serving conflict does not). Their datasets are deleted
-once the target is served, as rule 6 says.
+once the rollout to the target is complete, as rule 6 says.
 
 **Printer column.** `Previous` at priority 1 (`-o wide`): `status.history[0].sourceDate`.
 
@@ -137,7 +137,9 @@ once the target is served, as rule 6 says.
    never lists a rollback that would rebuild.
 6. All other rules of garbage collection are unchanged: an unfinished non-target dataset is
    deleted on any pass; a failed non-target dataset is deleted on any pass; a built non-target
-   dataset outside the history is deleted once the target is served.
+   dataset outside the history is deleted only once the rollout to the target is complete: every
+   serving pod runs the target and is available. Until then the target, the served dataset and
+   every kept one stay, snapshots included.
 7. Rollback is a `spec.dataset` edit back to an entry's values. The job settings in
    `spec.dataset.job` are part of the identity too, so they must also match.
 8. The controller never infers intent from `metadata.generation`. It compares names: what the
@@ -224,6 +226,8 @@ Scenario table, in the style of PR #47 (A, B, C datasets in the order they were 
 | H10 | H4 where A was built with other `spec.dataset.job` settings, restored with it | A | T Ready | T UpToDate | [B] | – (no dataset created) | – |
 | H11 | H7 while deleting a stray dataset fails | A | T Ready | T UpToDate | [] | – (delete retried) | – |
 | H12 | serving B, history [A], L=1, B's OSRMDataset deleted by hand, rollout to C completes | C | T Ready | T UpToDate | [A] | – (A kept) | – |
+| H13 | serving B, history full at L=0..3, C building or rolling out, then complete | B, then C | T Ready | F, then T UpToDate | unchanged, then B first and the oldest cut | –, then the oldest (B at L=0) | – |
+| H14 | serving B, history [A], swap to C given up mid-rollout, then the rollout back settles | B | T Ready | T UpToDate | [A] | –, then C | – |
 
 Every row is pinned by a `TestDeployHistory*` test. The admission rules are pinned by envtest
 specs, and the full rollback is a spec of `make test-e2e`.

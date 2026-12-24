@@ -687,7 +687,8 @@ kubectl --context kind-<name> get jobs -o name | diff /tmp/jobs-before -   # no 
 kubectl --context kind-<name> get osrmdatasets   # same two, same ages
 # PREVIOUS = B now: the dataset rolled away from is the kept one
 
-# 4. move to C; when it is served, the older kept one (B) is deleted, A (served last) is kept
+# 4. move to C; while it builds and rolls out, A, B and C all exist; once every pod runs C and is
+#    available, the older kept one (B) is deleted and A (served last) is kept
 kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
   -p '{"spec":{"dataset":{"sourceDate":"<C>"}}}'
 

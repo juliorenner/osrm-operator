@@ -82,6 +82,8 @@ kubectl patch osrmdeployment monaco --type merge \
 
 - **What is kept:** `spec.history.limit` previous datasets (default 1, up to 3), newest first.
   Only datasets that served traffic are kept: never a failed build or a swap that was given up on.
+- **When the oldest goes:** only once the rollout to the new dataset is complete, every pod on it
+  and available. Until then the new, the served and the kept datasets all exist, snapshots included.
 - **How to go back:** set `spec.dataset` back to the entry's values (`sourceDate`, and
   `backendVersion`, `algorithm` and `job` if those changed too). The dataset you leave becomes the
   kept one, so you can go forward again the same way.
