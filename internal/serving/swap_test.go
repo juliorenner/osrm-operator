@@ -125,6 +125,11 @@ func TestDecideSwap(t *testing.T) {
 	zeroUpdated.UpdatedReplicas = 0
 	notYetAPodOnTarget := liveDeployment(t, dep, target, zeroUpdated)
 	suppressed := withSwapFailed(newDeployment())
+	rearmed := withSwapFailed(newDeployment())
+	rearmed.Generation++
+	failedThenScaledToZero := withSwapFailed(newDeployment())
+	failedThenScaledToZero.Generation++
+	failedThenScaledToZero.Spec.Serving.Replicas = ptr.To(int32(0))
 
 	for _, tc := range []struct {
 		name           string
@@ -154,6 +159,10 @@ func TestDecideSwap(t *testing.T) {
 			dep, served, target, stalledOnServed, target, SwapProceeding, ""},
 		{"a timeout with no pod for the new template yet is not a stall",
 			dep, served, target, notYetAPodOnTarget, target, SwapProceeding, ""},
+		{"a spec edit re-arms a persisted SwapFailed",
+			rearmed, served, target, liveOnServed, target, SwapProceeding, ""},
+		{"a scale to zero does not re-arm a persisted SwapFailed",
+			failedThenScaledToZero, served, target, liveOnServed, served, SwapFailed, ""},
 		{"no live Deployment proceeds",
 			dep, served, target, nil, target, SwapProceeding, ""},
 		{"served is already the target",

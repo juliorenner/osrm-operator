@@ -127,6 +127,21 @@ The Decision above and ADR-0008 are written with the new name, so the old one su
 this heading and in the proposals under `docs/proposals/`, which record each design as it was
 agreed and are not rewritten.
 
+## Amendment (2026-12-24): an OSRMDeployment's Ready means "the serving state matches the spec"
+
+Proposal 0006 reads this ADR as defining the OSRMDeployment's `Ready` as "serving traffic".
+Proposal 0009 lets `spec.serving.replicas` be 0, and then no pod serves on purpose. So `Ready`
+is defined as **the serving state matches the spec**:
+
+| State | Ready | Reason |
+| --- | --- | --- |
+| Pods serve the served dataset | True | `Ready` |
+| `spec.serving.replicas` is 0 and the serving Deployment is applied at 0, as asked | True | `ScaledToZero` |
+| Pods should serve and do not, or a conflict blocks the operator | False | as before |
+
+A Kubernetes Deployment at 0 replicas is `Available=True` for the same reason. The rest of this
+ADR stands: the pass at zero is the normal pass, and every condition is computed as on any pass.
+
 ## References
 
 - `internal/controller/osrmdataset_controller.go` (`Reconcile`, `setReady`, `isTerminal`, the deferred patch).

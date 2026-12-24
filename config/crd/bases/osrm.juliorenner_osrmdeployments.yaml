@@ -1321,7 +1321,8 @@ spec:
                           MinAvailable is how many serving pods must stay available. It has to be
                           below the pod count floor — autoscaling.minReplicas when autoscaling is
                           set, otherwise replicas — because a budget that demands every pod blocks
-                          node drains for good.
+                          node drains for good. At replicas 0 with no autoscaling there are no pods
+                          to protect, so any value is accepted until the count rises.
                         maxLength: 4
                         pattern: ^([0-9]{1,2}|100)%$
                         x-kubernetes-int-or-string: true
@@ -1412,8 +1413,17 @@ spec:
                       autoscaling is set it has to stay at or below autoscaling.maxReplicas,
                       because the autoscaler scales any higher count straight back down to that
                       ceiling, and each pod above it restores a dataset volume only to lose it.
+
+                      0 scales the deployment to zero: the serving pods go, and the served
+                      dataset, its snapshot and status.history are kept. A count above 0 serves
+                      again with no rebuild. At 0 no scheduled upstream check runs. A dataset
+                      edit builds at once, and the pod template moves to the new dataset at 0,
+                      so the pods of the next scale-up start on it; the served dataset is kept
+                      until that rollout completes. A resource created at 0 builds its first
+                      dataset and serves it once the count rises. An autoscaler stops at 0 and
+                      resumes once the count is raised by hand.
                     format: int32
-                    minimum: 1
+                    minimum: 0
                     type: integer
                   resources:
                     description: |-
@@ -1555,16 +1565,17 @@ spec:
                     the pod count floor (autoscaling.minReplicas when autoscaling
                     is set, otherwise replicas), so a pod can still be evicted
                   rule: '!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable)
-                    || type(self.disruptionBudget.minAvailable) != int || self.disruptionBudget.minAvailable
-                    < (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas)'
+                    || type(self.disruptionBudget.minAvailable) != int || (!has(self.autoscaling)
+                    && self.replicas == 0) || self.disruptionBudget.minAvailable <
+                    (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas)'
                 - message: spec.serving.disruptionBudget.minAvailable percentage must
                     round up to fewer pods than the pod count floor (autoscaling.minReplicas
                     when autoscaling is set, otherwise replicas), so a pod can still
                     be evicted
                   rule: '!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable)
                     || type(self.disruptionBudget.minAvailable) != string || !self.disruptionBudget.minAvailable.matches(''^([0-9]{1,2}|100)%$'')
-                    || int(self.disruptionBudget.minAvailable.replace(''%'',"")) *
-                    (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas)
+                    || (!has(self.autoscaling) && self.replicas == 0) || int(self.disruptionBudget.minAvailable.replace(''%'',""))
+                    * (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas)
                     <= 100 * ((has(self.autoscaling) ? self.autoscaling.minReplicas
                     : self.replicas) - 1)'
                 - message: spec.serving.disruptionBudget.maxUnavailable must not resolve
@@ -1654,8 +1665,10 @@ spec:
                   resource; the status of each is one of True, False, or Unknown.
 
                   Condition types:
-                  - "Ready": True while the deployment is serving traffic. Serving an older
-                    dataset while a newer one is being prepared still counts as Ready;
+                  - "Ready": True while the serving state matches the spec: pods serve
+                    traffic, or spec.serving.replicas is 0 and, as asked, no pod serves
+                    (reason "ScaledToZero"). Serving an older dataset while a newer one is
+                    being prepared still counts as Ready;
                     dataset-currency lives on "DatasetUpToDate". One exception: it is False
                     while an object the operator does not own already holds the name of one it
                     generates, even if pods are serving, because until that is resolved the
@@ -1668,6 +1681,9 @@ spec:
                     "SwapFailed" means a swap rollout was given up on and the serving pods were
                     pointed back at the dataset they were already serving; it persists until the
                     target dataset is rebuilt or spec.dataset names a different one.
+                    While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
+                    template is on the built target, whose pods start once the count rises;
+                    status.served keeps the last dataset pods ran.
                   - "UpstreamTracking": present only while spec.upgrade is set. True with
                     reason "Tracking" while checks run on the schedule; False with reason
                     "Pinned" while spec.dataset.sourceDate is set, "UpstreamCheckFailed" after

@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 )
@@ -88,9 +89,13 @@ func metaTime(t time.Time) *metav1.Time {
 }
 
 func withUpToDateReason(dep *osrmv1alpha1.OSRMDeployment, reason osrmv1alpha1.OSRMDeploymentConditionReason) *osrmv1alpha1.OSRMDeployment {
+	status := metav1.ConditionFalse
+	if reason == osrmv1alpha1.DeployReasonUpToDate {
+		status = metav1.ConditionTrue
+	}
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:   string(osrmv1alpha1.DeployConditionDatasetUpToDate),
-		Status: metav1.ConditionFalse,
+		Status: status,
 		Reason: string(reason),
 	})
 	return dep
@@ -397,6 +402,78 @@ func TestReconcileDueCheckWaitsWhileAnUpgradeIsInFlight(t *testing.T) {
 	}
 }
 
+// At spec.serving.replicas 0 a due check is deferred, like one deferred by a build
+// in flight: the slot stays armed.
+func TestReconcileNoCheckAtZero(t *testing.T) {
+	scheduledDue := func() *osrmv1alpha1.OSRMDeployment {
+		dep := servingDeployment()
+		dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute))
+		return dep
+	}
+	engineBump := func() *osrmv1alpha1.OSRMDeployment {
+		dep := servingDeployment()
+		dep.Generation = 2
+		dep.Spec.Dataset.BackendVersion = bumpedEngine
+		dep.Spec.Upgrade = nil
+		return dep
+	}
+	for _, tc := range []struct {
+		name     string
+		dep      func() *osrmv1alpha1.OSRMDeployment
+		wantNext time.Time
+	}{
+		{"a due scheduled check is deferred", scheduledDue, now.Add(-time.Minute)},
+		{"an engine bump's check is deferred", engineBump, now},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{date: newerDate}
+			dep := tc.dep()
+			dep.Spec.Serving.Replicas = ptr.To(int32(0))
+
+			out := reconcile(t, newHandler(resolver), dep)
+
+			if resolver.calls != 0 {
+				t.Errorf("calls = %d, want none at zero", resolver.calls)
+			}
+			assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, tc.wantNext)
+		})
+	}
+}
+
+// The first-date lookup of a deployment with nothing known is not a check, so it
+// runs at zero too: there is nothing to build without it.
+func TestReconcileFirstDateLookupRunsAtZero(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := trackingDeployment()
+	dep.Spec.Serving.Replicas = ptr.To(int32(0))
+
+	out := reconcile(t, newHandler(resolver), dep)
+
+	if resolver.calls != 1 || out.Upgrade.SourceDate != newerDate {
+		t.Errorf("%d calls, sourceDate %q; want one call adopting %q", resolver.calls, out.Upgrade.SourceDate, newerDate)
+	}
+}
+
+// A slot that came due at zero is checked on the first pass above zero, not at the
+// slot after it.
+func TestReconcileSlotMissedAtZeroIsCheckedOnTheScaleUp(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute))
+	dep.Spec.Serving.Replicas = ptr.To(int32(0))
+	h := newHandler(resolver)
+
+	dep.Status.Upgrade = reconcile(t, h, dep).Upgrade
+	dep.Spec.Serving.Replicas = ptr.To(int32(1))
+	out := reconcile(t, h, dep)
+
+	if resolver.calls != 1 || out.Upgrade.SourceDate != newerDate {
+		t.Errorf("calls = %d, sourceDate = %q; want one check adopting %s", resolver.calls,
+			out.Upgrade.SourceDate, newerDate)
+	}
+	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, nextSlot)
+}
+
 func TestReconcileTickFailureRetriesForAnHourAfterItsSlot(t *testing.T) {
 	transport := errors.New("dial tcp: i/o timeout")
 	for _, tc := range []struct {
@@ -684,16 +761,29 @@ func TestReconcileFrozenEngineBumpSurvivesDeferral(t *testing.T) {
 }
 
 func TestReconcileRemovingTheScheduleDropsADeferredSlot(t *testing.T) {
-	resolver := &fakeResolver{date: newerDate}
-	dep := withTrackingCondition(withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonRollingOut))
-	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute)) // a tick deferred by the rollout
-	dep.Spec.Upgrade = nil
-	dep.Generation = 2 // the removal bumps the generation too; the signal is the condition
+	for _, tc := range []struct {
+		name     string
+		replicas int32
+		upToDate osrmv1alpha1.OSRMDeploymentConditionReason
+	}{
+		{"deferred by the rollout", 1, osrmv1alpha1.DeployReasonRollingOut},
+		{"deferred at zero", 0, osrmv1alpha1.DeployReasonUpToDate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{date: newerDate}
+			dep := withTrackingCondition(withUpToDateReason(servingDeployment(), tc.upToDate))
+			dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute))
+			dep.Spec.Serving.Replicas = ptr.To(tc.replicas)
+			dep.Spec.Upgrade = nil
+			dep.Generation = 2 // the removal bumps the generation too; the signal is the condition
 
-	out := reconcile(t, newHandler(resolver), dep)
+			out := reconcile(t, newHandler(resolver), dep)
 
-	if resolver.calls != 0 || out.Phase != UpgradeFrozen || out.Upgrade.NextCheckTime != nil {
-		t.Errorf("%d calls, phase %s, anchor %v; want no call, Frozen, anchor dropped", resolver.calls, out.Phase, out.Upgrade.NextCheckTime)
+			if resolver.calls != 0 || out.Phase != UpgradeFrozen || out.Upgrade.NextCheckTime != nil {
+				t.Errorf("%d calls, phase %s, anchor %v; want no call, Frozen, anchor dropped",
+					resolver.calls, out.Phase, out.Upgrade.NextCheckTime)
+			}
+		})
 	}
 }
 

@@ -81,9 +81,11 @@ func TerminalFailureReasons() []OSRMDatasetConditionReason {
 type OSRMDeploymentConditionName string
 
 const (
-	// DeployConditionReady is True while the deployment is serving traffic. Serving
-	// an older dataset while a newer one is being prepared still counts as Ready;
-	// dataset currency lives on DeployConditionDatasetUpToDate. An ownership
+	// DeployConditionReady is True while the serving state matches the spec: pods
+	// serve traffic, or spec.serving.replicas is 0 and no pod serves by request
+	// (reason ScaledToZero). Serving an older dataset while a newer one is being
+	// prepared still counts as Ready; dataset currency lives on
+	// DeployConditionDatasetUpToDate. An ownership
 	// conflict over a generated resource is the one thing that forces it False
 	// while pods are still serving: the deployment is not configured as asked, and
 	// nothing but a person resolving the clash can change that, so it leads the
@@ -93,7 +95,7 @@ const (
 	// DeployConditionDatasetUpToDate is True when the served dataset matches the
 	// spec's computed target, False while a swap is pending, in progress, or blocked.
 	// It exists so target-side state never leaks into Ready while something is
-	// served — Ready means "serving traffic".
+	// served.
 	DeployConditionDatasetUpToDate OSRMDeploymentConditionName = "DatasetUpToDate"
 
 	// DeployConditionUpstreamTracking reports the health of the scheduled upstream
@@ -137,6 +139,11 @@ const (
 	// serving. It doubles as the retry suppression — while it is the persisted
 	// reason for the current target, the swap is not attempted again.
 	DeployReasonSwapFailed OSRMDeploymentConditionReason = "SwapFailed"
+
+	// DeployReasonScaledToZero is the Ready reason once spec.serving.replicas is 0
+	// and the serving Deployment is applied at 0: True, since no pod serves, as
+	// asked. Pods may still be stopping.
+	DeployReasonScaledToZero OSRMDeploymentConditionReason = "ScaledToZero"
 
 	// UpstreamTracking reasons. UpstreamCheckFailed is also the Ready reason of a
 	// deployment that has nothing served and could not resolve a date to build.

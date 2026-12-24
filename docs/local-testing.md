@@ -364,7 +364,8 @@ kubectl -n <ns> get osrmdeployment <name> \
 
 `kubectl scale` writes the CR, not the Deployment, and the write moves `metadata.generation`. That
 bump is expected: it is the accepted cost of putting the autoscaler on the custom resource, and it
-can re-arm an abandoned swap. `--replicas=0` is rejected, because the field has a minimum of 1.
+can re-arm an abandoned swap. `--replicas=0` is accepted and scales the deployment to zero; section 4i
+exercises it.
 
 ### The admission rules
 
@@ -704,6 +705,79 @@ kubectl --context kind-<name> get volumesnapshots   # the kept one's snapshot is
 # 6. delete the deployment: every dataset, snapshot and Job goes with it
 kubectl --context kind-<name> delete osrmdeployment osrmdeployment-sample
 kubectl --context kind-<name> get osrmdatasets,volumesnapshots,volumesnapshotcontents,jobs,pvc
+```
+
+Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
+
+## 4i. Exercise it — scale to zero (proposal 0009)
+
+On a healthy deployment, `replicas: 0` stops the serving pods and keeps the served dataset.
+Builds still run at zero, and a built target goes into the pod template at 0, so the scale-up
+starts on it; nothing is recorded as served until pods run. Two cases keep pods running: a missing served dataset (Ready `DatasetNotReady`)
+and a serving Deployment the operator does not own (`DeploymentConflict`). The autoscaler step needs metrics-server (section 4e,
+"Scaling for real needs a metrics source"). Run on a throwaway cluster.
+
+```bash
+# 1. serve a dataset (section 4b); note the datasets, snapshots and Jobs
+kubectl --context kind-<name> get osrmdatasets,volumesnapshots,jobs \
+  -o custom-columns=KIND:.kind,NAME:.metadata.name,UID:.metadata.uid > /tmp/before
+
+# 2. scale to 0: pods go, READY=True REASON=ScaledToZero REPLICAS=0; DATASETUPTODATE stays True
+kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=0
+kubectl --context kind-<name> wait --for=delete pod -l osrm.juliorenner/deployment=osrmdeployment-sample
+kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample -o wide
+kubectl --context kind-<name> get osrmdatasets,volumesnapshots,jobs \
+  -o custom-columns=KIND:.kind,NAME:.metadata.name,UID:.metadata.uid | diff /tmp/before -   # no output
+
+# 3. scale back up: the same dataset serves again, no new Job
+kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=1
+kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample \
+  --for=jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'=Ready
+kubectl --context kind-<name> get osrmdatasets,volumesnapshots,jobs \
+  -o custom-columns=KIND:.kind,NAME:.metadata.name,UID:.metadata.uid | diff /tmp/before -   # no output
+
+# 4. with autoscaling: at 0 the HPA reports ScalingActive=False/ScalingDisabled and leaves the
+#    count at 0; a scale to 1 wakes it, and it moves the count to minReplicas
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"serving":{"resources":{"requests":{"cpu":"100m"}},"autoscaling":{"minReplicas":2,"maxReplicas":3}}}}'
+kubectl --context kind-<name> wait --for=create hpa/osrmdeployment-sample --timeout=60s
+kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=0
+kubectl --context kind-<name> wait hpa/osrmdeployment-sample --timeout=120s \
+  --for=jsonpath='{.status.conditions[?(@.type=="ScalingActive")].reason}'=ScalingDisabled
+kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=1
+kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample \
+  --for=jsonpath='{.spec.serving.replicas}'=2
+
+# 5. a new deployment created at 0 builds its first dataset, then waits at 0 with no pod
+#    (the sample's pinned date may be too old to download; pin one from the last few days)
+sed -e 's/name: osrmdeployment-sample/name: created-at-zero/' -e 's/replicas: 1/replicas: 0/' \
+  -e 's/sourceDate: "[0-9]*"/sourceDate: "<a recent date>"/' \
+  config/samples/osrm_v1alpha1_osrmdeployment.yaml | kubectl --context kind-<name> create -f -
+kubectl --context kind-<name> wait osrmdeployment/created-at-zero --timeout=600s \
+  --for=jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'=ScaledToZero
+kubectl --context kind-<name> get osrmdatasets                  # created-at-zero-<hash> Succeeded
+kubectl --context kind-<name> get pods -l osrm.juliorenner/deployment=created-at-zero   # none
+kubectl --context kind-<name> scale osrmdeployment created-at-zero --replicas=1
+kubectl --context kind-<name> wait osrmdeployment/created-at-zero --timeout=300s \
+  --for=jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'=Ready
+
+# 6. a date edit at 0 builds at once and the template moves to it at 0; the scale-up starts on it
+kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=0
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"dataset":{"sourceDate":"<a newer date>"}}}'
+kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample --timeout=120s \
+  --for=jsonpath='{.status.conditions[?(@.type=="DatasetUpToDate")].reason}'=BuildingDataset
+kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample --timeout=600s \
+  --for=jsonpath='{.status.conditions[?(@.type=="DatasetUpToDate")].reason}'=UpToDate
+kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample -o wide
+# READY=True ScaledToZero, DATASETUPTODATE=True UpToDate, SOURCEDATE the new date, SERVING the old
+# one (the last dataset pods ran)
+kubectl --context kind-<name> get deploy osrmdeployment-sample -o \
+  jsonpath='{.spec.template.spec.volumes[0].ephemeral.volumeClaimTemplate.spec.dataSource.name}'
+# the new dataset, the one the DatasetUpToDate message names
+kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=1
+kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample --timeout=300s \
+  --for=jsonpath='{.status.conditions[?(@.type=="DatasetUpToDate")].reason}'=UpToDate
 ```
 
 Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.

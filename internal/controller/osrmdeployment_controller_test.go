@@ -5094,3 +5094,564 @@ func TestDeployHistoryUntouchedByAnAbandonedSwap(t *testing.T) {
 	assertDatasetExists(t, c, keptDS)
 	assertHistory(t, c, dep, historyEntryOf(keptDS))
 }
+
+// ---------------------------------------------------------------------------
+// spec.serving.replicas 0: the normal pass with no pod to serve. Builds go on, no
+// dataset is recorded as served on zero pods, GC runs as usual (the served and the
+// applied dataset are kept), and no upstream check runs.
+// ---------------------------------------------------------------------------
+
+// noPods is the serving Deployment's status once its pods are gone.
+func noPods() appsv1.DeploymentStatus {
+	return appsv1.DeploymentStatus{ObservedGeneration: 999}
+}
+
+// atZero sets the count the way a user scaling the deployment to zero does.
+func atZero(dep *osrmv1alpha1.OSRMDeployment) {
+	dep.Spec.Serving.Replicas = ptr.To(int32(0))
+}
+
+// fakeClusterWith builds a fake cluster holding dep, the storage and
+// snapshot classes every pass reads, and objs.
+func fakeClusterWith(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
+	objs ...client.Object) (client.Client, *runtime.Scheme, *events.FakeRecorder) {
+	t.Helper()
+	s := deployUnitScheme(t)
+	all := append([]client.Object{dep, wffcStorageClass(), defaultSnapshotClass()}, objs...)
+	return deployFakeClientBuilder(s).WithObjects(all...).Build(), s, events.NewFakeRecorder(10)
+}
+
+func mustReconcile(t *testing.T, r *OSRMDeploymentReconciler, dep *osrmv1alpha1.OSRMDeployment,
+	pass string) ctrl.Result {
+	t.Helper()
+	result, err := reconcileDeploy(t, r, dep)
+	if err != nil {
+		t.Fatalf("%s: %v", pass, err)
+	}
+	return result
+}
+
+func assertScaledToZeroReady(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
+	t.Helper()
+	ready := deployReadyCondition(t, c, dep)
+	if ready.Status != metav1.ConditionTrue || ready.Reason != string(osrmv1alpha1.DeployReasonScaledToZero) {
+		t.Errorf("Ready = %s/%s (%s), want True/%s", ready.Status, ready.Reason, ready.Message,
+			osrmv1alpha1.DeployReasonScaledToZero)
+	}
+	return ready
+}
+
+func assertServed(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment, want string) {
+	t.Helper()
+	if got := getDeploy(t, c, dep).Status.Served.Dataset; got != want {
+		t.Errorf("status.served.dataset = %q, want %q", got, want)
+	}
+}
+
+func assertNoEvent(t *testing.T, rec *events.FakeRecorder) {
+	t.Helper()
+	select {
+	case e := <-rec.Events:
+		t.Errorf("unexpected event %q", e)
+	default:
+	}
+}
+
+func assertTemplateRestoresFrom(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment,
+	ds *osrmv1alpha1.OSRMDataset) {
+	t.Helper()
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(ds.Name) {
+		t.Errorf("template restores from %q, want %q", ref, snapshot.GetSnapshotName(ds.Name))
+	}
+}
+
+func assertServingReplicas(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment, want int32) {
+	t.Helper()
+	if got := servingDesiredReplicas(t, c, dep); got != want {
+		t.Errorf("serving Deployment replicas = %d, want %d", got, want)
+	}
+}
+
+// scaleTo writes spec.serving.replicas the way kubectl scale would. The fake client
+// does not move metadata.generation on a spec write, so this does, as the API server
+// would.
+func scaleTo(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment, replicas int32) {
+	t.Helper()
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Serving.Replicas = ptr.To(replicas) })
+}
+
+// editSpec applies edit to the stored deployment and moves the generation, as the
+// API server does on a spec write.
+func editSpec(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment,
+	edit func(*osrmv1alpha1.OSRMDeployment)) {
+	t.Helper()
+	got := getDeploy(t, c, dep)
+	edit(got)
+	got.Generation++
+	if err := c.Update(context.Background(), got); err != nil {
+		t.Fatalf("edit the spec: %v", err)
+	}
+}
+
+// setServingStatus writes the serving Deployment's status the way the Deployment
+// controller would as its pods come and go.
+func setServingStatus(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment,
+	status appsv1.DeploymentStatus) {
+	t.Helper()
+	live := servingDeploymentOf(t, c, dep)
+	live.Status = status
+	if err := c.Status().Update(context.Background(), live); err != nil {
+		t.Fatalf("set serving Deployment status: %v", err)
+	}
+}
+
+// markBuilt flips a dataset to built, the way its own controller does.
+func markBuilt(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment, ds *osrmv1alpha1.OSRMDataset) {
+	t.Helper()
+	ctx := context.Background()
+	got := &osrmv1alpha1.OSRMDataset{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(ds), got); err != nil {
+		t.Fatalf("get dataset: %v", err)
+	}
+	got.Status = builtDataset(dep).Status
+	if err := c.Status().Update(ctx, got); err != nil {
+		t.Fatalf("mark dataset built: %v", err)
+	}
+}
+
+// Scaling a serving deployment to zero applies the serving Deployment at zero on the
+// dataset it serves. Ready says ScaledToZero in that same pass, while the pod may
+// still be stopping; every dataset and the history stay as they are, and
+// DatasetUpToDate stays True, its message saying the dataset serves above 0.
+func TestDeployAtZeroKeepsTheServedDataset(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	previousDS := builtDatasetForDate(dep, "260601")
+	dep.Status.History = []osrmv1alpha1.PreviousDataset{historyEntryOf(previousDS)}
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, previousDS, live)
+
+	result := mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass at zero")
+
+	if result != (ctrl.Result{}) {
+		t.Errorf("result = %+v, want no requeue", result)
+	}
+	assertServingReplicas(t, c, dep, 0)
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	if ready := assertScaledToZeroReady(t, c, dep); !strings.Contains(ready.Message, servedDS.Name) {
+		t.Errorf("Ready message %q should name the kept dataset %q", ready.Message, servedDS.Name)
+	}
+	upToDate := assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+	if strings.HasPrefix(upToDate.Message, "Serving") {
+		t.Errorf("DatasetUpToDate message %q claims serving at zero", upToDate.Message)
+	}
+	assertServed(t, c, dep, servedDS.Name)
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, previousDS)
+	assertHistory(t, c, dep, historyEntryOf(previousDS))
+	assertScaleStatus(t, c, dep, 1) // the pod is still stopping
+	assertNoEvent(t, rec)
+}
+
+// A swap under way when the count reaches zero keeps its target: the template stays
+// on it at 0, which is what the spec asks, the served dataset is kept, and nothing is
+// recorded as served on zero pods.
+func TestDeployAtZeroMidSwapKeepsTheTarget(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, targetDS, 1, noPods())
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, targetDS, live)
+	r := newDeployReconciler(c, s, rec)
+
+	mustReconcile(t, r, dep, "pass at zero")
+	mustReconcile(t, r, dep, "second pass at zero")
+
+	assertTemplateRestoresFrom(t, c, dep, targetDS)
+	assertServingReplicas(t, c, dep, 0)
+	assertServed(t, c, dep, servedDS.Name)
+	assertScaledToZeroReady(t, c, dep)
+	upToDate := assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+	if !strings.Contains(upToDate.Message, "pod template") || !strings.Contains(upToDate.Message, "above 0") {
+		t.Errorf("DatasetUpToDate message %q should say the target is in the pod template and serves above 0",
+			upToDate.Message)
+	}
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, targetDS)
+}
+
+// A spec edit at zero builds its dataset at once. The served dataset keeps the
+// template, at zero.
+func TestDeployAtZeroAnEditBuildsItsDataset(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	live.Status = noPods()
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, live)
+
+	mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass at zero")
+
+	assertDatasetExists(t, c, ownedDataset(dep))
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertServingReplicas(t, c, dep, 0)
+	assertScaledToZeroReady(t, c, dep)
+}
+
+// A new deployment created at zero builds its first dataset, then waits at zero:
+// the serving objects are applied at 0 and nothing is served until the count rises.
+func TestDeployCreatedAtZeroBuildsThenWaits(t *testing.T) {
+	dep := unitOSRMDeployment()
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep)
+	r := newDeployReconciler(c, s, rec)
+
+	mustReconcile(t, r, dep, "first pass at zero")
+	first := ownedDataset(dep)
+	assertDatasetExists(t, c, first)
+	assertNoServingDeployment(t, c, dep)
+
+	markBuilt(t, c, dep, first)
+	mustReconcile(t, r, dep, "pass with the first dataset built")
+	assertTemplateRestoresFrom(t, c, dep, first)
+	assertServingReplicas(t, c, dep, 0)
+	assertServed(t, c, dep, "")
+	assertScaledToZeroReady(t, c, dep)
+
+	scaleTo(t, c, dep, 1)
+	mustReconcile(t, r, dep, "scale-up pass")
+	assertServingReplicas(t, c, dep, 1)
+	assertServed(t, c, dep, "")
+	setServingStatus(t, c, dep, rolledOutStatus())
+	mustReconcile(t, r, dep, "pass with the first pod up")
+	assertServed(t, c, dep, first.Name)
+	assertDeployReadyTrue(t, c, dep)
+}
+
+// A deployment created at 0 and then edited moves its template to each newly built
+// target; the earlier one, never served, is collected.
+func TestDeployCreatedAtZeroEditsMoveTheTemplate(t *testing.T) {
+	dep := unitOSRMDeployment()
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep)
+	r := newDeployReconciler(c, s, rec)
+	mustReconcile(t, r, dep, "first pass at zero")
+	first := ownedDataset(dep)
+	markBuilt(t, c, dep, first)
+	mustReconcile(t, r, dep, "pass with the first dataset built")
+
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = newestDate })
+	mustReconcile(t, r, dep, "pass after the edit")
+	assertDatasetExists(t, c, first) // the template is on it until the next one is built
+	second := ownedDataset(getDeploy(t, c, dep))
+	markBuilt(t, c, dep, second)
+	mustReconcile(t, r, dep, "pass with the second dataset built")
+
+	assertTemplateRestoresFrom(t, c, dep, second)
+	assertDatasetGone(t, c, first)
+	assertServed(t, c, dep, "")
+	if n := datasetCount(t, c, dep); n != 1 {
+		t.Errorf("owned datasets = %d, want only the newest", n)
+	}
+}
+
+// A first rollout cut short at zero has served nothing. On the scale-up the
+// template's dataset is not reported as served before a pod runs it.
+func TestDeployScaleUpAfterAFirstRolloutCutShortAtZero(t *testing.T) {
+	dep := unitOSRMDeployment()
+	ds := builtDataset(dep)
+	live := liveServingDeployment(dep, ds, 1,
+		appsv1.DeploymentStatus{ObservedGeneration: 999, Replicas: 1, UpdatedReplicas: 1})
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep, ds, live)
+	r := newDeployReconciler(c, s, rec)
+
+	mustReconcile(t, r, dep, "pass at zero")
+	setServingStatus(t, c, dep, noPods())
+	mustReconcile(t, r, dep, "pass with the pod gone")
+	assertServed(t, c, dep, "")
+
+	scaleTo(t, c, dep, 1)
+	mustReconcile(t, r, dep, "scale-up pass")
+	assertServed(t, c, dep, "")
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploying)
+}
+
+// A scale-up from zero serves the kept dataset again, with no new dataset.
+func TestDeployScaleUpFromZeroServesTheKeptDataset(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, live)
+	r := newDeployReconciler(c, s, rec)
+
+	mustReconcile(t, r, dep, "pass at zero")
+	setServingStatus(t, c, dep, noPods())
+	scaleTo(t, c, dep, 1)
+	mustReconcile(t, r, dep, "scale-up pass")
+
+	assertServingReplicas(t, c, dep, 1)
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	if n := datasetCount(t, c, dep); n != 1 {
+		t.Errorf("owned datasets = %d, want the kept one only (no rebuild)", n)
+	}
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonUnavailable)
+	setServingStatus(t, c, dep, rolledOutStatus())
+	mustReconcile(t, r, dep, "pass with the pod up")
+	assertDeployReadyTrue(t, c, dep)
+}
+
+// A scheduled check that comes due at zero does not run: no upstream call, no new
+// dataset, and the slot stays armed. The scale-up pass runs it at once.
+func TestDeployAtZeroAScheduledCheckWaitsForTheScaleUp(t *testing.T) {
+	dep, servedDS, live := trackingFixture()
+	atZero(dep)
+	resolver := &stubResolver{date: newerUpstreamDate}
+	c, s, rec := fakeClusterWith(t, dep, servedDS, live)
+	r := trackingReconciler(c, s, rec, resolver)
+
+	mustReconcile(t, r, dep, "pass at zero")
+	if resolver.calls != 0 {
+		t.Errorf("upstream checked %d times at zero, want 0", resolver.calls)
+	}
+	if _, built := ownedDatasetDates(t, c, dep)[newerUpstreamDate]; built {
+		t.Errorf("a dataset for %s was created at zero", newerUpstreamDate)
+	}
+	assertUpstreamTracking(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonTracking)
+	if next := getDeploy(t, c, dep).Status.Upgrade.NextCheckTime; next == nil || next.After(trackingNow) {
+		t.Errorf("status.upgrade.nextCheckTime = %v, want the due slot kept", next)
+	}
+
+	scaleTo(t, c, dep, 1)
+	mustReconcile(t, r, dep, "scale-up pass")
+	if resolver.calls != 1 {
+		t.Errorf("upstream checked %d times on the scale-up, want 1", resolver.calls)
+	}
+	if _, built := ownedDatasetDates(t, c, dep)[newerUpstreamDate]; !built {
+		t.Errorf("no dataset for %s after the scale-up's check", newerUpstreamDate)
+	}
+}
+
+// An engine edit at zero builds its dataset at once from the known date, without
+// asking upstream.
+func TestDeployAtZeroAnEngineEditBuildsWithoutACheck(t *testing.T) {
+	dep, servedDS, live := trackingFixture()
+	dep.Status.Upgrade.NextCheckTime = metaTime(trackingNextSlot)
+	dep.Generation = 2
+	dep.Spec.Dataset.BackendVersion = editedBackendVersion
+	atZero(dep)
+	resolver := &stubResolver{date: newerUpstreamDate}
+	c, s, rec := fakeClusterWith(t, dep, servedDS, live)
+
+	mustReconcile(t, trackingReconciler(c, s, rec, resolver), dep, "pass at zero")
+
+	if resolver.calls != 0 {
+		t.Errorf("upstream checked %d times at zero, want 0", resolver.calls)
+	}
+	bumped := &osrmv1alpha1.OSRMDataset{}
+	key := types.NamespacedName{Name: dataset.GetTargetDatasetName(getDeploy(t, c, dep)), Namespace: dep.Namespace}
+	if err := c.Get(context.Background(), key, bumped); err != nil {
+		t.Fatalf("get the target dataset: %v", err)
+	}
+	if bumped.Spec.SourceDate != servedDS.Spec.SourceDate || bumped.Spec.BackendVersion != editedBackendVersion {
+		t.Errorf("target dataset = %s on %s, want %s on %s", bumped.Spec.SourceDate, bumped.Spec.BackendVersion,
+			servedDS.Spec.SourceDate, editedBackendVersion)
+	}
+	assertServed(t, c, dep, servedDS.Name)
+}
+
+// A foreign Deployment under the serving name is a conflict at zero as at any
+// count: it is left as it is, a warning names it, and the pass polls.
+func TestDeployAtZeroDeploymentConflict(t *testing.T) {
+	dep, servedDS, _ := servedFixture()
+	atZero(dep)
+	foreign := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: serving.GetServingName(dep), Namespace: dep.Namespace},
+		Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(int32(3))},
+	}
+	c, s, rec := fakeClusterWith(t, dep, servedDS, foreign)
+
+	result := mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass at zero")
+
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
+	}
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploymentConflict)
+	assertServingReplicas(t, c, dep, 3)
+	if e := drainEvent(rec); !strings.Contains(e, string(EventDeploymentConflict)) {
+		t.Errorf("event = %q, want a %s warning", e, EventDeploymentConflict)
+	}
+}
+
+// At zero the autoscaler and the budget are applied as on any pass. The autoscaler
+// stops on its own at a zero target, and a budget over no pods blocks nothing.
+func TestDeployAtZeroAppliesAutoscalerAndBudget(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	enableAutoscaling(dep, 2, 4)
+	enableDisruptionBudget(dep)
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, live)
+
+	mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass at zero")
+
+	if hpa := getAutoscaler(t, c, dep); hpa.Spec.MaxReplicas != 4 {
+		t.Errorf("autoscaler maxReplicas = %d, want 4", hpa.Spec.MaxReplicas)
+	}
+	getDisruptionBudget(t, c, dep)
+	assertServingReplicas(t, c, dep, 0)
+	assertScaledToZeroReady(t, c, dep)
+}
+
+// A build running when the count reaches zero finishes, and the template moves to it
+// at zero. The scale-up starts its pods on it directly; the old served dataset stays
+// recorded and kept until that rollout completes; then the history rule keeps it.
+func TestDeployBuildFinishedAtZeroMovesTheTemplate(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	building := ownedDataset(dep)
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, building, live)
+	r := newDeployReconciler(c, s, rec)
+
+	mustReconcile(t, r, dep, "pass at zero")
+	setServingStatus(t, c, dep, noPods())
+	markBuilt(t, c, dep, building)
+	mustReconcile(t, r, dep, "pass at zero with the build done")
+	assertTemplateRestoresFrom(t, c, dep, building)
+	assertServingReplicas(t, c, dep, 0)
+	assertServed(t, c, dep, servedDS.Name)
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+
+	scaleTo(t, c, dep, 2)
+	mustReconcile(t, r, dep, "scale-up pass")
+	assertTemplateRestoresFrom(t, c, dep, building)
+	assertServingReplicas(t, c, dep, 2)
+	assertServed(t, c, dep, servedDS.Name)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+
+	setServingStatus(t, c, dep, appsv1.DeploymentStatus{
+		ObservedGeneration: 999, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2,
+	})
+	mustReconcile(t, r, dep, "pass with the rollout complete")
+	assertServed(t, c, dep, building.Name)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+	// The old served dataset is now a previous one, kept by the default history limit.
+	assertDatasetExists(t, c, servedDS)
+	if h := getDeploy(t, c, dep).Status.History; len(h) != 1 || h[0].Dataset != servedDS.Name {
+		t.Errorf("history = %+v, want the old served dataset", h)
+	}
+}
+
+// Repeated edits at zero leave the served dataset and the newest built one: each
+// built target takes the template, and the one before it is collected.
+func TestDeployAtZeroRepeatedEditsDoNotLeakDatasets(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	live.Status = noPods()
+	firstEdit := builtDataset(dep)
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, firstEdit, live)
+	r := newDeployReconciler(c, s, rec)
+
+	mustReconcile(t, r, dep, "pass at zero")
+	assertTemplateRestoresFrom(t, c, dep, firstEdit)
+
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = newestDate })
+	mustReconcile(t, r, dep, "pass after the second edit")
+	assertDatasetExists(t, c, firstEdit) // the template is still on it
+	secondEdit := ownedDataset(getDeploy(t, c, dep))
+	markBuilt(t, c, dep, secondEdit)
+	mustReconcile(t, r, dep, "pass with the second edit built")
+
+	assertTemplateRestoresFrom(t, c, dep, secondEdit)
+	assertDatasetGone(t, c, firstEdit)
+	assertDatasetExists(t, c, servedDS)
+	assertServed(t, c, dep, servedDS.Name)
+	if n := datasetCount(t, c, dep); n != 2 {
+		t.Errorf("owned datasets = %d, want the served one and the newest target", n)
+	}
+}
+
+// A served dataset deleted by hand at zero is handled as above zero: the pass
+// recreates it under its name, and the serving Deployment keeps its count until
+// that build is done.
+func TestDeployAtZeroAfterTheServedDatasetWasDeleted(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep, live)
+
+	mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass at zero")
+
+	assertDatasetExists(t, c, servedDS)
+	assertServingReplicas(t, c, dep, 1)
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetNotReady)
+}
+
+// A scale to zero is not a retry: a swap given up on stays given up on at zero,
+// although the scale moved the generation. The template stays on the served
+// dataset, so the scale-up does not start every pod on the failed one. The
+// scale-up is the retry: it applies the target with the count, a template change
+// the Deployment controller tracks against its progress deadline as on any swap.
+func TestDeployAtZeroKeepsAFailedSwap(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	targetDS := builtDataset(dep)
+	markSwapFailed(dep)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, targetDS, live)
+	r := newDeployReconciler(c, s, rec)
+
+	scaleTo(t, c, dep, 0)
+	mustReconcile(t, r, dep, "pass at zero")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertServingReplicas(t, c, dep, 0)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+	assertScaledToZeroReady(t, c, dep)
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, targetDS)
+
+	scaleTo(t, c, dep, 2)
+	mustReconcile(t, r, dep, "pass after the scale-up")
+	assertTemplateRestoresFrom(t, c, dep, targetDS)
+	assertServingReplicas(t, c, dep, 2)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+}
+
+// An edit at zero that moves the target is a new target, not the failed one: it
+// builds, then takes the template at zero as any edit does.
+func TestDeployAtZeroAnEditPastAFailedSwapProceeds(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	failedDS := builtDataset(dep)
+	markSwapFailed(dep)
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, live)
+	r := newDeployReconciler(c, s, rec)
+
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = newestDate })
+	mustReconcile(t, r, dep, "pass after the edit")
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
+	newTarget := ownedDataset(getDeploy(t, c, dep))
+	markBuilt(t, c, dep, newTarget)
+	mustReconcile(t, r, dep, "pass with the new target built")
+
+	assertTemplateRestoresFrom(t, c, dep, newTarget)
+	assertServingReplicas(t, c, dep, 0)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+}
+
+// Only pods prove a swap. An edit at zero to a dataset that is already built starts
+// no build, so nothing replaces the recorded SwapFailed: it is kept at zero, the template stays on the
+// served dataset, and the scale-up retries toward the edited target.
+func TestDeployAtZeroAnEditToABuiltDatasetKeepsTheFailedSwap(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	failedDS := builtDataset(dep)
+	markSwapFailed(dep)
+	atZero(dep)
+	builtDS := builtDatasetForDate(dep, newestDate)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, builtDS, live)
+	r := newDeployReconciler(c, s, rec)
+
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = newestDate })
+	mustReconcile(t, r, dep, "pass after the edit")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+
+	scaleTo(t, c, dep, 2)
+	mustReconcile(t, r, dep, "pass after the scale-up")
+	assertTemplateRestoresFrom(t, c, dep, builtDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+}

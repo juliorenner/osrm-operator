@@ -145,7 +145,7 @@ func (h *UpgradeHandler) scheduled(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 		return UpgradeOutcome{Phase: phaseWhileWaiting(upgrade), Upgrade: upgrade,
 			WakeAfter: wakeAfter(now, upgrade.NextCheckTime.Time)}
 	}
-	if UpgradeInFlight(dep) {
+	if dueCheckDeferred(dep) {
 		return UpgradeOutcome{Phase: phaseWhileWaiting(upgrade), Upgrade: upgrade}
 	}
 	return h.check(ctx, dep, upgrade, now, next, UpgradeTracking)
@@ -164,7 +164,7 @@ func (h *UpgradeHandler) frozen(ctx context.Context, dep *osrmv1alpha1.OSRMDeplo
 		upgrade.NextCheckTime = nil
 		return UpgradeOutcome{Phase: UpgradeFrozen, Upgrade: upgrade}
 	}
-	if UpgradeInFlight(dep) {
+	if dueCheckDeferred(dep) {
 		return UpgradeOutcome{Phase: UpgradeFrozen, Upgrade: upgrade}
 	}
 	return h.check(ctx, dep, upgrade, now, time.Time{}, UpgradeFrozen)
@@ -342,6 +342,14 @@ func engineBumped(dep *osrmv1alpha1.OSRMDeployment) bool {
 // by an autoscaler, so it cannot single out the schedule edit.
 func scheduleRemoved(dep *osrmv1alpha1.OSRMDeployment) bool {
 	return dep.Spec.Upgrade == nil && PersistedTracking(dep) != nil && !engineBumped(dep)
+}
+
+// dueCheckDeferred is true while a due check must wait, its slot kept armed: a build
+// or a rollout toward the target is in flight, or spec.serving.replicas is 0. At
+// zero no pod would serve a newer date, so the first pass above zero runs the check
+// instead.
+func dueCheckDeferred(dep *osrmv1alpha1.OSRMDeployment) bool {
+	return UpgradeInFlight(dep) || dep.Spec.Serving.WantsZeroReplicas()
 }
 
 // UpgradeInFlight is true while a build or a rollout toward the target is in

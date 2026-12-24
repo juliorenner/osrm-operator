@@ -138,7 +138,8 @@ type DisruptionBudgetSpec struct {
 	// MinAvailable is how many serving pods must stay available. It has to be
 	// below the pod count floor — autoscaling.minReplicas when autoscaling is
 	// set, otherwise replicas — because a budget that demands every pod blocks
-	// node drains for good.
+	// node drains for good. At replicas 0 with no autoscaling there are no pods
+	// to protect, so any value is accepted until the count rises.
 	// +kubebuilder:validation:XIntOrString
 	// +kubebuilder:validation:Pattern=`^([0-9]{1,2}|100)%$`
 	// +kubebuilder:validation:MaxLength=4
@@ -165,21 +166,32 @@ type DisruptionBudgetSpec struct {
 // autoscaling.minReplicas past the live count is a legitimate edit that the
 // autoscaler resolves by scaling up, so a floor on replicas would reject it. The
 // percentage rules check the shape before converting, so a malformed percentage
-// reports only that rather than a conversion failure as well. An empty string
-// in a rule is written with double quotes because gofmt turns a pair of single
+// reports only that rather than a conversion failure as well. The two
+// minAvailable rules skip a floor of 0 (replicas 0, no autoscaling): with no pods
+// there is nothing to evict, and the rules apply again once the count rises. An
+// empty string in a rule is written with double quotes because gofmt turns a pair of single
 // quotes in a comment into a typographic one, which the rule compiler rejects.
 // +kubebuilder:validation:XValidation:rule="!has(self.autoscaling) || (has(self.resources) && has(self.resources.requests) && has(self.resources.requests.cpu) && quantity('0').isLessThan(quantity(string(self.resources.requests.cpu))))",message="spec.serving.autoscaling needs spec.serving.resources.requests.cpu above zero: the CPU target is a percentage of that request"
 // +kubebuilder:validation:XValidation:rule="!has(self.autoscaling) || self.replicas <= self.autoscaling.maxReplicas",message="spec.serving.replicas must not be above the pod count ceiling (autoscaling.maxReplicas when autoscaling is set), because the autoscaler scales back down to that ceiling and the pods above it only restore a dataset volume each to have it deleted again"
-// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || type(self.disruptionBudget.minAvailable) != int || self.disruptionBudget.minAvailable < (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas)",message="spec.serving.disruptionBudget.minAvailable must be below the pod count floor (autoscaling.minReplicas when autoscaling is set, otherwise replicas), so a pod can still be evicted"
-// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || type(self.disruptionBudget.minAvailable) != string || !self.disruptionBudget.minAvailable.matches('^([0-9]{1,2}|100)%$') || int(self.disruptionBudget.minAvailable.replace('%',\"\")) * (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) <= 100 * ((has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) - 1)",message="spec.serving.disruptionBudget.minAvailable percentage must round up to fewer pods than the pod count floor (autoscaling.minReplicas when autoscaling is set, otherwise replicas), so a pod can still be evicted"
+// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || type(self.disruptionBudget.minAvailable) != int || (!has(self.autoscaling) && self.replicas == 0) || self.disruptionBudget.minAvailable < (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas)",message="spec.serving.disruptionBudget.minAvailable must be below the pod count floor (autoscaling.minReplicas when autoscaling is set, otherwise replicas), so a pod can still be evicted"
+// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || type(self.disruptionBudget.minAvailable) != string || !self.disruptionBudget.minAvailable.matches('^([0-9]{1,2}|100)%$') || (!has(self.autoscaling) && self.replicas == 0) || int(self.disruptionBudget.minAvailable.replace('%',\"\")) * (has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) <= 100 * ((has(self.autoscaling) ? self.autoscaling.minReplicas : self.replicas) - 1)",message="spec.serving.disruptionBudget.minAvailable percentage must round up to fewer pods than the pod count floor (autoscaling.minReplicas when autoscaling is set, otherwise replicas), so a pod can still be evicted"
 // +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.maxUnavailable) || (type(self.disruptionBudget.maxUnavailable) == int ? self.disruptionBudget.maxUnavailable > 0 : (!self.disruptionBudget.maxUnavailable.matches('^([0-9]{1,2}|100)%$') || int(self.disruptionBudget.maxUnavailable.replace('%',\"\")) > 0))",message="spec.serving.disruptionBudget.maxUnavailable must not resolve to zero pods, so a pod can still be evicted"
 type ServingSpec struct {
 	// Replicas is the number of OSRM server pods. Defaults to 1. When
 	// autoscaling is set it has to stay at or below autoscaling.maxReplicas,
 	// because the autoscaler scales any higher count straight back down to that
 	// ceiling, and each pod above it restores a dataset volume only to lose it.
+	//
+	// 0 scales the deployment to zero: the serving pods go, and the served
+	// dataset, its snapshot and status.history are kept. A count above 0 serves
+	// again with no rebuild. At 0 no scheduled upstream check runs. A dataset
+	// edit builds at once, and the pod template moves to the new dataset at 0,
+	// so the pods of the next scale-up start on it; the served dataset is kept
+	// until that rollout completes. A resource created at 0 builds its first
+	// dataset and serves it once the count rises. An autoscaler stops at 0 and
+	// resumes once the count is raised by hand.
 	// +kubebuilder:default=1
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
 
@@ -349,6 +361,12 @@ func (h HistorySpec) LimitOrDefault() int {
 	return int(*h.Limit)
 }
 
+// WantsZeroReplicas reports whether spec.serving.replicas asks for no pod. An unset
+// count reads as its default of 1.
+func (s ServingSpec) WantsZeroReplicas() bool {
+	return s.Replicas != nil && *s.Replicas == 0
+}
+
 // OSRMDeploymentSpec defines the desired state of OSRMDeployment
 type OSRMDeploymentSpec struct {
 	// Dataset identifies the dataset to build and serve.
@@ -470,8 +488,10 @@ type OSRMDeploymentStatus struct {
 	// resource; the status of each is one of True, False, or Unknown.
 	//
 	// Condition types:
-	// - "Ready": True while the deployment is serving traffic. Serving an older
-	//   dataset while a newer one is being prepared still counts as Ready;
+	// - "Ready": True while the serving state matches the spec: pods serve
+	//   traffic, or spec.serving.replicas is 0 and, as asked, no pod serves
+	//   (reason "ScaledToZero"). Serving an older dataset while a newer one is
+	//   being prepared still counts as Ready;
 	//   dataset-currency lives on "DatasetUpToDate". One exception: it is False
 	//   while an object the operator does not own already holds the name of one it
 	//   generates, even if pods are serving, because until that is resolved the
@@ -484,6 +504,9 @@ type OSRMDeploymentStatus struct {
 	//   "SwapFailed" means a swap rollout was given up on and the serving pods were
 	//   pointed back at the dataset they were already serving; it persists until the
 	//   target dataset is rebuilt or spec.dataset names a different one.
+	//   While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
+	//   template is on the built target, whose pods start once the count rises;
+	//   status.served keeps the last dataset pods ran.
 	// - "UpstreamTracking": present only while spec.upgrade is set. True with
 	//   reason "Tracking" while checks run on the schedule; False with reason
 	//   "Pinned" while spec.dataset.sourceDate is set, "UpstreamCheckFailed" after
