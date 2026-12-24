@@ -17,11 +17,12 @@
 - **`spec.serving.replicas` accepts 0**, in the spec and through the `scale` subresource.
 - **0 is a value the normal pass reads.** There is no special step. The serving Deployment is
   applied at 0 replicas on the served dataset, which is kept with its snapshot and history.
-  Garbage collection runs as usual, so a target the spec moved off at zero is deleted.
+  Garbage collection runs at zero too: it keeps the served dataset and the one the template is
+  on, and deletes a target the spec moved off (rule 7).
 - **Builds go on at zero.** A build already running finishes. A spec edit at zero builds its
   dataset at once. A new OSRMDeployment created at 0 builds its first dataset and waits.
-- **Nothing is served or swapped on zero pods.** A built target waits for the scale-up. Then the
-  served dataset comes up first, and the swap starts once one of its pods is available.
+- **A built target goes into the pod template at zero.** The Deployment stays at 0, so the
+  scale-up starts its pods on the newest built dataset. Nothing is recorded as served on zero pods.
 - **No scheduled upstream check at zero.** A slot that came due at zero is checked on the first
   pass above zero.
 - **Ready is True** with the new reason `ScaledToZero`, reported as soon as the Deployment is at 0.
@@ -68,26 +69,27 @@ Each rule sits in the function that already owns its concern. "Pinned by" names 
 
 | # | Rule | Where | Pinned by |
 | --- | --- | --- | --- |
-| 1 | A Deployment at 0 desired replicas proves no template: its rollout is never complete. So nothing is recorded as served on zero pods, and GC never reads the target as served | `serving.RolloutComplete` | `TestRolloutComplete`, `TestDeployScaleUpAfterAFirstRolloutCutShortAtZero`, `TestDeployCreatedAtZeroBuildsThenWaits` |
-| 2 | At a count of 0 the swap is held: the template stays on the served dataset, or takes the target when nothing is served. A swap under way goes back to the served dataset | `serving.decideSwap` | `TestDecideSwap`, `TestDeployAtZeroMidSwapGoesBackToServed` |
-| 3 | On a scale-up the served dataset comes up first; the swap starts once one of its pods is available, or once the Deployment reports a progress deadline on it | `serving.decideSwap` | `TestDecideSwap`, `TestDeployBuildFinishedAtZeroIsServedAfterTheServedDataset` |
+| 1 | A Deployment at 0 desired replicas proves no template: its rollout is never complete. So nothing is written to `status.served` on zero pods, and GC never reads the target as served | `serving.RolloutComplete` | `TestRolloutComplete`, `TestDeployScaleUpAfterAFirstRolloutCutShortAtZero`, `TestDeployCreatedAtZeroBuildsThenWaits` |
+| 2 | A built target is applied as on any swap, at 0 replicas: the template moves to it at zero, and a swap under way keeps it. `decideSwap` is unchanged from main | `serving.decideSwap` | `TestDecideSwap`, `TestDeployAtZeroMidSwapKeepsTheTarget` |
+| 3 | On a scale-up the pods start on the newest built dataset. The old served dataset stays in `status.served` and is kept until that rollout completes; then the history limit applies to it | `serving.RolloutComplete`, `recordServed`, GC | `TestDeployBuildFinishedAtZeroMovesTheTemplate` |
 | 4 | Ready is True `ScaledToZero` once the serving Deployment was applied at 0, at once, while pods may still stop | `classifyReady` | `TestDeployAtZeroKeepsTheServedDataset` |
 | 5 | A due upstream check waits at zero, its slot kept armed. The first pass above zero runs it. The first-date lookup of a new unpinned deployment is not a check and still runs | `upgrade` `checkHeldBack` | `TestReconcileNoCheckAtZero`, `TestReconcileSlotMissedAtZeroIsCheckedOnTheScaleUp`, `TestDeployAtZeroAScheduledCheckWaitsForTheScaleUp` |
 | 6 | Builds go on at zero: a running build finishes, a spec edit (date, engine, algorithm) builds at once, a new CR builds its first dataset | the normal step 2 | `TestDeployAtZeroAnEditBuildsItsDataset`, `TestDeployAtZeroAnEngineEditBuildsWithoutACheck`, `TestDeployCreatedAtZeroBuildsThenWaits` |
-| 7 | GC never selects the served dataset or the one the live template restores from. A Deployment applied at 0 releases the other built datasets: no pod exists or will start, so a target the spec moved off at zero goes | `dataset.SupersededDatasets`, `collectDatasetGarbage` | `TestSupersededDatasets`, `TestCollectGarbageKeepsTheDatasetsInUse`, `TestDeployAtZeroRepeatedEditsDoNotLeakDatasets`, `TestDeployCreatedAtZeroEditsKeepTheTemplateDataset` |
+| 7 | GC never selects the target, `status.served` or the dataset applied this pass (the template's). A Deployment applied at 0 releases the other built datasets: no pod exists or will start. So at zero at most three are kept beside the history: the served one, the template's, and a target still building | `dataset.SupersededDatasets`, `serving.OtherDatasetsUnused` | `TestSupersededDatasets`, `TestCollectGarbageKeepsTheDatasetsInUse`, `TestOtherDatasetsUnused`, `TestDeployAtZeroRepeatedEditsDoNotLeakDatasets`, `TestDeployCreatedAtZeroEditsMoveTheTemplate` |
 | 8 | The Service, the autoscaler and the budget are applied as on any pass. The HPA stops by itself at a target of 0 | the normal step 3 | `TestDeployAtZeroAppliesAutoscalerAndBudget` |
 
 ## Status and reporting
 
 | Condition | At zero |
 | --- | --- |
-| `Ready` | True `ScaledToZero` once the Deployment is applied at 0. The message names the kept dataset and says the pods are "stopped or stopping". Conflicts still read False, as above zero |
-| `DatasetUpToDate` | Computed as on any pass. A built target that waits for the scale-up reads False `RollingOut`, "Target dataset … is built and rolls out once spec.serving.replicas is above 0": not a failure, and `UpgradeInFlight` holds a check back for it as for any rollout |
+| `Ready` | True `ScaledToZero` once the Deployment is applied at 0. The message names the dataset in the template, the one the scale-up starts on, and says the pods are "stopped or stopping". Conflicts still read False, as above zero |
+| `DatasetUpToDate` | Computed as on any pass. A built target in the template at 0 reads False `RollingOut`, "Target dataset … is in the pod template and serves once spec.serving.replicas is above 0": not a failure, and `UpgradeInFlight` holds a check back for it as for any rollout. With the target served it reads True `UpToDate`, "… is the served one; it serves again once … above 0" |
 | `UpstreamTracking` | Computed as on any pass; only the check itself waits |
 
 - No Warning event: zero is asked for, not a failure.
-- Printer columns: `READY=True`, `REASON=ScaledToZero`, `REPLICAS=0`. `SERVING` still shows the
-  kept dataset's date: it is what serves again on scale-up.
+- Printer columns: `READY=True`, `REASON=ScaledToZero`, `REPLICAS=0`. `SERVING` shows the date of
+  `status.served`, the last dataset pods ran. After an edit at zero the template is already on a
+  newer one; `DATASETUPTODATE=False RollingOut` and the Ready message name it.
 - Metrics (proposal 0007) carry the reason:
   `osrm_deployment_condition{type="Ready",status="True",reason="ScaledToZero"}`.
 
@@ -98,7 +100,7 @@ Each row is a test in `internal/controller/osrmdeployment_controller_test.go`.
 | Test | Situation | Result |
 | --- | --- | --- |
 | `TestDeployAtZeroKeepsTheServedDataset` | Serving A, scaled to 0 | Deployment at 0 on A; Ready `ScaledToZero` at once; datasets, history, `status.served` and `DatasetUpToDate` unchanged; no event |
-| `TestDeployAtZeroMidSwapGoesBackToServed` | Swap A→B rolling out, scaled to 0 | template back on A at 0; A still served; B kept; `DatasetUpToDate` False `RollingOut` |
+| `TestDeployAtZeroMidSwapKeepsTheTarget` | Swap A→B rolling out, scaled to 0 | template stays on B at 0; A still in `status.served`; both kept; `DatasetUpToDate` False `RollingOut` |
 | `TestDeployAtZeroAnEditBuildsItsDataset` | Serving A at 0, spec names B | B created and building; template on A at 0 |
 | `TestDeployCreatedAtZeroBuildsThenWaits` | New CR at 0 | builds; once built, Deployment at 0 on it, nothing served; scaled to 1, served once the pod is up |
 | `TestDeployScaleUpAfterAFirstRolloutCutShortAtZero` | First rollout cut short at 0, scaled to 1 | not served before a pod runs it; Ready `Deploying` |
@@ -107,9 +109,9 @@ Each row is a test in `internal/controller/osrmdeployment_controller_test.go`.
 | `TestDeployAtZeroAnEngineEditBuildsWithoutACheck` | Unpinned, engine edited at 0 | the known date is built on the new engine; no upstream call |
 | `TestDeployAtZeroDeploymentConflict` | Foreign Deployment under the serving name, at 0 | untouched; Ready False `DeploymentConflict`; warning; poll |
 | `TestDeployAtZeroAppliesAutoscalerAndBudget` | Autoscaling and budget declared, at 0 | HPA and PDB applied; Deployment at 0 |
-| `TestDeployBuildFinishedAtZeroIsServedAfterTheServedDataset` | B building, scaled to 0, B finishes, scaled to 2 | nothing rolls out at 0; at 2 A first, B once an A pod is available |
-| `TestDeployAtZeroRepeatedEditsDoNotLeakDatasets` | B built at 0, spec edited again to C | B deleted; A kept and served; two datasets left |
-| `TestDeployCreatedAtZeroEditsKeepTheTemplateDataset` | Created at 0, A built (template on A, nothing served), then two edits built at 0 | A kept and the template stays on it; the first edit's dataset is deleted once the second is built; two datasets left |
+| `TestDeployBuildFinishedAtZeroMovesTheTemplate` | B building, scaled to 0, B finishes, scaled to 2 | template on B at 0, A still served and kept; at 2 the pods start on B; once that rollout completes B is served and A is the history entry |
+| `TestDeployAtZeroRepeatedEditsDoNotLeakDatasets` | Serving A at 0, B built (template on B), spec edited again to C | B kept while C builds; once C is built the template moves to C and B is deleted; A kept and served; two datasets left |
+| `TestDeployCreatedAtZeroEditsMoveTheTemplate` | Created at 0, A built (template on A, nothing served), then edited to B | A kept while B builds; once B is built the template moves to B and A, never served, is deleted; one dataset left |
 | `TestDeployAtZeroAfterTheServedDatasetWasDeleted` | A deleted by hand, at 0 | as above zero: A is rebuilt, and the Deployment keeps its count until it is built |
 
 Envtest rows (`osrmdeployment_api_test.go`): `replicas: 0` accepted and `-1` rejected; `replicas: 0`
@@ -132,6 +134,7 @@ then to 2 accepted and read back.
 | A dedicated step 0 that applies the Deployment at 0 and skips every other step (the first design of this PR) | More code (a second handler entry point, an outcome type, a Ready classifier, a status fallback), an amendment to ADR-0013's one-pass rule, and two bugs found in review: conditions overwritten at zero, then a newer date built on the scale-up because the step had changed what the next pass read back |
 | `Ready=False` with reason `ScaledToZero` | A region at zero would fire every alert on `Ready=False`. A Kubernetes Deployment at 0 is `Available=True` |
 | No builds at zero | An edit made at zero would wait for the scale-up, then a whole build before the new data serves |
+| Served dataset first on scale-up: hold the swap at zero, bring the served dataset up, then swap once one of its pods is available | Built and reviewed in this PR, then dropped by the owner. The newest dataset was built successfully, so the template should already point to it and the scale-up should start there. The hold was also not bounded as its docs claimed: on a Kind check with no pod able to start, `Progressing` stayed `NewReplicaSetAvailable` for 17 minutes after a scale-up, so the release on `ProgressDeadlineExceeded` did not fire (the check was stopped before the 45-minute deadline) |
 | Write the Deployment's `scale` subresource instead of applying it at 0 | A second write path next to server-side apply (ADR-0011), and a new RBAC verb |
 | Delete the serving Deployment at zero | A delete for a reversible state; the apply already gives 0 pods |
 | A `spec.serving.suspended` field | A second way to say "0 pods", and `kubectl scale` would not use it |
@@ -156,10 +159,10 @@ Each choice was made for this PR. The owner can overrule any of them.
 | 4 | Upstream checks at zero | Scheduled and engine-bump checks wait; the missed slot is checked on the first pass above zero. The first-date lookup of a new unpinned CR still runs | Check on schedule at zero, building dates nobody serves |
 | 5 | `Ready` at zero | True `ScaledToZero`, like a Kubernetes Deployment at 0 | False, which fires alerts |
 | 6 | When Ready says `ScaledToZero` | At once, while pods may still stop (early by one pod's shutdown, about 10 s) | Wait for terminating pods through the Deployment's beta `terminatingReplicas` field: one more state |
-| 7 | A built target at zero | `DatasetUpToDate` False `RollingOut`, message "rolls out once … above 0" | A new reason, for a state the existing reason already describes |
-| 8 | A target the spec moved off at zero | Deleted by GC: no pod can start from it | Kept until the scale-up serves the newest target |
+| 7 | A built target at zero | `DatasetUpToDate` False `RollingOut`, message "is in the pod template and serves once … above 0" | A new reason, for a state the existing reason already describes |
+| 8 | Datasets kept at zero | The served one, the template's and a target still building; a built target the template moved off is deleted at zero. The old served one goes to history once the scale-up rollout completes | Delete the old served one at zero once the template has moved: no fallback if the newest does not start |
 | 9 | Budget floor rules at a floor of 0 | Skipped; checked again when the count rises | Keep rejecting, which forces dropping the budget first |
-| 10 | A pending swap on scale-up | Held until a served pod is available | Apply the target at once, which starts every pod on an unproven dataset |
+| 10 | Which dataset the scale-up starts on | The newest built dataset, already in the template at zero. A bad one means no pods until the spec is changed back: accepted by the owner | Served dataset first, then the swap (see Alternatives) |
 | 11 | A served dataset deleted by hand at zero | As above zero: rebuilt under its name; the Deployment keeps its count until then | A fallback that builds the template from `status.served` |
 
 ## Verification record
@@ -168,15 +171,15 @@ Checked on 2026-12-24.
 
 | Claim | How it was checked | Result |
 | --- | --- | --- |
-| The tests are pinned | written first, run against main's code with only the minimum lowered (plus the served-first hold this PR already had) | 9 of the 13 controller tests failed; the conflict, kept-dataset scale-up and deleted-served-dataset tests passed, as they pin behaviour main already had, and the build-at-zero test passed through the hold. The new `TestRolloutComplete`, `TestDecideSwap`, `TestReconcileNoCheckAtZero` and `TestCollectGarbageKeepsTheServedDataset` (now `…KeepsTheDatasetsInUse`) rows failed. All pass now |
+| The tests are pinned | written first, run against main's code with only the minimum lowered (plus the served-first hold this PR had then, since dropped) | 9 of the 13 controller tests failed; the conflict, kept-dataset scale-up and deleted-served-dataset tests passed, as they pin behaviour main already had, and the build-at-zero test passed through the hold. The new `TestRolloutComplete`, `TestDecideSwap`, `TestReconcileNoCheckAtZero` and `TestCollectGarbageKeepsTheServedDataset` (now `…KeepsTheDatasetsInUse`) rows failed. All pass now. When the hold was dropped, the four rewritten controller tests (`MidSwapKeepsTheTarget`, `BuildFinishedAtZeroMovesTheTemplate`, `RepeatedEditsDoNotLeakDatasets`, `CreatedAtZeroEditsMoveTheTemplate`) and two `TestDecideSwap` rows failed against the hold code first |
 | Admission rules | the envtest specs, run against the old CRD and then the new one | 4 of 4 failed on the old CRD; all pass on the new one |
 | No RBAC change | `git diff origin/main -- config/rbac` | empty |
 | Gates | `make manifests generate fmt vet lint test`, `make cover-check chart-drift kube-linter trivy-scan` | all exit 0 |
-| Pods go, data stays | Kind (node v1.37.0), `europe/monaco` 261221, runbook section 4i step 2 | pods gone; `READY=True REASON=ScaledToZero REPLICAS=0`, `DatasetUpToDate` `True UpToDate`; template on the served dataset at 0; dataset, VolumeSnapshot and Job list (names, UIDs) unchanged |
+| Pods go, data stays | Kind (node v1.37.0), `europe/monaco` 261221, runbook 4i step 2 | pods gone; `READY=True REASON=ScaledToZero REPLICAS=0`, `DatasetUpToDate` True `UpToDate` "… is the served one; it serves again once … above 0"; template on the served dataset at 0; dataset, VolumeSnapshot and Job list (names, UIDs) unchanged |
 | Scale-up needs no build | Kind, step 3 | `Ready`; same list; `/route` answered `Ok` |
-| The HPA stops at 0 and resumes | Kind with metrics-server, step 4 | HPA `ScalingDisabled` at 0, Ready `ScaledToZero`; after a scale to 1 the HPA wrote `replicas: 2`; `Ready` |
-| New CR at 0 builds, then waits | Kind, step 5 (pinned to 261221; the sample's 260815 is no longer downloadable and failed with `SourceNotFound`, Ready False `DatasetFailed`) | dataset built; Deployment at 0 on it, no pod, nothing served; `DatasetUpToDate` False `RollingOut` "… rolls out once spec.serving.replicas is above 0"; after a scale to 1, served and `Ready` |
-| A date edit at 0 | Kind, step 6: at 0, date 261221 → 261223 | built at once; `status.served` unchanged, the served dataset kept, template on it at 0; metrics `Ready ScaledToZero` and `DatasetUpToDate RollingOut`. On a scale to 1 the served dataset's pod came up first, the template moved to 261223 about 5 s later, served 11 s after that; `/route` `Ok` |
-| A scale to 0 during a build | Kind: date 261223 → 261222 at 1, scaled to 0 while it compiled | the build finished at zero; nothing rolled out; on a scale to 1, served first, then the swap; `/route` `Ok` |
-| No scheduled check at zero | Kind: a new unpinned CR at 0 with a daily slot 3 minutes ahead | its first-date lookup ran and the dataset was built; 1 min 48 s past the slot, `lastCheckTime` unchanged and the slot still armed; a scale to 1 ran the check at once and armed the next day's slot |
+| The HPA stops at 0 and resumes | Kind with metrics-server, step 4, run before the hold was removed (the HPA path did not change) | HPA `ScalingDisabled` at 0, Ready `ScaledToZero`; after a scale to 1 the HPA wrote `replicas: 2`; `Ready` |
+| A date edit at 0 | Kind, step 6: at 0, 261221 → 261223 | built at once; the template moved to 261223 at 0; `status.served` and `SERVING` stayed on 261221; `DatasetUpToDate` False `RollingOut` "… is in the pod template …"; Ready `ScaledToZero` names 261223; metrics `Ready ScaledToZero`, `DatasetUpToDate RollingOut`, served timestamp still 261221's. A scale to 1 started its pod on 261223 directly; `Ready` and `UpToDate` 13 s later; 261221 became the history entry and was kept; `/route` `Ok` |
+| A scale to 0 during a build | Kind: 261223 → 261222 at 1, scaled to 0 while it compiled | `BuildingDataset` at 0; the build finished, the template moved to 261222 at 0; a scale to 1 started on 261222, `UpToDate` 13 s later; 261223 became the history entry and 261221 was deleted (limit 1); `/route` `Ok` |
+| New CR at 0, then two edits | Kind: created at 0 on 261221, then 261223, then 261222, all at 0 | first dataset built, template on it, nothing served; after each edit was built the template moved to it and the one before, never served, was deleted, leaving one; a scale to 1 served 261222 |
+| No scheduled check at zero | Kind: a new unpinned CR at 0 with a daily slot 3 minutes ahead | its first-date lookup ran and the dataset was built; 1 min 49 s past the slot, `lastCheckTime` unchanged and the slot still armed; a scale to 1 ran the check at once and armed the next day's slot |
 | RBAC under real enforcement | `grep -ic forbidden` on the manager log | 0, and no error line |

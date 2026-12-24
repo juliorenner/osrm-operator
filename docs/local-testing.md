@@ -712,8 +712,8 @@ Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
 ## 4i. Exercise it — scale to zero (proposal 0009)
 
 On a healthy deployment, `replicas: 0` stops the serving pods and keeps the served dataset.
-Builds still run at zero, and garbage collection runs as usual; nothing is served or swapped until
-the count rises. Two cases keep pods running: a missing served dataset (Ready `DatasetNotReady`)
+Builds still run at zero, and a built target goes into the pod template at 0, so the scale-up
+starts on it; nothing is recorded as served until pods run. Two cases keep pods running: a missing served dataset (Ready `DatasetNotReady`)
 and a serving Deployment the operator does not own (`DeploymentConflict`). The autoscaler step needs metrics-server (section 4e,
 "Scaling for real needs a metrics source"). Run on a throwaway cluster.
 
@@ -761,7 +761,7 @@ kubectl --context kind-<name> scale osrmdeployment created-at-zero --replicas=1
 kubectl --context kind-<name> wait osrmdeployment/created-at-zero --timeout=300s \
   --for=jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'=Ready
 
-# 6. a date edit at 0 builds at once and is served only after the scale-up, served dataset first
+# 6. a date edit at 0 builds at once and the template moves to it at 0; the scale-up starts on it
 kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=0
 kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
   -p '{"spec":{"dataset":{"sourceDate":"<a newer date>"}}}'
@@ -769,6 +769,8 @@ kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample --timeou
   --for=jsonpath='{.status.conditions[?(@.type=="DatasetUpToDate")].reason}'=RollingOut
 kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample \
   -o jsonpath='{.status.served.dataset}'                        # still the old dataset
+kubectl --context kind-<name> get deploy osrmdeployment-sample -o \
+  jsonpath='{.spec.template.spec.volumes[0].ephemeral.volumeClaimTemplate.spec.dataSource.name}'  # the new one
 kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=1
 kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample --timeout=300s \
   --for=jsonpath='{.status.conditions[?(@.type=="DatasetUpToDate")].reason}'=UpToDate

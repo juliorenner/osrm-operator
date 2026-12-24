@@ -121,8 +121,8 @@ kubectl scale osrmdeployment monaco --replicas=2   # serves the kept dataset aga
 | Situation | What happens |
 | --- | --- |
 | Status at zero | `READY=True`, `REASON=ScaledToZero`, `REPLICAS=0`, as soon as the serving Deployment is at 0 (the last pods may still be stopping). A serving Deployment the operator does not own still gives `READY=False DeploymentConflict`. The other conditions are computed as usual |
-| Build already running | Finishes. It is served after the scale-up |
-| Dataset edit at zero (`sourceDate`, `backendVersion`, `algorithm`) | Builds at once. `DATASETUPTODATE` reads `False RollingOut` until the scale-up, then the served dataset comes up first and the swap starts once one of its pods is available. A second edit at zero deletes the first edit's unserved dataset |
+| Build already running | Finishes, and the pod template moves to it at zero. The scale-up starts its pods on it |
+| Dataset edit at zero (`sourceDate`, `backendVersion`, `algorithm`) | Builds at once, and the pod template moves to the new dataset at zero. `DATASETUPTODATE` reads `False RollingOut` and `SERVING` keeps the old date until the scale-up, whose pods start on the new dataset. If the new dataset does not start, no pod serves until you change the spec back. The old served dataset is kept until that rollout completes, then the history limit applies. A second edit at zero deletes the first edit's dataset once the second is built |
 | New deployment created at 0 | Builds its first dataset, then waits at 0. It serves once you scale it up |
 | Upstream schedule (`spec.upgrade`, no pinned `sourceDate`) | No check at zero. A slot that came due at zero is checked on the scale-up |
 | Autoscaler, budget, Service | Applied as usual. The autoscaler stops at 0 and resumes once you scale up by hand |
