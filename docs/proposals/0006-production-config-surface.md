@@ -643,6 +643,12 @@ control. Targeting the CR removes the question rather than answering it.
 
 ### The one cost: `generation` moves without a human
 
+> **Superseded (2026-12-24).** The cost below no longer exists: a `SwapFailed` verdict now names
+> its dataset in `status.swapFailedDataset` and holds while that dataset is the target, whatever
+> the replica count ([proposal 0009 amendment](./0009-scale-to-zero.md#amendment-2026-12-24-a-failed-swap-belongs-to-its-dataset)).
+> Accepting it was wrong at zero: the scale-up started every pod on the failed dataset. The text
+> stays as the record of the earlier reasoning.
+
 A write through the `scale` subresource is a write to `.spec`, so it bumps the CR's
 `metadata.generation` — **measured: 1 → 2 on a scale write**. That matters because one mechanism
 treats a generation change as "the user edited the spec": a persisted `SwapFailed` verdict is
@@ -805,11 +811,10 @@ Invariants, in addition to PR #47's eight and 0005's 9–14:
     touches only `autoscaling` — `kubectl edit`, a JSON patch. A GitOps re-apply that removes the
     block *and* carries a stored `replicas` writes that stored value, which is a scale-down like any
     other; see [Compatibility and rollout](#compatibility-and-rollout).
-20. No **user** edit to `spec.serving` reaches the dataset side: no rebuild, no upstream check, no
-    swap. The one exception is a write to `spec.serving.replicas` through the `scale` subresource,
-    which bumps `generation` and can therefore re-arm a persisted `SwapFailed` — bounded and
-    analysed in [How autoscaling drives the pod count](#how-autoscaling-drives-the-pod-count), and
-    the reason the upgrade-anchor reader is called out as blocking in the ADR-0001 note.
+20. No edit to `spec.serving` reaches the dataset side: no rebuild, no upstream check, no swap. A
+    write to `spec.serving.replicas` through the `scale` subresource bumps `generation`, the
+    reason the upgrade-anchor reader is called out as blocking in the ADR-0001 note. It first
+    also re-armed a persisted `SwapFailed`; since the proposal 0009 amendment it does not.
 21. The anti-affinity default is additive and per-section: it is added only when the user declared
     no `podAntiAffinity`, and no other affinity section is ever read or rewritten.
 22. Every anti-affinity term the operator generates is `preferred`, never `required`, and its
@@ -854,7 +859,7 @@ code moves (5m = `terminalRequeueAfter`).
 | P19c | a *required* `podAntiAffinity` through the pass-through that no node satisfies | per prior | – | – | the pod is created and stays Pending, so after ~45 min the stall **is** detected — and with target == served it is reported as a swap given up on, emitting a `SwapReverted` warning naming the same dataset on both sides, every pass | yes, repeatedly | 5m |
 | P20 | any `spec.serving` edit during `RollingOut` | per prior | – | – | T `Ready` (`DatasetUpToDate` stays F `RollingOut`) | – | – |
 | P21 | pre-0006 CR, no spec change | `1` | none | none | T `Ready` | – | – (the two new status fields are written; nothing else diffs) |
-| P22 | autoscale while a persisted `SwapFailed` is held | per the HPA | – | – | T `Ready`; the swap is retried, stalls, and reverts once per ~45 min | – | – |
+| P22 | autoscale while a persisted `SwapFailed` is held | per the HPA | – | – | T `Ready`; the swap is not retried, `SwapFailed` stays (proposal 0009 amendment; it first read "retried, stalls, and reverts once per ~45 min") | – | 5m |
 | P23 | `status.replicas` / `status.selector` with no `autoscaling` | per prior | none | – | T `Ready`, both status fields still written | – | – |
 | P23b | a pass that aborts on `DeploymentConflict` | per prior | – | – | F `DeploymentConflict`; both status fields keep their previous values | yes | 5m |
 
@@ -1033,7 +1038,9 @@ should record the measured figures alongside the estimates, and add the line tha
 sizing: **a serving pod's working set is roughly half the compiled bytes, not equal to them** — the mistake this
 proposal made first, and the reason the guidance is `0.6×` rather than `1×`.
 
-**Proposal 0005** — its design is unchanged, but one of its premises gains an exception worth
+**Proposal 0005** — (superseded 2026-12-24: a scale write no longer re-arms a `SwapFailed`; see the
+[proposal 0009 amendment](./0009-scale-to-zero.md#amendment-2026-12-24-a-failed-swap-belongs-to-its-dataset).)
+Its design is unchanged, but one of its premises gains an exception worth
 recording there. `PersistedSwapFailure` scopes an abandoned swap by `cond.ObservedGeneration ==
 dep.Generation` because, as its comment says, "a spec edit is the only way the target moves". With
 the `scale` subresource that is no longer true: an autoscaler writes `.spec` too, so a persisted
@@ -1108,7 +1115,7 @@ itself depends on that reading, but **four sites do**, and they are not equally 
 
 | Reader | What it does on a generation bump | Verdict |
 | --- | --- | --- |
-| `internal/serving/swap.go:96` | re-arms a persisted `SwapFailed` | **accepted** — bounded and wasteful, analysed in [How autoscaling drives the pod count](#how-autoscaling-drives-the-pod-count) |
+| `internal/serving/swap.go:96` | re-arms a persisted `SwapFailed` | **fixed** (2026-12-24) — first accepted as bounded and wasteful; it caused an outage after a scale from zero, so the verdict is now keyed on `status.swapFailedDataset` and reads no generation (proposal 0009 amendment) |
 | `internal/upgrade/handler.go:192` | re-arms a bootstrap upstream resolve | **accepted** — a redundant Geofabrik probe, no state change |
 | `internal/upgrade/handler.go:326` | contributes to engine-bump detection | **accepted** — it also compares the served engine version, so a scale write alone cannot make it fire |
 | `internal/upgrade/handler.go:153` | treated the bump as a spec edit and **dropped the pending upstream-check anchor** | **fixed** — now keyed on the `UpstreamTracking` condition, see below |

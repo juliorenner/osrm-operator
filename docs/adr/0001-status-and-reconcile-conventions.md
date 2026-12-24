@@ -64,9 +64,10 @@ wake on, so the controller requeues for it. Two rules keep this within the ADR:
 - **The clock is injected** (`k8s.io/utils/clock`), so the pass stays testable with a fake clock.
 
 `UpstreamTracking` is a third condition with one writer, `setUpstreamTracking`, which also removes
-it when no schedule is set. `releaseSwapVerdict` is the one named exception to `setDatasetUpToDate`
-being that condition's only writer: a tick moves the target without a spec generation change, so
-the controller forgets a persisted `SwapFailed` on that pass and step 4 rewrites the condition.
+it when no schedule is set. `setDatasetUpToDate` is the only writer of `DatasetUpToDate`, and of
+`status.swapFailedDataset` beside it. (This note first named `releaseSwapVerdict` as an exception
+that forgot a `SwapFailed` when a tick moved the target. Since the proposal 0009 amendment the
+verdict names its dataset, so a new target ends it with no second writer.)
 
 ## Amendment (2026-11-11): a terminal dataset still reclaims its compile pods
 

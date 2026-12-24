@@ -115,8 +115,8 @@ Four things a reader of these queries should know:
   restarts an alert's `for:` timer. `max without(reason)` avoids that.
 - **One bad slot is many failed checks.** A failed check retries every five minutes for an hour.
   Alert on the condition gauge, and use the counter for graphs.
-- **`reverted` can rise with no human involved.** A scale write by an autoscaler re-arms a failed
-  swap, which can then fail again. The count is correct; each one is a real revert.
+- **`reverted` counts real reverts only.** It first could rise from an autoscaler's scale write,
+  which re-armed a failed swap. Since the proposal 0009 amendment a scale write retries nothing.
 - **Pair every counter alert with the condition gauge.** A counter can miss an event that comes
   before a scrape saw its series at `0` (rule 13). The gauge is a level and has no such gap:
   `osrm_deployment_condition{reason="SwapFailed"}` for a revert,
@@ -204,7 +204,7 @@ stateDiagram-v2
     Serving --> RollingOut: target dataset ready
     RollingOut --> Serving: served name changes, swaps_total completed +1
     RollingOut --> SwapFailed: rollout given up, swaps_total reverted +1
-    SwapFailed --> RollingOut: spec edit or a new tick
+    SwapFailed --> RollingOut: a new target or a rebuilt dataset
     SwapFailed --> SwapFailed: later passes, nothing counted
 ```
 
