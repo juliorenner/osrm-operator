@@ -765,12 +765,13 @@ kubectl --context kind-<name> wait osrmdeployment/created-at-zero --timeout=300s
 kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=0
 kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
   -p '{"spec":{"dataset":{"sourceDate":"<a newer date>"}}}'
-kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample --timeout=600s \
-  --for=jsonpath='{.status.conditions[?(@.type=="DatasetUpToDate")].reason}'=RollingOut
-kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample \
-  -o jsonpath='{.status.served.dataset}'                        # still the old dataset
-kubectl --context kind-<name> get deploy osrmdeployment-sample -o \
-  jsonpath='{.spec.template.spec.volumes[0].ephemeral.volumeClaimTemplate.spec.dataSource.name}'  # the new one
+NEW=$(kubectl --context kind-<name> get osrmdatasets \
+  -o jsonpath='{.items[?(@.spec.sourceDate=="<a newer date>")].metadata.name}')
+kubectl --context kind-<name> wait deploy/osrmdeployment-sample --timeout=600s --for=jsonpath=\
+'{.spec.template.spec.volumes[0].ephemeral.volumeClaimTemplate.spec.dataSource.name}'="$NEW"
+kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample -o wide
+# READY=True ScaledToZero, DATASETUPTODATE=True UpToDate, SOURCEDATE the new date, SERVING the old
+# one (the last dataset pods ran)
 kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=1
 kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample --timeout=300s \
   --for=jsonpath='{.status.conditions[?(@.type=="DatasetUpToDate")].reason}'=UpToDate

@@ -5255,8 +5255,8 @@ func TestDeployAtZeroKeepsTheServedDataset(t *testing.T) {
 }
 
 // A swap under way when the count reaches zero keeps its target: the template stays
-// on it at 0, the served dataset is kept, and nothing is recorded as served on zero
-// pods.
+// on it at 0, which is what the spec asks, the served dataset is kept, and nothing is
+// recorded as served on zero pods.
 func TestDeployAtZeroMidSwapKeepsTheTarget(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
 	targetDS := builtDataset(dep)
@@ -5272,9 +5272,10 @@ func TestDeployAtZeroMidSwapKeepsTheTarget(t *testing.T) {
 	assertServingReplicas(t, c, dep, 0)
 	assertServed(t, c, dep, servedDS.Name)
 	assertScaledToZeroReady(t, c, dep)
-	upToDate := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
-	if !strings.Contains(upToDate.Message, "above 0") {
-		t.Errorf("DatasetUpToDate message %q should say the target serves once the count is above 0", upToDate.Message)
+	upToDate := assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+	if !strings.Contains(upToDate.Message, "pod template") || !strings.Contains(upToDate.Message, "above 0") {
+		t.Errorf("DatasetUpToDate message %q should say the target is in the pod template and serves above 0",
+			upToDate.Message)
 	}
 	assertDatasetExists(t, c, servedDS)
 	assertDatasetExists(t, c, targetDS)
@@ -5518,12 +5519,14 @@ func TestDeployBuildFinishedAtZeroMovesTheTemplate(t *testing.T) {
 	assertServingReplicas(t, c, dep, 0)
 	assertServed(t, c, dep, servedDS.Name)
 	assertDatasetExists(t, c, servedDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 
 	scaleTo(t, c, dep, 2)
 	mustReconcile(t, r, dep, "scale-up pass")
 	assertTemplateRestoresFrom(t, c, dep, building)
 	assertServingReplicas(t, c, dep, 2)
 	assertServed(t, c, dep, servedDS.Name)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
 
 	setServingStatus(t, c, dep, appsv1.DeploymentStatus{
 		ObservedGeneration: 999, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2,

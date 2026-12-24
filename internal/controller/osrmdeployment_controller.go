@@ -245,9 +245,10 @@ func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.Ta
 	outcome serving.ServingOutcome) deployCondition {
 	targetName := dataset.GetTargetDatasetName(dep)
 	switch {
-	case dep.Status.Served.Dataset == targetName && serving.ScaledToZero(outcome.Deploy):
+	case serving.ScaledToZero(outcome.Deploy) && outcome.Applied.Name == targetName:
 		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate,
-			fmt.Sprintf("Target dataset %q is the served one; it serves again once spec.serving.replicas is above 0", targetName)}
+			fmt.Sprintf("Target dataset %q is in the pod template and serves once spec.serving.replicas is above 0",
+				targetName)}
 	case dep.Status.Served.Dataset == targetName:
 		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate,
 			fmt.Sprintf("Serving the target dataset %q", targetName)}
@@ -255,10 +256,6 @@ func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.Ta
 		return deployCondition{metav1.ConditionFalse, upToDateReason(target.Phase), targetMessage(dep, target)}
 	case outcome.Phase == serving.SwapFailed:
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed, swapFailedMessage(dep, outcome)}
-	case serving.ScaledToZero(outcome.Deploy):
-		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
-			fmt.Sprintf("Target dataset %q is in the pod template and serves once spec.serving.replicas is above 0",
-				targetName)}
 	}
 	return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
 		fmt.Sprintf("Rolling out target dataset %q", targetName)}
