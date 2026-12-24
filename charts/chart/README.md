@@ -75,8 +75,9 @@ fails with a message that names the setting. A `deletionPolicy` set to `null` me
 
 The class is not used on its own. Either set `spec.storage.snapshotClassName` to its name in each
 OSRMDataset and OSRMDeployment, or set `default: true` so it becomes the class used when
-`snapshotClassName` is empty. Do not set `default: true` if the cluster already has a default class
-for the same driver: with two, snapshots without a class name fail.
+`snapshotClassName` is empty. The default applies only to volumes of the class's CSI driver. Do not
+set `default: true` if the cluster already has a default class for the same driver: with two,
+snapshots without a class name fail.
 
 On GKE:
 
@@ -102,6 +103,15 @@ Delete it by hand after the snapshots: `kubectl delete volumesnapshotclass <snap
 A kept class is also left behind when an upgrade turns `create` off or changes `name`. It stays
 the default class if it was one. Only a release with the same name and namespace takes a kept
 class back; any other release fails to install it, as the name is taken.
+
+So before you change `name`, or turn `create` off, on a class with `default: true`, remove the old
+class's default annotation or delete the old class. Otherwise the cluster can end up with two
+default classes for one driver, and snapshots without a class name fail:
+
+```bash
+kubectl annotate volumesnapshotclass <old name> snapshot.storage.kubernetes.io/is-default-class-
+kubectl delete volumesnapshotclass <old name>   # or this, once no VolumeSnapshot names it
+```
 
 ## What the chart installs
 
@@ -136,6 +146,8 @@ It does not describe every value.
 ## Upgrade and uninstall
 
 - `helm upgrade` applies CRD changes: the CRDs are templates, not files under `crds/`.
+- Before an upgrade changes `snapshotClass.name` or turns `snapshotClass.create` off on a default
+  class, remove the old class's default annotation or delete it (see [Snapshot class](#snapshot-class)).
 - `helm uninstall` removes everything the chart created except the CRDs (`crd.keep`) and the
   snapshot class (`crd.keep`, or `crd.enabled=false`). The CRs and the OSRM workloads they own
   keep running, unreconciled, until you reinstall.
