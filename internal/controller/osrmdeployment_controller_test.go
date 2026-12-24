@@ -795,6 +795,20 @@ func swapFixture() (dep *osrmv1alpha1.OSRMDeployment, servedDS *osrmv1alpha1.OSR
 	return dep, servedDS, live
 }
 
+// abandonedSwapFixture is a swap given up on: B is served, the spec moved to C, C was
+// built, then the spec went back to B. The target is the served dataset again while
+// C still exists.
+func abandonedSwapFixture() (dep *osrmv1alpha1.OSRMDeployment, servedDS, abandonedDS *osrmv1alpha1.OSRMDataset) {
+	dep = unitOSRMDeployment()
+	servedDS = builtDataset(dep)
+	markServed(dep, servedDS)
+	servedSpec := *dep.Spec.Dataset.DeepCopy()
+	retargetDatasetSpec(dep)
+	abandonedDS = builtDataset(dep)
+	dep.Spec.Dataset = servedSpec
+	return dep, servedDS, abandonedDS
+}
+
 func assertDeployReadyTrue(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
 	t.Helper()
 	cond := deployReadyCondition(t, c, dep)
@@ -4572,4 +4586,51 @@ func seriesCount(t *testing.T, reg prometheus.Gatherer, metricNames ...string) i
 		t.Fatalf("count metrics: %v", err)
 	}
 	return count
+}
+
+// The spec went back to B while C's rollout was halfway: one old pod and one C pod.
+// The target is the served dataset again, but C's pod keeps running until the
+// rollout back to B finishes, so C and its snapshot must stay until then.
+func TestDeployGCKeepsAnAbandonedSwapTargetUntilTheRolloutSettles(t *testing.T) {
+	dep, servedDS, abandonedDS := abandonedSwapFixture()
+	// On a real cluster, applying B's template moves the generation one past the one
+	// the Deployment controller has observed. The fake client does not bump it, so
+	// the fixture seeds it already moved.
+	const observedGeneration = 3
+	live := liveServingDeployment(dep, abandonedDS, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: observedGeneration,
+		Replicas:           2,
+		UpdatedReplicas:    1,
+		AvailableReplicas:  1,
+	})
+	live.Generation = observedGeneration + 1
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, abandonedDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, abandonedDS)
+}
+
+// Once the rollout back to the served dataset has finished, the abandoned target is
+// collected like any other superseded dataset.
+func TestDeployGCDeletesAnAbandonedSwapTargetOnceTheRolloutSettles(t *testing.T) {
+	dep, servedDS, abandonedDS := abandonedSwapFixture()
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, abandonedDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetGone(t, c, abandonedDS)
 }
