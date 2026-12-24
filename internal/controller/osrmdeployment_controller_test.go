@@ -4820,3 +4820,65 @@ func TestDeployHistoryUnchangedWhileASwapIsPending(t *testing.T) {
 	assertDatasetExists(t, c, servedDS)
 	assertHistory(t, c, dep, historyEntryOf(previousDS))
 }
+
+// H10: the build settings are part of what identifies a dataset, so a rollback across
+// a spec.dataset.job edit restores them too, and then lands on the kept dataset with
+// no build.
+func TestDeployHistoryRollbackRestoresTheBuildSettings(t *testing.T) {
+	dep := unitOSRMDeployment()
+	previousJob := &osrmv1alpha1.BuildJobSpec{NodeSelector: map[string]string{"pool": "build"}}
+	dep.Spec.Dataset.Job = previousJob
+	previousDS := builtDataset(dep)
+	dep.Spec.Dataset.Job = nil
+	dep.Spec.Dataset.SourceDate = editedSourceDate
+	servedDS := builtDataset(dep)
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+	markServed(dep, servedDS)
+	dep.Status.History = []osrmv1alpha1.PreviousDataset{historyEntryOf(previousDS)}
+
+	dep.Spec.Dataset.SourceDate = previousDS.Spec.SourceDate
+	dep.Spec.Dataset.Job = previousJob
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), previousDS, servedDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if n := datasetCount(t, c, dep); n != 2 {
+		t.Errorf("dataset count = %d, want 2: a rollback creates no dataset", n)
+	}
+	if got := getDeploy(t, c, dep).Status.Served.Dataset; got != previousDS.Name {
+		t.Errorf("status.served.dataset = %q, want the kept %q", got, previousDS.Name)
+	}
+	assertHistory(t, c, dep, historyEntryOf(servedDS))
+}
+
+// H11: a failed delete still records what the pass learned about the history, so
+// status stops naming a dataset that is gone while the delete is retried.
+func TestDeployHistoryPrunedEvenWhenADeleteFails(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	gone := builtDatasetForDate(dep, "260601")
+	abandoned := ownedDatasetWithSourceDate(dep, secondEditSourceDate)
+	dep.Status.History = []osrmv1alpha1.PreviousDataset{historyEntryOf(gone)}
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, abandoned, live).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+				opts ...client.DeleteOption) error {
+				if _, ok := obj.(*osrmv1alpha1.OSRMDataset); ok {
+					return apierrors.NewInternalError(errors.New("boom"))
+				}
+				return cl.Delete(ctx, obj, opts...)
+			},
+		}).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err == nil {
+		t.Fatal("expected the failed delete to surface as a reconcile error")
+	}
+	assertHistory(t, c, dep)
+}

@@ -588,9 +588,7 @@ func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment) error {
 	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
 	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, upToDate)
-	if err == nil {
-		dep.Status.History = garbage.History
-	}
+	dep.Status.History = garbage.History
 
 	logger := logf.FromContext(ctx)
 	for _, ds := range garbage.Deleted {

@@ -687,13 +687,14 @@ kubectl --context kind-<name> get jobs -o name | diff /tmp/jobs-before -   # no 
 kubectl --context kind-<name> get osrmdatasets   # same two, same ages
 # PREVIOUS = B now: the dataset rolled away from is the kept one
 
-# 4. move to C; when it is served, the oldest kept one (A) is deleted, B is kept
+# 4. move to C; when it is served, the older kept one (B) is deleted, A (served last) is kept
 kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
   -p '{"spec":{"dataset":{"sourceDate":"<C>"}}}'
 
 # 5. limit 0: the kept dataset and its snapshot are deleted on the next pass
 kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
   -p '{"spec":{"history":{"limit":0}}}'
+until [ "$(kubectl --context kind-<name> get osrmdatasets --no-headers | wc -l | tr -d ' ')" = 1 ]; do sleep 2; done
 kubectl --context kind-<name> get osrmdatasets,volumesnapshots   # one of each
 
 # 6. delete the deployment: every dataset, snapshot and Job goes with it

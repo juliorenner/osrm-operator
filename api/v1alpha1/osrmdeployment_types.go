@@ -535,7 +535,8 @@ type OSRMDeploymentStatus struct {
 	// recently served first, at most spec.history.limit of them. Each one can be
 	// rolled back to without a rebuild: set spec.dataset back to its values. The
 	// build settings in spec.dataset.job are part of what identifies a dataset
-	// too, so they must also be what they were when it was built.
+	// too, so they must also be what they were when it was built; the kept
+	// OSRMDataset named by an entry holds them in its spec.job.
 	// +listType=atomic
 	// +optional
 	History []PreviousDataset `json:"history,omitempty"`

@@ -118,7 +118,9 @@ The maximum is 3 because every kept dataset holds a full snapshot of the compile
 number is a storage bill, not a feature.
 
 **Edit class.** `spec.history` is not part of the dataset identity hash. Editing it never builds
-or swaps. Lowering it deletes the kept datasets past the new limit on the next pass.
+or swaps. Lowering it drops the entries past the new limit on the next pass that reaches garbage
+collection (a pass stopped by a tracking or serving conflict does not). Their datasets are deleted
+once the target is served, as rule 6 says.
 
 **Printer column.** `Previous` at priority 1 (`-o wide`): `status.history[0].sourceDate`.
 
@@ -217,6 +219,8 @@ Scenario table, in the style of PR #47 (A, B, C datasets in the order they were 
 | H7 | serving A, history names a dataset that is gone | A | T Ready | T UpToDate | [] | – | – |
 | H8 | serving C, history [B, A], L lowered to 1 | C | T Ready | T UpToDate | [B] | A (no dataset created) | – |
 | H9 | serving B, history [A], target C still building | B | T Ready | F BuildingDataset | [A] | – | – |
+| H10 | H4 where A was built with other `spec.dataset.job` settings, restored with it | A | T Ready | T UpToDate | [B] | – (no dataset created) | – |
+| H11 | H7 while deleting a stray dataset fails | A | T Ready | T UpToDate | [] | – (delete retried) | – |
 
 Every row is pinned by a `TestDeployHistory*` test. The admission rules are pinned by envtest
 specs, and the full rollback is a spec of `make test-e2e`.
@@ -276,7 +280,7 @@ Checked on 2026-12-24.
 
 | Claim | How it was checked | Result |
 | --- | --- | --- |
-| The contract rows are pinned | `TestDeployHistory*` (H1–H9) and `TestHistoryAfterServing` / `TestKeptHistory` written first and run against stub functions | 7 of 9 controller rows and both unit tables failed; H3 and H7 passed, as they describe the old behaviour. All pass after the change |
+| The contract rows are pinned | `TestDeployHistory*` (H1–H11; H10 and H11 added in review) and `TestHistoryAfterServing` / `TestKeptHistory` written first and run against stub functions | 7 of 9 controller rows and both unit tables failed; H3 and H7 passed, as they describe the old behaviour. All pass after the change. Of H10 and H11, H11 failed before its fix; H10 pins behaviour that already held |
 | Admission rules | envtest: default 1; `-1` and `4` rejected; `0` → `3` accepted | pass |
 | No RBAC change | `git diff config/rbac/` after `make manifests` | empty |
 | Gates | `make manifests generate fmt vet lint test`, `cover-check`, `kube-linter`, `trivy-scan`, `chart-drift` | all exit 0 |

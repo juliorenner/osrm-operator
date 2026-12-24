@@ -403,6 +403,7 @@ const (
 	servedDatasetName    = "dep-served"
 	failedDatasetName    = "dep-failed"
 	keptDatasetName      = "dep-kept"
+	goneDatasetName      = "dep-gone"
 )
 
 // gcFixture is the owned-dataset population GC judges: the target (unfinished), an
@@ -478,7 +479,7 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 		objs = append(objs, &list[i])
 	}
 	h := setup(t, objs...)
-	dep.Status.History = append(keptHistory(), osrmv1alpha1.PreviousDataset{Dataset: "dep-gone"})
+	dep.Status.History = append(keptHistory(), osrmv1alpha1.PreviousDataset{Dataset: goneDatasetName})
 
 	garbage, err := h.CollectGarbage(context.Background(), dep, false)
 	if err != nil {
@@ -549,6 +550,54 @@ func TestCollectGarbageWrapsDeleteFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `garbage-collecting dataset "dep-abandoned"`) {
 		t.Errorf("error %q must name the dataset it failed to collect", err)
+	}
+}
+
+// A failed delete does not hide what the list showed: the history it returns is
+// already pruned of the entry whose dataset is gone.
+func TestCollectGarbageReportsHistoryWhenADeleteFails(t *testing.T) {
+	dep := newDeployment()
+	list, _ := gcFixture(t, dep)
+	objs := make([]client.Object, 0, 1+len(list))
+	objs = append(objs, dep)
+	for i := range list {
+		objs = append(objs, &list[i])
+	}
+	dep.Status.History = append(keptHistory(), osrmv1alpha1.PreviousDataset{Dataset: goneDatasetName})
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+				return errors.New("boom")
+			},
+		}).Build()
+
+	garbage, err := New(c, buildScheme(t)).CollectGarbage(context.Background(), dep, true)
+	if err == nil {
+		t.Fatal("expected the delete failure")
+	}
+	if got := historyNames(garbage.History); !reflect.DeepEqual(got, []string{keptDatasetName}) {
+		t.Errorf("history = %v, want the pruned history even though a delete failed", got)
+	}
+}
+
+// When the datasets cannot be listed nothing is known about them, so the history
+// returned is the one status already holds.
+func TestCollectGarbageKeepsHistoryWhenListingFails(t *testing.T) {
+	dep := newDeployment()
+	dep.Status.History = append(keptHistory(), osrmv1alpha1.PreviousDataset{Dataset: goneDatasetName})
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(dep).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				return errors.New("boom")
+			},
+		}).Build()
+
+	garbage, err := New(c, buildScheme(t)).CollectGarbage(context.Background(), dep, true)
+	if err == nil {
+		t.Fatal("expected the list failure")
+	}
+	if !reflect.DeepEqual(garbage.History, dep.Status.History) {
+		t.Errorf("history = %+v, want status.history unchanged %+v", garbage.History, dep.Status.History)
 	}
 }
 

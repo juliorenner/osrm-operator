@@ -238,7 +238,7 @@ func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, targetName string,
 }
 
 // GarbageOutcome is what CollectGarbage did: the datasets it deleted, and the history
-// it kept, which is what status.history should say.
+// it kept, which is what status.history should say, even when a delete failed.
 type GarbageOutcome struct {
 	Deleted []*osrmv1alpha1.OSRMDataset
 	History []osrmv1alpha1.PreviousDataset
@@ -247,14 +247,16 @@ type GarbageOutcome struct {
 // CollectGarbage lists the datasets this OSRMDeployment owns, keeps the ones its
 // history still holds (KeptHistory), deletes the ones SupersededDatasets selects and
 // returns them, stopping at the first failure so the caller can back off and retry —
-// the datasets deleted before the failure are still returned. Each delete cascades
-// the dataset's compile Job and VolumeSnapshot through owner references (ADR-0009).
-// Like the other domain handlers it does not log; the controller narrates.
+// the datasets deleted before the failure are still returned. When the list itself
+// fails nothing is known, so the history returned is the one status already holds.
+// Each delete cascades the dataset's compile Job and VolumeSnapshot through owner
+// references (ADR-0009). Like the other domain handlers it does not log; the
+// controller narrates.
 func (h *DatasetHandler) CollectGarbage(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
 	targetServed bool) (GarbageOutcome, error) {
 	owned, err := h.listOwned(ctx, dep)
 	if err != nil {
-		return GarbageOutcome{}, err
+		return GarbageOutcome{History: dep.Status.History}, err
 	}
 	outcome := GarbageOutcome{History: KeptHistory(dep.Status.History, owned, dep.Spec.History.LimitOrDefault())}
 	for _, ds := range SupersededDatasets(owned, GetTargetDatasetName(dep), targetServed, outcome.History) {
