@@ -93,6 +93,25 @@ down here. That is the third.
 Nothing else changes. Owner-reference GC still covers deletion of the OSRMDeployment itself, and
 there is still no finalizer.
 
+## Amendment (2026-12-24): the superseded-dataset delete keeps the history
+
+Proposal 0008 adds `spec.history.limit` (default 1) and `status.history`. The third deletion, the
+one the OSRMDeployment controller makes once a rollout supersedes a dataset, now skips the
+datasets named in the history: the last served ones, at most `limit` of them. A kept dataset keeps
+its VolumeSnapshot, so a rollback to it needs no rebuild.
+
+| Dataset | Deleted when |
+| --- | --- |
+| Unfinished, not the target | Any pass (unchanged; cancels the build) |
+| Failed, not the target | Any pass (unchanged) |
+| Built, never served, not the target | Once the target is served (unchanged) |
+| Served before, in the history | Once a newer swap pushes it past `limit`, or `limit` is lowered |
+| Served before, `limit: 0` | Once the target is served (the old rule) |
+
+The delete itself is unchanged: list, check `IsControlledBy`, delete preconditioned on the UID.
+Owner-reference GC still removes every kept dataset with the OSRMDeployment, and there is still
+no finalizer.
+
 ## References
 
 - `controllerutil.SetControllerReference` in every `Build*` func (`internal/*/kubernetes.go`);
