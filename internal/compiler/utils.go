@@ -145,8 +145,11 @@ md5sum -c "${PBF}.md5"
 }
 
 // buildCompileScript returns the POSIX sh script run by the main compile container.
-// Deletes the .pbf last: osrm-routed never reads it, and it would nearly double every
-// snapshot and per-pod restore.
+// Deletes the .pbf after preprocessing: osrm-routed never reads it, and it would nearly
+// double every snapshot and per-pod restore.
+// Flushes the volume last: the snapshot is cut seconds after the Job completes, while the
+// kernel can still hold gigabytes of the last-written file in memory, so without it the
+// snapshot can capture a truncated file.
 func buildCompileScript() string {
 	return fmt.Sprintf(`set -eu
 cd %[1]s
@@ -165,5 +168,6 @@ case "${%[5]s}" in
     ;;
 esac
 rm -f "${PBF}" "${PBF}.md5"
+sync -f %[1]s
 `, dataMountPath, envRegion, envProfile, envSourceDate, envAlgorithm, v1alpha1.AlgorithmMLD)
 }
