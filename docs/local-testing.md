@@ -694,8 +694,11 @@ kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type 
 # 5. limit 0: the kept dataset and its snapshot are deleted on the next pass
 kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
   -p '{"spec":{"history":{"limit":0}}}'
-until [ "$(kubectl --context kind-<name> get osrmdatasets --no-headers | wc -l | tr -d ' ')" = 1 ]; do sleep 2; done
-kubectl --context kind-<name> get osrmdatasets,volumesnapshots   # one of each
+# count only this deployment's datasets: the happy/baddate ones from section 3 may still exist
+until [ "$(kubectl --context kind-<name> get osrmdatasets -l osrm.juliorenner/deployment=osrmdeployment-sample \
+  --no-headers | wc -l | tr -d ' ')" = 1 ]; do sleep 2; done
+kubectl --context kind-<name> get osrmdatasets -l osrm.juliorenner/deployment=osrmdeployment-sample   # one
+kubectl --context kind-<name> get volumesnapshots   # the kept one's snapshot is gone
 
 # 6. delete the deployment: every dataset, snapshot and Job goes with it
 kubectl --context kind-<name> delete osrmdeployment osrmdeployment-sample
