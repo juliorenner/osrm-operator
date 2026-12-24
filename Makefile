@@ -166,6 +166,7 @@ render-chart: helm-bin ## Render the Helm chart (cluster-wide, watchNamespace, e
 		--set watchNamespace=$(HELM_LINT_WATCH_NAMESPACE) > dist/chart-rendered/watch-namespace.yaml
 	"$(HELM)" template $(HELM_RELEASE) $(HELM_CHART_DIR) --namespace $(HELM_NAMESPACE) \
 		--set rbac.helpers.enabled=true --set networkPolicy.enabled=true --set prometheus.enabled=true \
+		--set snapshotClass.create=true --set snapshotClass.cloud=gcp \
 		> dist/chart-rendered/all-options.yaml
 
 .PHONY: trivy-scan
