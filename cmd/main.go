@@ -239,6 +239,7 @@ func setupControllers(mgr ctrl.Manager) error {
 		UpgradeHandler: upgrade.New(upstream, realClock),
 		Recorder:       mgr.GetEventRecorder("osrmdeployment-controller"),
 		Metrics:        observer,
+		Clock:          realClock,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the osrmdeployment controller: %w", err)
 	}

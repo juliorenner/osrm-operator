@@ -78,6 +78,7 @@ func newEnvtestDeployReconciler() *OSRMDeploymentReconciler {
 			clocktesting.NewFakeClock(trackingNow)),
 		Recorder: events.NewFakeRecorder(10),
 		Metrics:  metrics.New(prometheus.NewRegistry()),
+		Clock:    clocktesting.NewFakeClock(trackingNow),
 	}
 }
 
@@ -227,6 +228,7 @@ func newDeployReconcilerWithUncached(c client.Client, uncached client.Reader,
 		UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown}, clocktesting.NewFakeClock(trackingNow)),
 		Recorder:       rec,
 		Metrics:        metrics.New(prometheus.NewRegistry()),
+		Clock:          clocktesting.NewFakeClock(trackingNow),
 	}
 }
 
@@ -3972,6 +3974,7 @@ func startDeploymentManager() {
 			clocktesting.NewFakeClock(trackingNow)),
 		Recorder: events.NewFakeRecorder(100),
 		Metrics:  metrics.New(prometheus.NewRegistry()),
+		Clock:    clocktesting.NewFakeClock(trackingNow),
 	}
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
@@ -4572,4 +4575,248 @@ func seriesCount(t *testing.T, reg prometheus.Gatherer, metricNames ...string) i
 		t.Fatalf("count metrics: %v", err)
 	}
 	return count
+}
+
+// ---------------------------------------------------------------------------
+// Dataset history: the previously served datasets a deployment keeps, so a
+// rollback is a rolling swap with no rebuild. Rows H1–H9 of the contract table.
+// ---------------------------------------------------------------------------
+
+// historyEntryOf is the status.history entry ds gets when a swap moves off it at
+// trackingNow, the time newDeployReconciler's clock is frozen at.
+func historyEntryOf(ds *osrmv1alpha1.OSRMDataset) osrmv1alpha1.PreviousDataset {
+	return osrmv1alpha1.PreviousDataset{
+		Dataset:        ds.Name,
+		SourceDate:     ds.Spec.SourceDate,
+		BackendVersion: ds.Spec.BackendVersion,
+		Algorithm:      ds.Spec.AlgorithmOrDefault(),
+		ServedUntil:    metav1.NewTime(trackingNow),
+	}
+}
+
+func assertHistory(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment,
+	want ...osrmv1alpha1.PreviousDataset) {
+	t.Helper()
+	got := getDeploy(t, c, dep).Status.History
+	if len(got) != len(want) {
+		t.Fatalf("status.history = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i].Dataset != want[i].Dataset || got[i].SourceDate != want[i].SourceDate ||
+			got[i].BackendVersion != want[i].BackendVersion || got[i].Algorithm != want[i].Algorithm ||
+			!got[i].ServedUntil.Equal(&want[i].ServedUntil) {
+			t.Errorf("status.history[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+// completedSwapFixture is the pass that sees a swap finish: the spec targets B, B is
+// built, the live Deployment already rolled out onto B, and status still records A.
+func completedSwapFixture() (dep *osrmv1alpha1.OSRMDeployment, servedDS, targetDS *osrmv1alpha1.OSRMDataset,
+	live *appsv1.Deployment) {
+	dep, servedDS, _ = swapFixture()
+	targetDS = builtDataset(dep)
+	live = liveServingDeployment(dep, targetDS, 1, rolledOutStatus())
+	return dep, servedDS, targetDS, live
+}
+
+// H1: a completed swap keeps the dataset it moved off and lists it in status.
+func TestDeployHistoryKeepsThePreviousDatasetAfterASwap(t *testing.T) {
+	dep, servedDS, targetDS, live := completedSwapFixture()
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, targetDS)
+	assertHistory(t, c, dep, historyEntryOf(servedDS))
+}
+
+// H2: the next swap keeps the dataset it moved off and deletes the older one past
+// the limit.
+func TestDeployHistorySecondSwapDropsTheOldest(t *testing.T) {
+	dep, oldestDS, servedDS, _ := postSwapFixture()
+	dep.Status.History = []osrmv1alpha1.PreviousDataset{historyEntryOf(oldestDS)}
+	dep.Spec.Dataset.SourceDate = secondEditSourceDate
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, targetDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), oldestDS, servedDS, targetDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetGone(t, c, oldestDS)
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, targetDS)
+	assertHistory(t, c, dep, historyEntryOf(servedDS))
+}
+
+// H3: limit 0 is the behaviour before history existed: the dataset a swap moved off
+// is deleted on the pass that sees the swap finish.
+func TestDeployHistoryLimitZeroDeletesThePrevious(t *testing.T) {
+	dep, servedDS, targetDS, live := completedSwapFixture()
+	dep.Spec.History.Limit = ptr.To[int32](0)
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetGone(t, c, servedDS)
+	assertDatasetExists(t, c, targetDS)
+	assertHistory(t, c, dep)
+}
+
+// H4: setting spec.dataset back to a kept dataset's values swaps back to it. No
+// dataset is created, so no compile Job runs, and the dataset rolled away from is
+// kept in its place.
+func TestDeployHistoryRollbackSwapsBackWithoutABuild(t *testing.T) {
+	dep, previousDS, servedDS, live := postSwapFixture()
+	dep.Status.History = []osrmv1alpha1.PreviousDataset{historyEntryOf(previousDS)}
+	dep.Spec.Dataset.SourceDate = previousDS.Spec.SourceDate
+	dep.Spec.Dataset.BackendVersion = previousDS.Spec.BackendVersion
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), previousDS, servedDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if n := datasetCount(t, c, dep); n != 2 {
+		t.Errorf("dataset count = %d, want 2: a rollback creates no dataset", n)
+	}
+	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(previousDS.Name) {
+		t.Errorf("serving snapshot = %q, want the kept dataset's %q", ref, snapshot.GetSnapshotName(previousDS.Name))
+	}
+	if got := getDeploy(t, c, dep).Status.Served.Dataset; got != previousDS.Name {
+		t.Errorf("status.served.dataset = %q, want %q", got, previousDS.Name)
+	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+	assertDatasetExists(t, c, servedDS)
+	assertHistory(t, c, dep, historyEntryOf(servedDS))
+}
+
+// H5: a dataset that never served is never kept: neither a failed build nor a built
+// target whose swap was given up on.
+func TestDeployHistoryNeverKeepsADatasetThatDidNotServe(t *testing.T) {
+	dep, servedDS, targetDS, live := completedSwapFixture()
+	failedEdit := dep.DeepCopy()
+	failedEdit.Spec.Dataset.SourceDate = secondEditSourceDate
+	failedDS := failedDataset(failedEdit)
+	givenUpDS := builtDatasetForDate(dep, "260815")
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(),
+			servedDS, targetDS, failedDS, givenUpDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetGone(t, c, failedDS)
+	assertDatasetGone(t, c, givenUpDS)
+	assertDatasetExists(t, c, servedDS)
+	assertHistory(t, c, dep, historyEntryOf(servedDS))
+}
+
+// H6: a scheduled upgrade keeps the dataset it moved off under the same rule.
+func TestDeployHistoryScheduledUpgradeKeepsThePrevious(t *testing.T) {
+	dep, servedDS, _ := trackingFixture()
+	dep.Status.Upgrade.SourceDate = newerUpstreamDate
+	dep.Status.Upgrade.NextCheckTime = metaTime(trackingNextSlot)
+	targetDS := builtDatasetForDate(dep, newerUpstreamDate)
+	live := liveServingDeployment(dep, targetDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if got := getDeploy(t, c, dep).Status.Served.SourceDate; got != newerUpstreamDate {
+		t.Errorf("status.served.sourceDate = %q, want %q", got, newerUpstreamDate)
+	}
+	assertDatasetExists(t, c, servedDS)
+	assertHistory(t, c, dep, historyEntryOf(servedDS))
+}
+
+// H7: an entry whose dataset was deleted by someone else leaves status, so status
+// never offers a rollback that would rebuild.
+func TestDeployHistoryDropsAnEntryWhoseDatasetIsGone(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	gone := builtDatasetForDate(dep, "260601")
+	dep.Status.History = []osrmv1alpha1.PreviousDataset{historyEntryOf(gone)}
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertHistory(t, c, dep)
+}
+
+// H8: lowering the limit deletes the kept datasets past it, oldest first, and
+// creates no dataset: the field is not part of the dataset identity.
+func TestDeployHistoryLoweredLimitDeletesTheOldest(t *testing.T) {
+	dep, servedDS, live := servedFixture()
+	newer := builtDatasetForDate(dep, "260601")
+	older := builtDatasetForDate(dep, "260501")
+	dep.Status.History = []osrmv1alpha1.PreviousDataset{historyEntryOf(newer), historyEntryOf(older)}
+	dep.Spec.History.Limit = ptr.To[int32](1)
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, newer, older, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetGone(t, c, older)
+	assertDatasetExists(t, c, newer)
+	assertDatasetExists(t, c, servedDS)
+	if n := datasetCount(t, c, dep); n != 2 {
+		t.Errorf("dataset count = %d, want 2: a limit edit creates no dataset", n)
+	}
+	assertHistory(t, c, dep, historyEntryOf(newer))
+}
+
+// H9: while a swap is pending, a kept dataset is kept and the history does not move:
+// only a completed rollout changes what was served.
+func TestDeployHistoryUnchangedWhileASwapIsPending(t *testing.T) {
+	dep, previousDS, servedDS, live := postSwapFixture()
+	dep.Status.History = []osrmv1alpha1.PreviousDataset{historyEntryOf(previousDS)}
+	dep.Spec.Dataset.SourceDate = secondEditSourceDate
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), previousDS, servedDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
+	assertDatasetExists(t, c, previousDS)
+	assertDatasetExists(t, c, servedDS)
+	assertHistory(t, c, dep, historyEntryOf(previousDS))
 }
