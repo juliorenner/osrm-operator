@@ -711,8 +711,10 @@ Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
 
 ## 4i. Exercise it — scale to zero (proposal 0009)
 
-`replicas: 0` stops the serving pods and keeps every dataset. Builds still run at zero; nothing
-is served or swapped until the count rises. The autoscaler step needs metrics-server (section 4e,
+On a healthy deployment, `replicas: 0` stops the serving pods and keeps the served dataset.
+Builds still run at zero, and garbage collection runs as usual; nothing is served or swapped until
+the count rises. Two cases keep pods running: a missing served dataset (Ready `DatasetNotReady`)
+and a serving Deployment the operator does not own (`DeploymentConflict`). The autoscaler step needs metrics-server (section 4e,
 "Scaling for real needs a metrics source"). Run on a throwaway cluster.
 
 ```bash

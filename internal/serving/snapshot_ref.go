@@ -31,6 +31,17 @@ func ServedSnapshotName(deploy *appsv1.Deployment) (name string, ok bool) {
 	return "", false
 }
 
+// RestoredDatasetName is the name of the dataset live's pod template restores from,
+// or "" when there is no Deployment or no snapshot volume. A VolumeSnapshot carries
+// its dataset's name (snapshot.GetSnapshotName), so the snapshot name is the answer.
+func RestoredDatasetName(live *appsv1.Deployment) string {
+	if live == nil {
+		return ""
+	}
+	name, _ := ServedSnapshotName(live)
+	return name
+}
+
 // snapshotSourceOfVolume extracts the VolumeSnapshot name a generic ephemeral volume
 // restores from, preferring dataSourceRef (the newer field the API server keeps in
 // sync) over dataSource (the field the builder writes).

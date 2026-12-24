@@ -1414,8 +1414,8 @@ spec:
                       because the autoscaler scales any higher count straight back down to that
                       ceiling, and each pod above it restores a dataset volume only to lose it.
 
-                      0 scales the deployment to zero: the serving pods go, and the datasets,
-                      their snapshots and status.history are kept. A count above 0 serves the
+                      0 scales the deployment to zero: the serving pods go, and the served
+                      dataset, its snapshot and status.history are kept. A count above 0 serves the
                       kept dataset again with no rebuild. At 0 no scheduled upstream check runs
                       and no swap starts: a dataset edit builds its dataset at once, and that
                       dataset is served after the count rises, once a pod of the served dataset

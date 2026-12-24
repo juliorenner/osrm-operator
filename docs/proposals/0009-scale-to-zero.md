@@ -16,7 +16,8 @@
 
 - **`spec.serving.replicas` accepts 0**, in the spec and through the `scale` subresource.
 - **0 is a value the normal pass reads.** There is no special step. The serving Deployment is
-  applied at 0 replicas on the served dataset; every dataset, snapshot and history entry stays.
+  applied at 0 replicas on the served dataset, which is kept with its snapshot and history.
+  Garbage collection runs as usual, so a target the spec moved off at zero is deleted.
 - **Builds go on at zero.** A build already running finishes. A spec edit at zero builds its
   dataset at once. A new OSRMDeployment created at 0 builds its first dataset and waits.
 - **Nothing is served or swapped on zero pods.** A built target waits for the scale-up. Then the
@@ -73,7 +74,7 @@ Each rule sits in the function that already owns its concern. "Pinned by" names 
 | 4 | Ready is True `ScaledToZero` once the serving Deployment was applied at 0, at once, while pods may still stop | `classifyReady` | `TestDeployAtZeroKeepsTheServedDataset` |
 | 5 | A due upstream check waits at zero, its slot kept armed. The first pass above zero runs it. The first-date lookup of a new unpinned deployment is not a check and still runs | `upgrade` `checkHeldBack` | `TestReconcileNoCheckAtZero`, `TestReconcileSlotMissedAtZeroIsCheckedOnTheScaleUp`, `TestDeployAtZeroAScheduledCheckWaitsForTheScaleUp` |
 | 6 | Builds go on at zero: a running build finishes, a spec edit (date, engine, algorithm) builds at once, a new CR builds its first dataset | the normal step 2 | `TestDeployAtZeroAnEditBuildsItsDataset`, `TestDeployAtZeroAnEngineEditBuildsWithoutACheck`, `TestDeployCreatedAtZeroBuildsThenWaits` |
-| 7 | GC never selects the served dataset. A Deployment applied at 0 releases the other built datasets: no pod exists or will start, so a target the spec moved off at zero goes | `dataset.SupersededDatasets`, `collectDatasetGarbage` | `TestSupersededDatasets`, `TestCollectGarbageKeepsTheServedDataset`, `TestDeployAtZeroRepeatedEditsDoNotLeakDatasets` |
+| 7 | GC never selects the served dataset or the one the live template restores from. A Deployment applied at 0 releases the other built datasets: no pod exists or will start, so a target the spec moved off at zero goes | `dataset.SupersededDatasets`, `collectDatasetGarbage` | `TestSupersededDatasets`, `TestCollectGarbageKeepsTheDatasetsInUse`, `TestDeployAtZeroRepeatedEditsDoNotLeakDatasets`, `TestDeployCreatedAtZeroEditsKeepTheTemplateDataset` |
 | 8 | The Service, the autoscaler and the budget are applied as on any pass. The HPA stops by itself at a target of 0 | the normal step 3 | `TestDeployAtZeroAppliesAutoscalerAndBudget` |
 
 ## Status and reporting
@@ -108,6 +109,7 @@ Each row is a test in `internal/controller/osrmdeployment_controller_test.go`.
 | `TestDeployAtZeroAppliesAutoscalerAndBudget` | Autoscaling and budget declared, at 0 | HPA and PDB applied; Deployment at 0 |
 | `TestDeployBuildFinishedAtZeroIsServedAfterTheServedDataset` | B building, scaled to 0, B finishes, scaled to 2 | nothing rolls out at 0; at 2 A first, B once an A pod is available |
 | `TestDeployAtZeroRepeatedEditsDoNotLeakDatasets` | B built at 0, spec edited again to C | B deleted; A kept and served; two datasets left |
+| `TestDeployCreatedAtZeroEditsKeepTheTemplateDataset` | Created at 0, A built (template on A, nothing served), then two edits built at 0 | A kept and the template stays on it; the first edit's dataset is deleted once the second is built; two datasets left |
 | `TestDeployAtZeroAfterTheServedDatasetWasDeleted` | A deleted by hand, at 0 | as above zero: A is rebuilt, and the Deployment keeps its count until it is built |
 
 Envtest rows (`osrmdeployment_api_test.go`): `replicas: 0` accepted and `-1` rejected; `replicas: 0`
@@ -166,7 +168,7 @@ Checked on 2026-12-24.
 
 | Claim | How it was checked | Result |
 | --- | --- | --- |
-| The tests are pinned | written first, run against main's code with only the minimum lowered (plus the served-first hold this PR already had) | 9 of the 13 controller tests failed; the conflict, kept-dataset scale-up and deleted-served-dataset tests passed, as they pin behaviour main already had, and the build-at-zero test passed through the hold. The new `TestRolloutComplete`, `TestDecideSwap`, `TestReconcileNoCheckAtZero` and `TestCollectGarbageKeepsTheServedDataset` rows failed. All pass now |
+| The tests are pinned | written first, run against main's code with only the minimum lowered (plus the served-first hold this PR already had) | 9 of the 13 controller tests failed; the conflict, kept-dataset scale-up and deleted-served-dataset tests passed, as they pin behaviour main already had, and the build-at-zero test passed through the hold. The new `TestRolloutComplete`, `TestDecideSwap`, `TestReconcileNoCheckAtZero` and `TestCollectGarbageKeepsTheServedDataset` (now `…KeepsTheDatasetsInUse`) rows failed. All pass now |
 | Admission rules | the envtest specs, run against the old CRD and then the new one | 4 of 4 failed on the old CRD; all pass on the new one |
 | No RBAC change | `git diff origin/main -- config/rbac` | empty |
 | Gates | `make manifests generate fmt vet lint test`, `make cover-check chart-drift kube-linter trivy-scan` | all exit 0 |

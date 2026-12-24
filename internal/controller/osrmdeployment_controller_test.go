@@ -5321,6 +5321,39 @@ func TestDeployCreatedAtZeroBuildsThenWaits(t *testing.T) {
 	assertDeployReadyTrue(t, c, dep)
 }
 
+// With nothing served yet, the dataset the template restores from at zero is kept
+// through edits, as the served dataset would be; each later built target replaces
+// the one before it.
+func TestDeployCreatedAtZeroEditsKeepTheTemplateDataset(t *testing.T) {
+	dep := unitOSRMDeployment()
+	atZero(dep)
+	c, s, rec := zeroTestBed(t, dep)
+	r := newDeployReconciler(c, s, rec)
+	mustReconcile(t, r, dep, "first pass at zero")
+	first := ownedDataset(dep)
+	markBuilt(t, c, dep, first)
+	mustReconcile(t, r, dep, "pass with the first dataset built")
+
+	buildEdit := func(date, what string) *osrmv1alpha1.OSRMDataset {
+		editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = date })
+		mustReconcile(t, r, dep, "pass after the "+what+" edit")
+		built := ownedDataset(getDeploy(t, c, dep))
+		markBuilt(t, c, dep, built)
+		mustReconcile(t, r, dep, "pass with the "+what+" target built")
+		return built
+	}
+	second := buildEdit(newerUpstreamDate, "first")
+	assertDatasetExists(t, c, first)
+	assertDatasetExists(t, c, second)
+	buildEdit(newestDate, "second")
+	assertDatasetGone(t, c, second)
+	assertDatasetExists(t, c, first)
+	assertTemplateRestoresFrom(t, c, dep, first)
+	if n := datasetCount(t, c, dep); n != 2 {
+		t.Errorf("owned datasets = %d, want the template's and the target", n)
+	}
+}
+
 // A first rollout cut short at zero has served nothing. On the scale-up the
 // template's dataset is not reported as served before a pod runs it.
 func TestDeployScaleUpAfterAFirstRolloutCutShortAtZero(t *testing.T) {

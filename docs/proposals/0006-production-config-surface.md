@@ -1292,7 +1292,7 @@ of this proposal stands.
 
 | Field | Was | Now |
 | --- | --- | --- |
-| `spec.serving.replicas` | minimum 1; `0` rejected | minimum 0. `0` scales the deployment to zero: no pods, every dataset kept |
+| `spec.serving.replicas` | minimum 1; `0` rejected | minimum 0. `0` scales the deployment to zero: no pods, the served dataset kept |
 | the budget must leave room to evict | the `minAvailable` rules apply at every floor F | the two `minAvailable` rules apply only when F is above 0. F is 0 only with `replicas: 0` and no `autoscaling`. The `maxUnavailable` rule is unchanged |
 
 `autoscaling.minReplicas` keeps its minimum of 1. The verification record above says

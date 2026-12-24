@@ -613,14 +613,14 @@ func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDep
 // snapshots are kept, with no upper bound. The check is the same rollout-complete rule
 // that records the served dataset, and it can only delay a delete, never cause one.
 // A serving Deployment applied at 0 replicas releases them too: no pod exists or will
-// start, and its template is on the served dataset or the target, which are kept.
-// So edits at zero leave one built target, not one per edit. A failure is reported as a warning event and returned so the pass backs off and
-// retries.
+// start, and the dataset its template restores from is kept, like the served one. So
+// edits at zero leave one built target, not one per edit. A failure is reported as a
+// warning event and returned so the pass backs off and retries.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment, live *appsv1.Deployment) error {
 	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
 	othersReleased := (upToDate && serving.RolloutComplete(live)) || serving.ScaledToZero(live)
-	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, othersReleased)
+	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, serving.RestoredDatasetName(live), othersReleased)
 	dep.Status.History = garbage.History
 
 	logger := logf.FromContext(ctx)

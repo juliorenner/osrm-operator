@@ -114,7 +114,7 @@ Set `replicas` to 0 to stop the serving pods and keep the data. Deleting the `OS
 would delete its datasets too, and a large region can take hours to build again.
 
 ```bash
-kubectl scale osrmdeployment monaco --replicas=0   # pods go; datasets, snapshots and history stay
+kubectl scale osrmdeployment monaco --replicas=0   # pods go; the served dataset, its snapshot and history stay
 kubectl scale osrmdeployment monaco --replicas=2   # serves the kept dataset again, no rebuild
 ```
 

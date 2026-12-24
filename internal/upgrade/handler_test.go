@@ -748,16 +748,28 @@ func TestReconcileFrozenEngineBumpSurvivesDeferral(t *testing.T) {
 }
 
 func TestReconcileRemovingTheScheduleDropsADeferredSlot(t *testing.T) {
-	resolver := &fakeResolver{date: newerDate}
-	dep := withTrackingCondition(withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonRollingOut))
-	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute)) // a tick deferred by the rollout
-	dep.Spec.Upgrade = nil
-	dep.Generation = 2 // the removal bumps the generation too; the signal is the condition
+	for _, tc := range []struct {
+		name     string
+		replicas int32
+	}{
+		{"deferred by the rollout", 1},
+		{"held at zero", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{date: newerDate}
+			dep := withTrackingCondition(withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonRollingOut))
+			dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute))
+			dep.Spec.Serving.Replicas = ptr.To(tc.replicas)
+			dep.Spec.Upgrade = nil
+			dep.Generation = 2 // the removal bumps the generation too; the signal is the condition
 
-	out := reconcile(t, newHandler(resolver), dep)
+			out := reconcile(t, newHandler(resolver), dep)
 
-	if resolver.calls != 0 || out.Phase != UpgradeFrozen || out.Upgrade.NextCheckTime != nil {
-		t.Errorf("%d calls, phase %s, anchor %v; want no call, Frozen, anchor dropped", resolver.calls, out.Phase, out.Upgrade.NextCheckTime)
+			if resolver.calls != 0 || out.Phase != UpgradeFrozen || out.Upgrade.NextCheckTime != nil {
+				t.Errorf("%d calls, phase %s, anchor %v; want no call, Frozen, anchor dropped",
+					resolver.calls, out.Phase, out.Upgrade.NextCheckTime)
+			}
+		})
 	}
 }
 

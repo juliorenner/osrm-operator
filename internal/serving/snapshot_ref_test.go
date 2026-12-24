@@ -72,3 +72,23 @@ func TestServedSnapshotName(t *testing.T) {
 		}
 	})
 }
+
+func TestRestoredDatasetName(t *testing.T) {
+	ds := newBuiltDataset()
+	tests := []struct {
+		name string
+		live *appsv1.Deployment
+		want string
+	}{
+		{"the dataset the template restores from", buildDeployment(t, newDeployment(), ds), ds.Name},
+		{"no snapshot volume", &appsv1.Deployment{}, ""},
+		{"no Deployment", nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RestoredDatasetName(tt.live); got != tt.want {
+				t.Errorf("RestoredDatasetName = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
