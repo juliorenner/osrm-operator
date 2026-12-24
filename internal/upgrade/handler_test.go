@@ -89,9 +89,13 @@ func metaTime(t time.Time) *metav1.Time {
 }
 
 func withUpToDateReason(dep *osrmv1alpha1.OSRMDeployment, reason osrmv1alpha1.OSRMDeploymentConditionReason) *osrmv1alpha1.OSRMDeployment {
+	status := metav1.ConditionFalse
+	if reason == osrmv1alpha1.DeployReasonUpToDate {
+		status = metav1.ConditionTrue
+	}
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:   string(osrmv1alpha1.DeployConditionDatasetUpToDate),
-		Status: metav1.ConditionFalse,
+		Status: status,
 		Reason: string(reason),
 	})
 	return dep
@@ -751,13 +755,14 @@ func TestReconcileRemovingTheScheduleDropsADeferredSlot(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		replicas int32
+		upToDate osrmv1alpha1.OSRMDeploymentConditionReason
 	}{
-		{"deferred by the rollout", 1},
-		{"held at zero", 0},
+		{"deferred by the rollout", 1, osrmv1alpha1.DeployReasonRollingOut},
+		{"held at zero", 0, osrmv1alpha1.DeployReasonUpToDate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := &fakeResolver{date: newerDate}
-			dep := withTrackingCondition(withUpToDateReason(servingDeployment(), osrmv1alpha1.DeployReasonRollingOut))
+			dep := withTrackingCondition(withUpToDateReason(servingDeployment(), tc.upToDate))
 			dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute))
 			dep.Spec.Serving.Replicas = ptr.To(tc.replicas)
 			dep.Spec.Upgrade = nil

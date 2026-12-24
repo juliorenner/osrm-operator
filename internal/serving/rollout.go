@@ -32,7 +32,8 @@ func RolloutComplete(deploy *appsv1.Deployment) bool {
 		deploy.Status.AvailableReplicas >= desired
 }
 
-// RolloutStalled reports whether the current rollout was given up on. A stale
+// RolloutStalled reports whether the current rollout was given up on. A scale-up
+// from zero onto an unchanged template is no rollout, so it never reads stalled. A stale
 // "timed out" condition from an earlier rollout can survive until new pods appear,
 // so it only counts once the Deployment has seen the new template and at least one
 // of its pods exists. Available replicas are ignored on purpose: a stalled rollout
@@ -86,17 +87,17 @@ func DesiredReplicas(deploy *appsv1.Deployment) int32 {
 }
 
 // ScaledToZero reports whether the Deployment was applied asking for no pod.
-// Nil-safe: no Deployment was applied. WantsZeroReplicas is what the spec asks;
-// status reports this, what was applied, which differs while nothing is built.
+// Nil-safe: no Deployment was applied. Read from the applied Deployment, not the
+// spec: with nothing built, the spec says 0 and nothing was applied.
 func ScaledToZero(deploy *appsv1.Deployment) bool {
 	return deploy != nil && DesiredReplicas(deploy) == 0
 }
 
 // OtherDatasetsUnused reports whether no pod can restore from a dataset other than
-// the one live's template is on: the target is served (targetServed) and its rollout
-// is complete, or the Deployment was applied at 0 replicas, so no pod runs or starts.
-func OtherDatasetsUnused(live *appsv1.Deployment, targetServed bool) bool {
-	return (targetServed && RolloutComplete(live)) || ScaledToZero(live)
+// the one deploy's template is on: DatasetUpToDate is True and the rollout is
+// complete, or the Deployment was applied at 0 replicas, so no pod runs or starts.
+func OtherDatasetsUnused(deploy *appsv1.Deployment, datasetUpToDate bool) bool {
+	return (datasetUpToDate && RolloutComplete(deploy)) || ScaledToZero(deploy)
 }
 
 // Availability reports how many serving replicas are available and how many are

@@ -263,7 +263,8 @@ func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.Ta
 
 // classifyReady is the value for Ready. Once something is served, only the serving
 // Deployment's own counts matter; dataset currency is DatasetUpToDate's job. Before
-// anything is served, Ready explains why not.
+// anything is served, Ready explains why not. A Deployment applied at 0 replicas
+// reads True ScaledToZero: it is what the spec asks for.
 //
 // A contended autoscaler or disruption budget comes first, ahead of the serving
 // verdict: the operator cannot own an object it is responsible for, which is the same
@@ -603,13 +604,9 @@ func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDep
 // pass backs off and retries.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) error {
-	targetServed := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
-	var appliedDataset string
-	if outcome.Applied != nil {
-		appliedDataset = outcome.Applied.Name
-	}
-	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, appliedDataset,
-		serving.OtherDatasetsUnused(outcome.Deploy, targetServed))
+	datasetUpToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
+	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, outcome.Applied,
+		serving.OtherDatasetsUnused(outcome.Deploy, datasetUpToDate))
 	dep.Status.History = garbage.History
 
 	logger := logf.FromContext(ctx)

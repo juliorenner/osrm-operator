@@ -75,7 +75,8 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 	return outcome, nil
 }
 
-// resolveServed returns the dataset the pods run now, or nil when nothing is served.
+// resolveServed returns the dataset the pods run now, or at zero the one they last
+// ran; nil when nothing is served.
 // The live pod template's snapshot reference is the primary source; the recorded
 // status.served.dataset is the fallback (e.g. after the Deployment was deleted).
 // Either way the dataset must be ours and built (see getBuiltDataset), so a dataset

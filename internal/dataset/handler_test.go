@@ -443,24 +443,25 @@ func namesOf(list []*osrmv1alpha1.OSRMDataset) []string {
 func TestSupersededDatasets(t *testing.T) {
 	list, targetName := gcFixture(t, newDeployment())
 
+	target := []string{targetName}
 	// Rule 1: the abandoned build and the failed build go; a built dataset waits for
 	// the target, because it may be the one serving.
-	if got := namesOf(SupersededDatasets(list, targetName, nil, false, nil)); !reflect.DeepEqual(got, []string{abandonedDatasetName, failedDatasetName}) {
+	if got := namesOf(SupersededDatasets(list, target, false, nil)); !reflect.DeepEqual(got, []string{abandonedDatasetName, failedDatasetName}) {
 		t.Errorf("target not served: superseded = %v, want the abandoned and the failed builds", got)
 	}
 	// Rule 2: once the target is served, every non-target dataset goes.
 	want := []string{abandonedDatasetName, servedDatasetName, failedDatasetName, keptDatasetName}
-	if got := namesOf(SupersededDatasets(list, targetName, nil, true, nil)); !reflect.DeepEqual(got, want) {
+	if got := namesOf(SupersededDatasets(list, target, true, nil)); !reflect.DeepEqual(got, want) {
 		t.Errorf("target served: superseded = %v, want %v", got, want)
 	}
-	// Nor is a dataset in use, even with the others released.
+	// A dataset in use is never selected, even with the others released.
 	want = []string{abandonedDatasetName, failedDatasetName, keptDatasetName}
-	if got := namesOf(SupersededDatasets(list, targetName, []string{servedDatasetName}, true, nil)); !reflect.DeepEqual(got, want) {
+	if got := namesOf(SupersededDatasets(list, []string{targetName, servedDatasetName}, true, nil)); !reflect.DeepEqual(got, want) {
 		t.Errorf("others released, served in use: superseded = %v, want %v", got, want)
 	}
 	// A dataset the history keeps is never selected.
 	want = []string{abandonedDatasetName, servedDatasetName, failedDatasetName}
-	if got := namesOf(SupersededDatasets(list, targetName, nil, true, keptHistory())); !reflect.DeepEqual(got, want) {
+	if got := namesOf(SupersededDatasets(list, target, true, keptHistory())); !reflect.DeepEqual(got, want) {
 		t.Errorf("target served, history kept: superseded = %v, want %v", got, want)
 	}
 }
@@ -486,7 +487,7 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 	h := setup(t, objs...)
 	dep.Status.History = append(keptHistory(), osrmv1alpha1.PreviousDataset{Dataset: goneDatasetName})
 
-	garbage, err := h.CollectGarbage(context.Background(), dep, "", false)
+	garbage, err := h.CollectGarbage(context.Background(), dep, nil, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -505,7 +506,7 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 		}
 	}
 
-	if _, err := h.CollectGarbage(context.Background(), dep, "", true); err != nil {
+	if _, err := h.CollectGarbage(context.Background(), dep, nil, true); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	for name, want := range map[string]bool{
@@ -531,7 +532,7 @@ func TestCollectGarbageKeepsTheDatasetsInUse(t *testing.T) {
 	h := setup(t, objs...)
 	dep.Status.Served.Dataset = servedDatasetName
 
-	if _, err := h.CollectGarbage(context.Background(), dep, keptDatasetName, true); err != nil {
+	if _, err := h.CollectGarbage(context.Background(), dep, &osrmv1alpha1.OSRMDataset{ObjectMeta: metav1.ObjectMeta{Name: keptDatasetName}}, true); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	for name, want := range map[string]bool{
@@ -551,7 +552,7 @@ func TestCollectGarbageIgnoresUncontrolledDataset(t *testing.T) {
 	foreign.OwnerReferences = nil
 	h := setup(t, dep, foreign)
 
-	garbage, err := h.CollectGarbage(context.Background(), dep, "", true)
+	garbage, err := h.CollectGarbage(context.Background(), dep, nil, true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -575,7 +576,7 @@ func TestCollectGarbageWrapsDeleteFailure(t *testing.T) {
 		}).Build()
 	h := New(c, buildScheme(t))
 
-	_, err := h.CollectGarbage(context.Background(), dep, "", false)
+	_, err := h.CollectGarbage(context.Background(), dep, nil, false)
 	if !errors.Is(err, boom) {
 		t.Fatalf("error = %v, want it to wrap the delete failure", err)
 	}
@@ -602,7 +603,7 @@ func TestCollectGarbageReportsHistoryWhenADeleteFails(t *testing.T) {
 			},
 		}).Build()
 
-	garbage, err := New(c, buildScheme(t)).CollectGarbage(context.Background(), dep, "", true)
+	garbage, err := New(c, buildScheme(t)).CollectGarbage(context.Background(), dep, nil, true)
 	if err == nil {
 		t.Fatal("expected the delete failure")
 	}
@@ -623,7 +624,7 @@ func TestCollectGarbageKeepsHistoryWhenListingFails(t *testing.T) {
 			},
 		}).Build()
 
-	garbage, err := New(c, buildScheme(t)).CollectGarbage(context.Background(), dep, "", true)
+	garbage, err := New(c, buildScheme(t)).CollectGarbage(context.Background(), dep, nil, true)
 	if err == nil {
 		t.Fatal("expected the list failure")
 	}
