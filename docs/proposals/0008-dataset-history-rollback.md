@@ -2,7 +2,7 @@
 
 |                          |                                                                                              |
 | ------------------------ | -------------------------------------------------------------------------------------------- |
-| **Status**               | Provisional (draft for discussion)                                                           |
+| **Status**               | Adopted                                                                                      |
 | **Authors**              | @juliorenner                                                                                 |
 | **Created**              | 2026-12-24                                                                                   |
 | **Supersedes (in part)** | [Proposal 0001](./0001-osrm-operator.md) — the `historyLimit` field, the "Retention / GC" step and the "Rollback" section; Slice 3's "no last-known-good retention" answer ([#40](https://github.com/juliorenner/osrm-operator/issues/40)) |
@@ -272,5 +272,19 @@ specs, and the full rollback is a spec of `make test-e2e`.
 
 ## Verification record
 
-To be filled by the implementation PR: the gates, the `TestDeployHistory*` rows, and a Kind run
-of runbook section 4h on `europe/monaco`.
+Checked on 2026-12-24.
+
+| Claim | How it was checked | Result |
+| --- | --- | --- |
+| The contract rows are pinned | `TestDeployHistory*` (H1–H9) and `TestHistoryAfterServing` / `TestKeptHistory` written first and run against stub functions | 7 of 9 controller rows and both unit tables failed; H3 and H7 passed, as they describe the old behaviour. All pass after the change |
+| Admission rules | envtest: default 1; `-1` and `4` rejected; `0` → `3` accepted | pass |
+| No RBAC change | `git diff config/rbac/` after `make manifests` | empty |
+| Gates | `make manifests generate fmt vet lint test`, `cover-check`, `kube-linter`, `trivy-scan`, `chart-drift` | all exit 0 |
+| Swap keeps the previous dataset | Kind, `europe/monaco`, A=261220 → B=261222 | A and its VolumeSnapshot kept; `status.history[0]` = A; `Previous` column = 261220 |
+| Rollback needs no build | Kind, B → A | swap done in 11 s; Job list and dataset list (names, UIDs, creation times) unchanged; history = [B] |
+| The oldest kept dataset goes | Kind, A → C=261223 | B deleted (`Deleted superseded OSRMDataset`); history = [A] |
+| `limit: 0` | Kind | A and its snapshot deleted on the next pass; history empty |
+| Deleting the deployment | Kind | no OSRMDataset, VolumeSnapshot, VolumeSnapshotContent, Job or PVC left |
+| End to end in CI's shape | `make test-e2e` on its own throwaway cluster: the swap spec checks the old dataset is kept and listed; a new spec rolls back and checks no Job or dataset was added | 10 of 10 specs passed |
+| RBAC under real enforcement | `grep -i forbidden` on the manager log | none |
+| GCP restore budget per snapshot | proposal 0002's figure, not re-checked | unverified here |

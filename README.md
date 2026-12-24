@@ -11,7 +11,7 @@ upgrades it with no downtime.
 > **Alpha, not validated for production.** The API is `v1alpha1` and may change between releases
 > without a migration path. Try it on a test cluster first, and expect rough edges.
 
-Both controllers work end to end. One-step rollback is not there yet: see [Status](#status).
+Both controllers work end to end. See [Status](#status).
 
 ## What it does
 
@@ -23,7 +23,8 @@ operator then:
 - **Serves it.** It runs `osrm-routed` pods behind a ClusterIP Service. Each pod restores its own
   volume from the snapshot.
 - **Upgrades with no downtime.** Change a dataset field (for example `sourceDate`) and a new dataset
-  builds while the old one keeps serving. Traffic then swaps, and the old dataset is deleted.
+  builds while the old one keeps serving. Traffic then swaps. The old dataset is kept for
+  rollback (see [Rollback](#rollback)).
 - **Upgrades on a schedule (opt-in).** Leave `sourceDate` unset and set `spec.upgrade.schedule`: the
   operator follows new Geofabrik snapshots. See [proposal 0005](./docs/proposals/0005-scheduled-dataset-upgrade.md).
 - **Lets you pick the serving model.** `spec.dataset.algorithm` (`ch` or `mld`) and
@@ -65,8 +66,28 @@ flowchart TD
 flowchart LR
     edit[Dataset field changes<br/>or the schedule finds a new date] --> build[New OSRMDataset builds<br/>old one keeps serving]
     build --> swap[Pods roll to the<br/>new snapshot]
-    swap --> clean[Old OSRMDataset<br/>is deleted]
+    swap --> clean[Old OSRMDataset is kept<br/>for rollback; older ones<br/>are deleted]
 ```
+
+## Rollback
+
+The operator keeps the last served dataset, with its snapshot, after every swap. Rolling back is a
+normal swap to data that still exists: no rebuild.
+
+```bash
+kubectl get osrmdeployment monaco -o jsonpath='{.status.history}'   # what you can go back to
+kubectl patch osrmdeployment monaco --type merge \
+  -p '{"spec":{"dataset":{"sourceDate":"<a date from status.history>"}}}'
+```
+
+- **What is kept:** `spec.history.limit` previous datasets (default 1, up to 3), newest first.
+  Only datasets that served traffic are kept: never a failed build or a swap that was given up on.
+- **How to go back:** set `spec.dataset` back to the entry's values (`sourceDate`, and
+  `backendVersion`, `algorithm` and `job` if those changed too). The dataset you leave becomes the
+  kept one, so you can go forward again the same way.
+- **Cost:** one VolumeSnapshot of the compiled data per kept dataset. Set `limit: 0` to keep none.
+
+See [proposal 0008](./docs/proposals/0008-dataset-history-rollback.md) and [runbook 4h](./docs/local-testing.md).
 
 ## Install with Helm
 
@@ -177,7 +198,7 @@ The full local runbook, with Delve debugging, is [docs/local-testing.md](./docs/
 
 ## Status
 
-- [x] Design proposals (0001–0007) and ADRs (0001–0013)
+- [x] Design proposals (0001–0008) and ADRs (0001–0013)
 - [x] `OSRMDataset` controller: build volume, compile Job, VolumeSnapshot, cleanup
 - [x] `OSRMDeployment` controller: Deployment + ClusterIP Service, snapshot-per-pod restore
 - [x] Dataset swap: create-and-swap upgrades on spec edits, retention-safe cleanup
@@ -187,4 +208,4 @@ The full local runbook, with Delve debugging, is [docs/local-testing.md](./docs/
 - [x] Scheduled automatic upgrade: opt-in `spec.upgrade.schedule`, with an optional `sourceDate` pin
 - [x] Operator metrics ([proposal 0007](./docs/proposals/0007-operator-metrics.md))
 - [x] Helm chart and release images on ghcr.io
-- [ ] One-step rollback (today: rolling back rebuilds the previous dataset)
+- [x] One-step rollback: the last served dataset is kept, so going back needs no rebuild

@@ -43,6 +43,11 @@ spec:
   # upgrade:
   #   schedule: "0 3 * * *"
   #   timeZone: America/Vancouver
+  # How many previously served datasets to keep for rollback (default 1, 0..3).
+  # Each kept one holds a snapshot of the compiled data. To roll back, set
+  # spec.dataset back to an entry of status.history: it swaps with no rebuild.
+  # history:
+  #   limit: 1
   serving:
     replicas: 1
     # How osrm-routed holds the dataset: heap (default, whole dataset in

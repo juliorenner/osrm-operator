@@ -117,14 +117,15 @@ Expect, in order:
 2. When the new dataset is Ready: the Deployment repoints (rolling update, `maxUnavailable: 0`) —
    `DATASETUPTODATE=False` (`RollingOut`). Killing a serving pod here must still work: the
    replacement provisions from the *served* snapshot while GC waits.
-3. On rollout completion: `status.served.dataset` flips,
-   `DATASETUPTODATE=True` — and the old `OSRMDataset` is deleted, cascading its `VolumeSnapshot`.
-   Verify the `VolumeSnapshotContent` is gone too (a `deletionPolicy: Retain` snapshot class would
-   leak the backing storage on every swap; `csi-hostpath-snapclass` deletes):
+3. On rollout completion: `status.served.dataset` flips, `DATASETUPTODATE=True`, and the old
+   `OSRMDataset` is kept for rollback and listed in `status.history` (`spec.history.limit`
+   defaults to 1; section 4h). With `limit: 0` it is deleted instead, cascading its
+   `VolumeSnapshot`. Verify the `VolumeSnapshotContent` goes with it (a `deletionPolicy: Retain`
+   snapshot class would leak the backing storage on every swap; `csi-hostpath-snapclass` deletes):
 
 ```bash
 kubectl --context kind-<name> get volumesnapshots,volumesnapshotcontents
-# only the new dataset's snapshot/content remain
+# the new dataset's snapshot/content, plus the kept previous one's (none with limit: 0)
 ```
 
 Failure path — a **future** date terminally fails the target build (`SourceNotFound`) while serving
@@ -133,10 +134,9 @@ dataset's reason). Recover by patching `sourceDate` to a published date; the fai
 garbage-collected once a new target supersedes it. An abandoned mid-build target (patch the date
 again before the build finishes) is deleted the same way, cancelling its compile Job.
 
-> **Rollback is a rebuild.** After a completed swap the old dataset and snapshot are gone: patching
-> back to the previous `sourceDate` starts a full rebuild, and terminally fails once that date has
-> left Geofabrik's one-week window for daily files — verify the date is still published before
-> relying on it.
+> **Rollback needs a kept dataset.** Patching back to a date listed in `status.history` swaps with
+> no rebuild (section 4h). Any other date starts a full rebuild, which terminally fails once that
+> date has left Geofabrik's one-week window for daily files.
 
 ### Variant: MLD algorithm and mmap load mode
 
@@ -660,6 +660,48 @@ Expect:
 
 Reinstall with the `bin/helm ... install` command at the top of this section. Expect the existing
 OSRMDeployment to stay `READY=True`.
+
+## 4h. Exercise it — rollback to a kept dataset (proposal 0008)
+
+`spec.history.limit` (default 1) keeps the last served datasets. A rollback sets `spec.dataset`
+back to a kept one's values and swaps with no build. Needs three published Monaco dates A < B < C
+(daily files from https://download.geofabrik.de/europe/monaco.html). Run on a throwaway cluster.
+
+```bash
+# 1. serve date A (the sample, sourceDate set to A); wait for READY=True, DATASETUPTODATE=True
+kubectl --context kind-<name> apply -f config/samples/osrm_v1alpha1_osrmdeployment.yaml
+
+# 2. move to B; when DATASETUPTODATE=True, A and its snapshot are still there and listed
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"dataset":{"sourceDate":"<B>"}}}'
+kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample -o wide   # PREVIOUS = A
+kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample -o jsonpath='{.status.history}'
+kubectl --context kind-<name> get osrmdatasets,volumesnapshots,jobs   # two of each
+
+# 3. roll back to A: no new dataset, no new Job, a swap of seconds
+kubectl --context kind-<name> get jobs -o name > /tmp/jobs-before
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"dataset":{"sourceDate":"<A>"}}}'
+# wait for DATASETUPTODATE=True and SERVING=A
+kubectl --context kind-<name> get jobs -o name | diff /tmp/jobs-before -   # no output
+kubectl --context kind-<name> get osrmdatasets   # same two, same ages
+# PREVIOUS = B now: the dataset rolled away from is the kept one
+
+# 4. move to C; when it is served, the oldest kept one (A) is deleted, B is kept
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"dataset":{"sourceDate":"<C>"}}}'
+
+# 5. limit 0: the kept dataset and its snapshot are deleted on the next pass
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"history":{"limit":0}}}'
+kubectl --context kind-<name> get osrmdatasets,volumesnapshots   # one of each
+
+# 6. delete the deployment: every dataset, snapshot and Job goes with it
+kubectl --context kind-<name> delete osrmdeployment osrmdeployment-sample
+kubectl --context kind-<name> get osrmdatasets,volumesnapshots,volumesnapshotcontents,jobs,pvc
+```
+
+Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
 
 ## 5. Check for RBAC gaps
 
