@@ -21,7 +21,7 @@ const (
 	SwapBlocked SwapPhase = "Blocked"
 	// SwapFailed means a rollout toward the target was given up on, this pass or an
 	// earlier one. The served dataset was applied, and the swap is not retried
-	// until the spec changes.
+	// while that dataset stays the target.
 	SwapFailed SwapPhase = "Failed"
 	// SwapProceeding means the target was applied. Its rollout is under way or
 	// complete.
@@ -89,34 +89,22 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 	return target, SwapProceeding, ""
 }
 
-// PersistedSwapFailure returns the DatasetUpToDate condition when it records a swap
-// a previous pass gave up on and still holds, and nil otherwise. Above zero it holds
-// for the generation it was recorded at. The generation clause re-arms the swap on any spec edit, which is what makes a stall
-// the user can fix recoverable without paying a full recompile; a scheduled upgrade
-// bumps no generation, so the controller forgets the verdict itself
-// (releaseSwapVerdict) when a tick moves the tracked date.
+// PersistedSwapFailure returns the DatasetUpToDate condition while it records a swap a
+// previous pass gave up on and status.swapFailedDataset names the current target, and
+// nil otherwise. The verdict belongs to that dataset: a new replica count keeps it, a
+// new target ends it. The generation is not read, because a scale write moves it too.
 //
-// A replica count written through the scale subresource moves the generation too, so
-// an autoscaler re-arms an abandoned swap with no human behind it. That is an accepted
-// cost of putting the autoscaler on the CR rather than on the Deployment
-// (Proposal 0006): the retried swap stalls and reverts once per progress deadline,
-// and traffic stays up throughout. A scale to zero re-arms nothing: only pods prove
-// a swap, so at zero a recorded SwapFailed stays until the scale-up retries it, or
-// until a new build replaces the condition. An edit at zero to an already-built
-// dataset builds nothing, so it keeps reading SwapFailed until the scale-up.
-//
-// Single owner of that encoding: the controller writes the condition and reads this
-// for the message it keeps.
+// Single owner of that encoding: the controller writes the condition and the name, and
+// reads this for the message it keeps.
 func PersistedSwapFailure(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
 	cond := meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
 	if cond == nil || cond.Reason != string(osrmv1alpha1.DeployReasonSwapFailed) {
 		return nil
 	}
-	// At zero nothing would roll out, so the scale-up would start every pod on the failed dataset.
-	if cond.ObservedGeneration == dep.Generation || dep.Spec.Serving.WantsZeroReplicas() {
-		return cond
+	if dep.Status.SwapFailedDataset != dataset.GetTargetDatasetName(dep) {
+		return nil
 	}
-	return nil
+	return cond
 }
 
 // rolloutTimedOutDetail is the revert detail when the Deployment carries no

@@ -176,9 +176,6 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		dep.Status.ObservedGeneration = dep.Generation
 		return ctrl.Result{RequeueAfter: tracked.WakeAfter}, nil
 	}
-	if tracked.Upgrade.SourceDate != dep.Status.Upgrade.SourceDate {
-		r.releaseSwapVerdict(dep)
-	}
 	r.recordTracking(dep, tracked)
 	dep.Status.ObservedGeneration = dep.Generation
 
@@ -398,9 +395,9 @@ func revertMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutc
 	targetName := dataset.GetTargetDatasetName(dep)
 	return fmt.Sprintf(
 		"Swap to dataset %q was given up on (%s); serving dataset %q instead. "+
-			"Inspect the serving Deployment's pods for the cause, then fix it and edit "+
-			"the spec: any edit retries this dataset with no rebuild. Deleting dataset "+
-			"%q also retries it, at the cost of a full recompile.",
+			"Inspect the serving Deployment's pods for the cause. The dataset is not "+
+			"tried again while it stays the target: delete dataset %q to rebuild and "+
+			"retry it, or change spec.dataset so it names another dataset.",
 		targetName, outcome.FailureDetail, outcome.Served.Name, targetName)
 }
 
@@ -554,13 +551,6 @@ func (r *OSRMDeploymentReconciler) recordTracking(dep *osrmv1alpha1.OSRMDeployme
 	r.setUpstreamTracking(dep, tracked)
 }
 
-// releaseSwapVerdict forgets a persisted SwapFailed when a tick moves the target:
-// the verdict is scoped by spec generation, which a tick does not bump. Step 4
-// rewrites the condition on the same pass.
-func (r *OSRMDeploymentReconciler) releaseSwapVerdict(dep *osrmv1alpha1.OSRMDeployment) {
-	meta.RemoveStatusCondition(&dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
-}
-
 // upstreamWarningFor is the warning for a tracking failure. A failed check warns on
 // the pass that checked, whether or not a known date keeps serving; an invalid
 // schedule warns once, when it first appears.
@@ -652,7 +642,8 @@ func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment, c 
 }
 
 // setDatasetUpToDate is the single writer of the DatasetUpToDate condition,
-// mirroring setReady's chokepoint role (ADR-0001).
+// mirroring setReady's chokepoint role (ADR-0001), and of status.swapFailedDataset,
+// so the name is set exactly while the condition reads SwapFailed.
 func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, c deployCondition) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionDatasetUpToDate),
@@ -661,6 +652,16 @@ func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDepl
 		Status:             c.status,
 		ObservedGeneration: dep.Generation,
 	})
+	dep.Status.SwapFailedDataset = swapFailedDatasetFor(dep, c.reason)
+}
+
+// swapFailedDatasetFor is the dataset a SwapFailed reason is about: the target, because
+// a swap is given up on, and kept given up on, only while its dataset is the target.
+func swapFailedDatasetFor(dep *osrmv1alpha1.OSRMDeployment, reason osrmv1alpha1.OSRMDeploymentConditionReason) string {
+	if reason != osrmv1alpha1.DeployReasonSwapFailed {
+		return ""
+	}
+	return dataset.GetTargetDatasetName(dep)
 }
 
 // One deployment's upstream check can hold a worker for the whole check budget

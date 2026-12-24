@@ -30,9 +30,6 @@ const (
 	ownerKind         = "OSRMDeployment"
 	servedDatasetName = "croatia-routing-served"
 	stalledMessage    = `ReplicaSet "croatia-routing-7d4f9c" has timed out progressing.`
-	// verdictGeneration is the spec generation a seeded SwapFailed verdict is
-	// recorded at; a test re-arms the swap by moving dep.Generation past it.
-	verdictGeneration int64 = 7
 )
 
 // ownedDatasetNamed is a dataset the deployment controls, not built yet.
@@ -88,16 +85,17 @@ var (
 	}
 )
 
-// withSwapFailed seeds the persisted verdict a previous pass's revert leaves behind.
+// withSwapFailed seeds the persisted verdict a previous pass's revert leaves behind:
+// the SwapFailed reason and the target dataset it gave up on.
 func withSwapFailed(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDeployment {
-	dep.Generation = verdictGeneration
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionDatasetUpToDate),
 		Status:             metav1.ConditionFalse,
 		Reason:             string(osrmv1alpha1.DeployReasonSwapFailed),
-		ObservedGeneration: verdictGeneration,
+		ObservedGeneration: dep.Generation,
 		Message:            "Swap to the target dataset was given up on; serving the previous dataset",
 	})
+	dep.Status.SwapFailedDataset = dataset.GetTargetDatasetName(dep)
 	return dep
 }
 
@@ -125,11 +123,14 @@ func TestDecideSwap(t *testing.T) {
 	zeroUpdated.UpdatedReplicas = 0
 	notYetAPodOnTarget := liveDeployment(t, dep, target, zeroUpdated)
 	suppressed := withSwapFailed(newDeployment())
-	rearmed := withSwapFailed(newDeployment())
-	rearmed.Generation++
+	failedThenRescaled := withSwapFailed(newDeployment())
+	failedThenRescaled.Generation++
+	failedThenRescaled.Spec.Serving.Replicas = ptr.To(int32(5))
 	failedThenScaledToZero := withSwapFailed(newDeployment())
 	failedThenScaledToZero.Generation++
 	failedThenScaledToZero.Spec.Serving.Replicas = ptr.To(int32(0))
+	failedForAnotherDataset := withSwapFailed(newDeployment())
+	failedForAnotherDataset.Status.SwapFailedDataset = "croatia-routing-other"
 
 	for _, tc := range []struct {
 		name           string
@@ -159,10 +160,12 @@ func TestDecideSwap(t *testing.T) {
 			dep, served, target, stalledOnServed, target, SwapProceeding, ""},
 		{"a timeout with no pod for the new template yet is not a stall",
 			dep, served, target, notYetAPodOnTarget, target, SwapProceeding, ""},
-		{"a spec edit re-arms a persisted SwapFailed",
-			rearmed, served, target, liveOnServed, target, SwapProceeding, ""},
-		{"a scale to zero does not re-arm a persisted SwapFailed",
+		{"a replica count change keeps a persisted SwapFailed",
+			failedThenRescaled, served, target, liveOnServed, served, SwapFailed, ""},
+		{"a scale to zero keeps a persisted SwapFailed",
 			failedThenScaledToZero, served, target, liveOnServed, served, SwapFailed, ""},
+		{"a SwapFailed about another dataset does not hold back the target",
+			failedForAnotherDataset, served, target, liveOnServed, target, SwapProceeding, ""},
 		{"no live Deployment proceeds",
 			dep, served, target, nil, target, SwapProceeding, ""},
 		{"served is already the target",
@@ -210,13 +213,26 @@ func TestPersistedSwapFailure(t *testing.T) {
 
 	dep := withSwapFailed(newDeployment())
 	if got := PersistedSwapFailure(dep); got == nil {
-		t.Error("SwapFailed at the current generation must be returned")
+		t.Error("SwapFailed naming the target must be returned")
 	}
 
-	// Any spec edit moves the generation and re-arms the swap.
-	dep.Generation = verdictGeneration + 1
+	// A spec write that leaves the target alone keeps the verdict.
+	dep.Generation++
+	if got := PersistedSwapFailure(dep); got == nil {
+		t.Error("a newer generation with the same target must keep the verdict")
+	}
+
+	// A SwapFailed written by an older operator names no dataset, so it does not hold.
+	unnamed := withSwapFailed(newDeployment())
+	unnamed.Status.SwapFailedDataset = ""
+	if got := PersistedSwapFailure(unnamed); got != nil {
+		t.Errorf("a SwapFailed naming no dataset is not a verdict, got %v", got)
+	}
+
+	// A different target is not the dataset that failed.
+	dep.Spec.Dataset.SourceDate = "260901"
 	if got := PersistedSwapFailure(dep); got != nil {
-		t.Errorf("a newer generation re-arms the swap, got %v", got)
+		t.Errorf("a different target releases the verdict, got %v", got)
 	}
 
 	// A DatasetUpToDate condition with another reason is not a verdict.

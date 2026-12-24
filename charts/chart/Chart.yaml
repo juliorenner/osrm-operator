@@ -6,7 +6,7 @@ type: application
 # Both are placeholders in the repository. The release workflow packages the chart
 # with version and appVersion taken from the release tag, and the manager image tag
 # defaults to appVersion, so a published chart runs the image of its own release.
-version: 0.3.1
+version: 0.3.2
 appVersion: "0.1.0"
 
 keywords:

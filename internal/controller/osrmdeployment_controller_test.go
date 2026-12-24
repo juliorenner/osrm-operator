@@ -1542,25 +1542,25 @@ func stalledStatus(updatedReplicas int32) appsv1.DeploymentStatus {
 	}
 }
 
-// markSwapFailed seeds the persisted state a previous pass's revert leaves behind:
-// the SwapFailed reason plus the target it was recorded against. Together they are
-// the retry suppression — there is no status field.
 // markSwapFailed seeds the persisted state a previous pass's revert leaves behind: the
-// SwapFailed reason, the target it was recorded against, and the spec generation it was
-// recorded at. Together they are the retry suppression -- there is no status field.
-// verdictGeneration is the spec generation a seeded SwapFailed verdict was recorded
-// at. A test re-arms the swap by moving dep.Generation past it.
-const verdictGeneration int64 = 7
-
+// SwapFailed reason and status.swapFailedDataset naming the current target.
 func markSwapFailed(dep *osrmv1alpha1.OSRMDeployment) {
-	dep.Generation = verdictGeneration
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionDatasetUpToDate),
 		Status:             metav1.ConditionFalse,
 		Reason:             string(osrmv1alpha1.DeployReasonSwapFailed),
-		ObservedGeneration: verdictGeneration,
+		ObservedGeneration: dep.Generation,
 		Message:            "Swap to the target dataset was given up on; serving the previous dataset",
 	})
+	dep.Status.SwapFailedDataset = dataset.GetTargetDatasetName(dep)
+}
+
+// assertSwapFailedDataset checks which dataset status.swapFailedDataset names.
+func assertSwapFailedDataset(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment, want string) {
+	t.Helper()
+	if got := getDeploy(t, c, dep).Status.SwapFailedDataset; got != want {
+		t.Errorf("status.swapFailedDataset = %q, want %q", got, want)
+	}
 }
 
 // The target is built and its rollout has timed out — the pod template goes
@@ -1593,11 +1593,12 @@ func TestDeploySwapStallRevertsToServedDataset(t *testing.T) {
 	assertDeployReadyTrue(t, c, dep)
 	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
 	for _, want := range []string{targetDS.Name, servedDS.Name, "ProgressDeadlineExceeded",
-		"any edit retries this dataset with no rebuild"} {
+		"not tried again while it stays the target"} {
 		if !strings.Contains(cond.Message, want) {
 			t.Errorf("SwapFailed message %q does not mention %q", cond.Message, want)
 		}
 	}
+	assertSwapFailedDataset(t, c, dep, targetDS.Name)
 	if e := drainEvent(rec); !strings.Contains(e, string(EventSwapReverted)) {
 		t.Errorf("expected a %s warning event, got %q", EventSwapReverted, e)
 	}
@@ -1633,30 +1634,31 @@ func TestDeploySwapFailedSuppressesRetry(t *testing.T) {
 	}
 }
 
-// An unbuilt target writes its own reason through the single writer, which is what
-// releases the suppression — there is no separate reset step to forget.
+// Deleting the failed dataset is the way to retry it: the pass recreates it unbuilt,
+// its build writes its own reason through the single writer, which releases the
+// suppression, and once rebuilt it is swapped to like any new target.
 func TestDeploySwapFailedReleasedByUnbuiltTarget(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
 	markSwapFailed(dep)
 	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+	// No target dataset object: the user deleted the failed one.
+	c, s, rec := fakeClusterWith(t, dep, servedDS, live)
+	r := newDeployReconciler(c, s, rec)
 
-	s := deployUnitScheme(t)
-	rec := events.NewFakeRecorder(10)
-	// No target dataset object: the pass recreates it unbuilt, exactly as a
-	// delete-and-recreate recovery does.
-	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, live).
-		Build()
-
-	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
+	mustReconcile(t, r, dep, "pass after the delete")
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
-	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(servedDS.Name) {
-		t.Errorf("apply payload snapshot = %q, want the served dataset's %q", ref,
-			snapshot.GetSnapshotName(servedDS.Name))
-	}
+	assertSwapFailedDataset(t, c, dep, "")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+
+	rebuilt := ownedDataset(dep)
+	markBuilt(t, c, dep, rebuilt)
+	// The repoint is about to happen: no replica runs the new template yet.
+	setServingStatus(t, c, dep, appsv1.DeploymentStatus{
+		ObservedGeneration: 999, Replicas: 1, UpdatedReplicas: 0, AvailableReplicas: 1,
+	})
+	mustReconcile(t, r, dep, "pass with the dataset rebuilt")
+	assertTemplateRestoresFrom(t, c, dep, rebuilt)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
 }
 
 // A timeout left over from the previous attempt must not condemn a re-armed
@@ -1809,7 +1811,7 @@ func TestDeploySuppressedSwapKeepsTheOriginalCause(t *testing.T) {
 		Type:               string(osrmv1alpha1.DeployConditionDatasetUpToDate),
 		Status:             metav1.ConditionFalse,
 		Reason:             string(osrmv1alpha1.DeployReasonSwapFailed),
-		ObservedGeneration: verdictGeneration,
+		ObservedGeneration: dep.Generation,
 		Message:            persisted,
 	})
 	// The revert rolled out successfully, so Progressing now reports that success.
@@ -1840,67 +1842,47 @@ func TestDeploySuppressedSwapKeepsTheOriginalCause(t *testing.T) {
 	}
 }
 
-// A stall the user can fix without touching dataset identity -- an unschedulable pod
-// from a scheduling constraint that matches no node, say -- is repaired by a
-// serving-side spec edit. That edit must re-arm the swap against the dataset already
-// built, rather than leaving the deployment on the old one until someone pays a
-// recompile.
-func TestDeploySpecEditReArmsARevertedSwap(t *testing.T) {
-	dep, servedDS, _ := swapFixture()
-	targetDS := builtDataset(dep)
-	// The verdict was recorded against an earlier spec; the user has since edited it.
+// A serving edit is not a retry: the verdict is about the dataset, and the edit
+// leaves the target where it was. The edit still reaches the pods serving the
+// served dataset.
+func TestDeployServingEditKeepsARevertedSwap(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	failedDS := builtDataset(dep)
 	markSwapFailed(dep)
-	dep.Generation = verdictGeneration + 1
-	// Mid-rollout: the repoint has landed but no replica runs the new template yet, so
-	// the pass reports RollingOut rather than flipping served.
-	live := liveServingDeployment(dep, servedDS, 1, appsv1.DeploymentStatus{
-		ObservedGeneration: 999, Replicas: 1, UpdatedReplicas: 0, AvailableReplicas: 1,
+	c, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, live)
+	const editedPriorityClass = "serving-edit"
+
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) {
+		got.Spec.Serving.PriorityClassName = editedPriorityClass
 	})
+	mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass after the serving edit")
 
-	s := deployUnitScheme(t)
-	rec := events.NewFakeRecorder(10)
-	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
-		Build()
-
-	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	if got := servingDeploymentOf(t, c, dep).Spec.Template.Spec.PriorityClassName; got != editedPriorityClass {
+		t.Errorf("serving pods priorityClassName = %q, want the edited one", got)
 	}
-
-	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
-		t.Errorf("apply payload snapshot = %q, want the target's %q -- a spec edit should "+
-			"re-arm the swap", ref, snapshot.GetSnapshotName(targetDS.Name))
-	}
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+	assertSwapFailedDataset(t, c, dep, failedDS.Name)
 }
 
-// A verdict about one target never suppresses a swap to a different one. The target's
-// name is a pure function of the spec, so naming a different dataset means the spec
-// moved -- and the recorded generation no longer matches.
+// A verdict about one dataset never holds back a swap to another. Moving the target
+// to a dataset that is already built swaps to it at once, and the verdict is
+// forgotten.
 func TestDeploySwapFailedDoesNotSuppressADifferentTarget(t *testing.T) {
-	dep, servedDS, _ := swapFixture()
-	targetDS := builtDataset(dep)
+	dep, servedDS, live := swapFixture()
+	failedDS := builtDataset(dep)
 	markSwapFailed(dep)
-	dep.Generation = verdictGeneration + 1 // the spec moved on to this target
-	live := liveServingDeployment(dep, servedDS, 1, appsv1.DeploymentStatus{
-		ObservedGeneration: 999, Replicas: 1, UpdatedReplicas: 0, AvailableReplicas: 1,
-	})
+	otherDS := builtDatasetForDate(dep, newestDate)
+	// The repoint is about to happen: no replica runs the new template yet.
+	live.Status.UpdatedReplicas = 0
+	c, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, otherDS, live)
 
-	s := deployUnitScheme(t)
-	rec := events.NewFakeRecorder(10)
-	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
-		Build()
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = newestDate })
+	mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass after the edit")
 
-	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
-		t.Errorf("apply payload snapshot = %q, want the target's %q -- the verdict named a "+
-			"different dataset", ref, snapshot.GetSnapshotName(targetDS.Name))
-	}
+	assertTemplateRestoresFrom(t, c, dep, otherDS)
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+	assertSwapFailedDataset(t, c, dep, "")
 }
 
 // Rule 2 holds everything back while a swap is pending: the served dataset must
@@ -2526,48 +2508,40 @@ func TestDeployReplicasFollowSpecOnEveryPass(t *testing.T) {
 	assertScaleStatus(t, c, dep, 2)
 }
 
-// P22: a scale write bumps metadata.generation, which re-arms a persisted SwapFailed
-// verdict — the swap the previous pass gave up on is applied again. That is the
-// accepted cost of putting the autoscaler on the CR, recorded in proposal 0006, not a
-// defect: the retry stalls and reverts once per progress deadline, and traffic stays
-// up throughout. The test pins the behaviour so the trade-off reads as a choice.
+// A new replica count is not a retry, whoever writes it: the failed swap is not
+// applied again, and the count reaches the pods serving the served dataset.
 //
-// The fake client does not move the generation on a spec write, so the bump is applied
-// by hand here and this row cannot tell a scale write from any other spec edit. That a
-// scale write really moves the generation is proven against a real API server by the
-// scale-subresource envtest spec below; this row pins what the controller
-// does once the generation has moved.
-func TestDeployScaleWriteReArmsPersistedSwapFailed(t *testing.T) {
-	dep, servedDS, _ := swapFixture()
-	targetDS := builtDataset(dep)
-	markSwapFailed(dep)
-	// The autoscaler wrote spec.serving.replicas through the scale subresource: a
-	// spec write, so the generation moves past the one the verdict was recorded at.
-	dep.Spec.Serving.Replicas = ptr.To(int32(9))
-	dep.Generation = verdictGeneration + 1
-	live := liveServingDeployment(dep, servedDS, 1, appsv1.DeploymentStatus{
-		ObservedGeneration: 999, Replicas: 1, UpdatedReplicas: 0, AvailableReplicas: 1,
-	})
+// A write through the scale subresource moves metadata.generation like any spec write
+// (proven against a real API server by the scale-subresource envtest spec). The fake
+// client has no scale subresource for a custom resource, so both rows store the
+// object such a write leaves: the new count and a moved generation.
+func TestDeployReplicaChangeKeepsPersistedSwapFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		setup    func(*osrmv1alpha1.OSRMDeployment)
+		replicas int32
+	}{
+		{"a user edits spec.serving.replicas", func(*osrmv1alpha1.OSRMDeployment) {}, 3},
+		{"the autoscaler writes the count", func(dep *osrmv1alpha1.OSRMDeployment) {
+			enableAutoscaling(dep, 2, 9)
+		}, 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dep, servedDS, live := swapFixture()
+			tc.setup(dep)
+			failedDS := builtDataset(dep)
+			markSwapFailed(dep)
+			c, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, live)
 
-	s := deployUnitScheme(t)
-	rec := events.NewFakeRecorder(10)
-	c := deployFakeClientBuilder(s).
-		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
-		Build()
+			scaleTo(t, c, dep, tc.replicas)
+			mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass after the new count")
 
-	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+			assertTemplateRestoresFrom(t, c, dep, servedDS)
+			assertServingReplicas(t, c, dep, tc.replicas)
+			assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+			assertSwapFailedDataset(t, c, dep, failedDS.Name)
+		})
 	}
-
-	if ref := servingSnapshotRef(t, c, dep); ref != snapshot.GetSnapshotName(targetDS.Name) {
-		t.Errorf("apply payload snapshot = %q, want the target's %q -- a scale write moves "+
-			"the generation, which re-arms the verdict", ref, snapshot.GetSnapshotName(targetDS.Name))
-	}
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
-	if got := servingDesiredReplicas(t, c, dep); got != 9 {
-		t.Errorf("serving Deployment spec.replicas = %d, want the scaled 9", got)
-	}
-	assertScaleStatus(t, c, dep, 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -3741,7 +3715,7 @@ func TestDeployPinAndUnpin(t *testing.T) {
 }
 
 // suppressedTrackingFixture is trackingFixture after a swap to a built target B
-// (the tracked date) was given up on: SwapFailed persisted at the current generation.
+// (the tracked date) was given up on: SwapFailed persisted, naming B.
 func suppressedTrackingFixture() (dep *osrmv1alpha1.OSRMDeployment, servedDS, targetDS *osrmv1alpha1.OSRMDataset,
 	live *appsv1.Deployment) {
 	dep, servedDS, live = trackingFixture()
@@ -3795,7 +3769,7 @@ func TestDeployTickAndAPersistedSwapVerdict(t *testing.T) {
 }
 
 // T17: a tick that lands on an already built dataset is not judged by the old
-// verdict: the controller forgets it and rolls out.
+// verdict, which names another dataset: it rolls out.
 func TestDeployTickToABuiltDatasetReleasesTheVerdict(t *testing.T) {
 	dep, servedDS, failedTargetDS, live := suppressedTrackingFixture()
 	// The repoint is about to happen: no replica runs the new template yet.
@@ -5583,17 +5557,20 @@ func TestDeployAtZeroAfterTheServedDatasetWasDeleted(t *testing.T) {
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetNotReady)
 }
 
-// A scale to zero is not a retry: a swap given up on stays given up on at zero,
-// although the scale moved the generation. The template stays on the served
-// dataset, so the scale-up does not start every pod on the failed one. The
-// scale-up is the retry: it applies the target with the count, a template change
-// the Deployment controller tracks against its progress deadline as on any swap.
+// Neither a scale to zero nor the scale-up after it is a retry. The swap to B stalls
+// and reverts to A; scaled to 0 the template stays on A; scaled back to 1 the only
+// pod starts on A, not on the dataset that just failed.
 func TestDeployAtZeroKeepsAFailedSwap(t *testing.T) {
-	dep, servedDS, live := swapFixture()
-	targetDS := builtDataset(dep)
-	markSwapFailed(dep)
-	c, s, rec := fakeClusterWith(t, dep, servedDS, targetDS, live)
+	dep, servedDS, _ := swapFixture()
+	failedDS := builtDataset(dep)
+	stalledOnFailed := liveServingDeployment(dep, failedDS, 2, stalledStatus(1))
+	c, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, stalledOnFailed)
 	r := newDeployReconciler(c, s, rec)
+
+	mustReconcile(t, r, dep, "pass that gives the swap up")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertSwapFailedDataset(t, c, dep, failedDS.Name)
+	setServingStatus(t, c, dep, rolledOutStatus())
 
 	scaleTo(t, c, dep, 0)
 	mustReconcile(t, r, dep, "pass at zero")
@@ -5602,13 +5579,45 @@ func TestDeployAtZeroKeepsAFailedSwap(t *testing.T) {
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
 	assertScaledToZeroReady(t, c, dep)
 	assertDatasetExists(t, c, servedDS)
-	assertDatasetExists(t, c, targetDS)
+	assertDatasetExists(t, c, failedDS)
+	setServingStatus(t, c, dep, noPods())
 
-	scaleTo(t, c, dep, 2)
+	scaleTo(t, c, dep, 1)
 	mustReconcile(t, r, dep, "pass after the scale-up")
-	assertTemplateRestoresFrom(t, c, dep, targetDS)
-	assertServingReplicas(t, c, dep, 2)
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertServingReplicas(t, c, dep, 1)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+	assertSwapFailedDataset(t, c, dep, failedDS.Name)
+
+	setServingStatus(t, c, dep, rolledOutStatus())
+	mustReconcile(t, r, dep, "pass with the pod up")
+	assertDeployReadyTrue(t, c, dep)
+	assertServed(t, c, dep, servedDS.Name)
+}
+
+// Status is the operator's only memory of a failed swap. A restarted operator,
+// reading nothing but the stored objects, still keeps the verdict through a new
+// replica count.
+func TestDeploySwapFailedSurvivesAnOperatorRestart(t *testing.T) {
+	dep, servedDS, _ := swapFixture()
+	failedDS := builtDataset(dep)
+	stalledOnFailed := liveServingDeployment(dep, failedDS, 2, stalledStatus(1))
+	before, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, stalledOnFailed)
+	mustReconcile(t, newDeployReconciler(before, s, rec), dep, "pass that gives the swap up")
+
+	stored := getDeploy(t, before, dep)
+	reverted := servingDeploymentOf(t, before, dep)
+	reverted.Status = rolledOutStatus()
+	for _, obj := range []client.Object{stored, reverted} {
+		obj.SetResourceVersion("")
+	}
+	after, s, rec := fakeClusterWith(t, stored, servedDS, failedDS, reverted)
+	scaleTo(t, after, dep, 3)
+	mustReconcile(t, newDeployReconciler(after, s, rec), dep, "first pass of the restarted operator")
+
+	assertTemplateRestoresFrom(t, after, dep, servedDS)
+	assertDatasetUpToDate(t, after, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+	assertSwapFailedDataset(t, after, dep, failedDS.Name)
 }
 
 // An edit at zero that moves the target is a new target, not the failed one: it
@@ -5633,10 +5642,11 @@ func TestDeployAtZeroAnEditPastAFailedSwapProceeds(t *testing.T) {
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 }
 
-// Only pods prove a swap. An edit at zero to a dataset that is already built starts
-// no build, so nothing replaces the recorded SwapFailed: it is kept at zero, the template stays on the
-// served dataset, and the scale-up retries toward the edited target.
-func TestDeployAtZeroAnEditToABuiltDatasetKeepsTheFailedSwap(t *testing.T) {
+// The failed swap is about the failed dataset, not about the next target. An edit at
+// zero to a dataset that is already built moves the template to it at zero, as any
+// built target does, and DatasetUpToDate names that dataset rather than repeating the
+// old failure. The scale-up then starts the pods on it.
+func TestDeployAtZeroAnEditToABuiltDatasetMovesTheTemplate(t *testing.T) {
 	dep, servedDS, live := swapFixture()
 	failedDS := builtDataset(dep)
 	markSwapFailed(dep)
@@ -5647,8 +5657,12 @@ func TestDeployAtZeroAnEditToABuiltDatasetKeepsTheFailedSwap(t *testing.T) {
 
 	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = newestDate })
 	mustReconcile(t, r, dep, "pass after the edit")
-	assertTemplateRestoresFrom(t, c, dep, servedDS)
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+	assertTemplateRestoresFrom(t, c, dep, builtDS)
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+	if !strings.Contains(cond.Message, builtDS.Name) {
+		t.Errorf("DatasetUpToDate message %q does not name the new target %q", cond.Message, builtDS.Name)
+	}
+	assertSwapFailedDataset(t, c, dep, "")
 
 	scaleTo(t, c, dep, 2)
 	mustReconcile(t, r, dep, "pass after the scale-up")
