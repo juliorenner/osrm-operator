@@ -290,7 +290,11 @@ func TestBuildCompileJobScriptFlushesTheVolumeLast(t *testing.T) {
 	if last := strings.TrimSpace(lines[len(lines)-1]); last != flush {
 		t.Errorf("last command = %q, want %q:\n%s", last, flush, script)
 	}
-	if strings.Index(script, flush) < strings.Index(script, `rm -f "${PBF}"`) {
+	rm := strings.Index(script, `rm -f "${PBF}"`)
+	if rm < 0 {
+		t.Fatalf("script does not delete the source extract:\n%s", script)
+	}
+	if strings.Index(script, flush) < rm {
 		t.Errorf("the flush must come after the source extract is deleted:\n%s", script)
 	}
 }
