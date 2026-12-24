@@ -87,8 +87,23 @@ kubectl patch osrmdeployment monaco --type merge \
 - **How to go back:** set `spec.dataset` back to the entry's values (`sourceDate`, and
   `backendVersion`, `algorithm` and `job` if those changed too). The dataset you leave becomes the
   kept one, so you can go forward again the same way.
-- **On a schedule:** if the deployment follows `spec.upgrade.schedule`, setting `sourceDate` pins
-  that date and scheduled upgrades stop. Remove `sourceDate` to resume them.
+- **On a schedule, a rollback pins the date.** Setting `sourceDate` on a deployment with
+  `spec.upgrade.schedule` stops scheduled upgrades until you remove `sourceDate`. Nothing else
+  pins: a failed upstream check, build or swap never changes the spec, so upgrades go on after
+  them. The risk is a forgotten pin: the region stays on old data, with no error.
+  - **See it:** `kubectl get osrmdeployment monaco -o wide` shows `TRACKING` = `Pinned` (the
+    `UpstreamTracking` condition is `False` with reason `Pinned`). The manager metric
+    `osrm_deployment_condition{type="UpstreamTracking",reason="Pinned"}` is `1` while pinned. To
+    alert on a forgotten pin, fire on that series `== 1` for longer than a rollback should last
+    (for example `for: 7d`).
+  - **Resume:** wait until `SERVING` shows the pinned date, then remove the pin:
+    `kubectl patch osrmdeployment monaco --type merge -p '{"spec":{"dataset":{"sourceDate":null}}}'`.
+    The deployment keeps the served date and checks upstream at the next slot of the schedule, not
+    at once. If you remove the pin before the rollback swap completes, the deployment stays on
+    the date it was still serving, the one you rolled back from.
+  - **Caveat:** that next check takes the newest date upstream. If it is still the bad date you
+    rolled back from, the operator goes back to it, with no build, because that dataset is still
+    kept. Keep the pin until upstream publishes a newer date.
 - **Cost:** one VolumeSnapshot of the compiled data per kept dataset. Set `limit: 0` to keep none.
 
 See [proposal 0008](./docs/proposals/0008-dataset-history-rollback.md) and [runbook 4h](./docs/local-testing.md).

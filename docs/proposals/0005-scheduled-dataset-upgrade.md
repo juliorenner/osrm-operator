@@ -160,7 +160,8 @@ Proposal 0003's three edit classes become four:
 **Pin and unpin.** Setting `sourceDate` on a tracking deployment clears `status.upgrade`, reports
 `Pinned`, and rebuilds only if the pin differs from the served date. Removing `sourceDate` seeds
 the effective date from the served date with no network call; the first check runs at the next
-slot. Unpinning is not a hidden "upgrade now".
+slot. Unpinning is not a hidden "upgrade now". A rollback on a scheduled deployment is such a
+pin; [the README's Rollback section](../../README.md#rollback) says how to see it and when to remove it.
 
 ## Tick rule
 
