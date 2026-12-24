@@ -1418,13 +1418,13 @@ spec:
                       ceiling, and each pod above it restores a dataset volume only to lose it.
 
                       0 scales the deployment to zero: the serving pods go, and the served
-                      dataset, its snapshot and status.history are kept. A count above 0 serves the
-                      kept dataset again with no rebuild. At 0 no scheduled upstream check runs
-                      and no swap starts: a dataset edit builds its dataset at once, and that
-                      dataset is served after the count rises, once a pod of the served dataset
-                      is available. A resource created at 0 builds its first dataset and serves
-                      it once the count rises. An autoscaler stops at 0 and resumes once the
-                      count is raised by hand.
+                      dataset, its snapshot and status.history are kept. A count above 0 serves
+                      again with no rebuild. At 0 no scheduled upstream check runs. A dataset
+                      edit builds at once, and the pod template moves to the new dataset at 0,
+                      so the pods of the next scale-up start on it; the served dataset is kept
+                      until that rollout completes. A resource created at 0 builds its first
+                      dataset and serves it once the count rises. An autoscaler stops at 0 and
+                      resumes once the count is raised by hand.
                     format: int32
                     minimum: 0
                     type: integer
@@ -1684,8 +1684,8 @@ spec:
                     "SwapFailed" means a swap rollout was given up on and the serving pods were
                     pointed back at the dataset they were already serving; it persists until the
                     target dataset is rebuilt or spec.dataset names a different one.
-                    While spec.serving.replicas is 0 a built target reads "RollingOut": it
-                    rolls out once the count rises.
+                    While spec.serving.replicas is 0 a built target reads "RollingOut": it is
+                    in the pod template and serves once the count rises.
                   - "UpstreamTracking": present only while spec.upgrade is set. True with
                     reason "Tracking" while checks run on the schedule; False with reason
                     "Pinned" while spec.dataset.sourceDate is set, "UpstreamCheckFailed" after

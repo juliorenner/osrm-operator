@@ -45,14 +45,10 @@ func RolloutStalled(deploy *appsv1.Deployment) bool {
 	if deploy.Status.ObservedGeneration < deploy.Generation || deploy.Status.UpdatedReplicas == 0 {
 		return false
 	}
-	return progressDeadlineExceeded(deploy)
-}
-
-// progressDeadlineExceeded reports whether the Deployment's Progressing condition
-// says it timed out, whatever its pod counts.
-func progressDeadlineExceeded(deploy *appsv1.Deployment) bool {
 	cond := progressingCondition(deploy)
-	return cond != nil && cond.Status == corev1.ConditionFalse && cond.Reason == progressDeadlineExceededReason
+	return cond != nil &&
+		cond.Status == corev1.ConditionFalse &&
+		cond.Reason == progressDeadlineExceededReason
 }
 
 // progressingCondition returns the Deployment's Progressing condition, or nil. One
@@ -90,9 +86,17 @@ func DesiredReplicas(deploy *appsv1.Deployment) int32 {
 }
 
 // ScaledToZero reports whether the Deployment was applied asking for no pod.
-// Nil-safe: no Deployment was applied.
+// Nil-safe: no Deployment was applied. WantsZeroReplicas is what the spec asks;
+// status reports this, what was applied, which differs while nothing is built.
 func ScaledToZero(deploy *appsv1.Deployment) bool {
 	return deploy != nil && DesiredReplicas(deploy) == 0
+}
+
+// OtherDatasetsUnused reports whether no pod can restore from a dataset other than
+// the one live's template is on: the target is served (targetServed) and its rollout
+// is complete, or the Deployment was applied at 0 replicas, so no pod runs or starts.
+func OtherDatasetsUnused(live *appsv1.Deployment, targetServed bool) bool {
+	return (targetServed && RolloutComplete(live)) || ScaledToZero(live)
 }
 
 // Availability reports how many serving replicas are available and how many are

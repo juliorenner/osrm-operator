@@ -5096,8 +5096,9 @@ func TestDeployHistoryUntouchedByAnAbandonedSwap(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// spec.serving.replicas 0: the normal pass with no pod to serve. Builds go on,
-// nothing is served or collected on zero pods, and no upstream check runs.
+// spec.serving.replicas 0: the normal pass with no pod to serve. Builds go on, no
+// dataset is recorded as served on zero pods, GC runs as usual (the served and the
+// applied dataset are kept), and no upstream check runs.
 // ---------------------------------------------------------------------------
 
 // noPods is the serving Deployment's status once its pods are gone.
@@ -5110,9 +5111,9 @@ func atZero(dep *osrmv1alpha1.OSRMDeployment) {
 	dep.Spec.Serving.Replicas = ptr.To(int32(0))
 }
 
-// zeroTestBed is the fake cluster most tests below start from: dep, the storage and
+// fakeClusterWith builds a fake cluster holding dep, the storage and
 // snapshot classes every pass reads, and objs.
-func zeroTestBed(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
+func fakeClusterWith(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
 	objs ...client.Object) (client.Client, *runtime.Scheme, *events.FakeRecorder) {
 	t.Helper()
 	s := deployUnitScheme(t)
@@ -5227,7 +5228,7 @@ func TestDeployAtZeroKeepsTheServedDataset(t *testing.T) {
 	previousDS := builtDatasetForDate(dep, "260601")
 	dep.Status.History = []osrmv1alpha1.PreviousDataset{historyEntryOf(previousDS)}
 	atZero(dep)
-	c, s, rec := zeroTestBed(t, dep, servedDS, previousDS, live)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, previousDS, live)
 
 	result := mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass at zero")
 
@@ -5240,6 +5241,11 @@ func TestDeployAtZeroKeepsTheServedDataset(t *testing.T) {
 		t.Errorf("Ready message %q should name the kept dataset %q", ready.Message, servedDS.Name)
 	}
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+	upToDate := meta.FindStatusCondition(getDeploy(t, c, dep).Status.Conditions,
+		string(osrmv1alpha1.DeployConditionDatasetUpToDate))
+	if strings.HasPrefix(upToDate.Message, "Serving") {
+		t.Errorf("DatasetUpToDate message %q claims serving at zero", upToDate.Message)
+	}
 	assertServed(t, c, dep, servedDS.Name)
 	assertDatasetExists(t, c, servedDS)
 	assertDatasetExists(t, c, previousDS)
@@ -5248,27 +5254,27 @@ func TestDeployAtZeroKeepsTheServedDataset(t *testing.T) {
 	assertNoEvent(t, rec)
 }
 
-// A swap under way when the count reaches zero is not finished at zero: the
-// template goes back to the served dataset, the target is kept for the scale-up,
-// and nothing is reported as served on zero pods.
-func TestDeployAtZeroMidSwapGoesBackToServed(t *testing.T) {
+// A swap under way when the count reaches zero keeps its target: the template stays
+// on it at 0, the served dataset is kept, and nothing is recorded as served on zero
+// pods.
+func TestDeployAtZeroMidSwapKeepsTheTarget(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
 	targetDS := builtDataset(dep)
 	live := liveServingDeployment(dep, targetDS, 1, noPods())
 	atZero(dep)
-	c, s, rec := zeroTestBed(t, dep, servedDS, targetDS, live)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, targetDS, live)
 	r := newDeployReconciler(c, s, rec)
 
 	mustReconcile(t, r, dep, "pass at zero")
 	mustReconcile(t, r, dep, "second pass at zero")
 
-	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertTemplateRestoresFrom(t, c, dep, targetDS)
 	assertServingReplicas(t, c, dep, 0)
 	assertServed(t, c, dep, servedDS.Name)
 	assertScaledToZeroReady(t, c, dep)
 	upToDate := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
 	if !strings.Contains(upToDate.Message, "above 0") {
-		t.Errorf("DatasetUpToDate message %q should say the target waits for a count above 0", upToDate.Message)
+		t.Errorf("DatasetUpToDate message %q should say the target serves once the count is above 0", upToDate.Message)
 	}
 	assertDatasetExists(t, c, servedDS)
 	assertDatasetExists(t, c, targetDS)
@@ -5280,7 +5286,7 @@ func TestDeployAtZeroAnEditBuildsItsDataset(t *testing.T) {
 	dep, servedDS, live := swapFixture()
 	live.Status = noPods()
 	atZero(dep)
-	c, s, rec := zeroTestBed(t, dep, servedDS, live)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, live)
 
 	mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass at zero")
 
@@ -5296,7 +5302,7 @@ func TestDeployAtZeroAnEditBuildsItsDataset(t *testing.T) {
 func TestDeployCreatedAtZeroBuildsThenWaits(t *testing.T) {
 	dep := unitOSRMDeployment()
 	atZero(dep)
-	c, s, rec := zeroTestBed(t, dep)
+	c, s, rec := fakeClusterWith(t, dep)
 	r := newDeployReconciler(c, s, rec)
 
 	mustReconcile(t, r, dep, "first pass at zero")
@@ -5321,36 +5327,30 @@ func TestDeployCreatedAtZeroBuildsThenWaits(t *testing.T) {
 	assertDeployReadyTrue(t, c, dep)
 }
 
-// With nothing served yet, the dataset the template restores from at zero is kept
-// through edits, as the served dataset would be; each later built target replaces
-// the one before it.
-func TestDeployCreatedAtZeroEditsKeepTheTemplateDataset(t *testing.T) {
+// A deployment created at 0 and then edited moves its template to each newly built
+// target; the earlier one, never served, is collected.
+func TestDeployCreatedAtZeroEditsMoveTheTemplate(t *testing.T) {
 	dep := unitOSRMDeployment()
 	atZero(dep)
-	c, s, rec := zeroTestBed(t, dep)
+	c, s, rec := fakeClusterWith(t, dep)
 	r := newDeployReconciler(c, s, rec)
 	mustReconcile(t, r, dep, "first pass at zero")
 	first := ownedDataset(dep)
 	markBuilt(t, c, dep, first)
 	mustReconcile(t, r, dep, "pass with the first dataset built")
 
-	buildEdit := func(date, what string) *osrmv1alpha1.OSRMDataset {
-		editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = date })
-		mustReconcile(t, r, dep, "pass after the "+what+" edit")
-		built := ownedDataset(getDeploy(t, c, dep))
-		markBuilt(t, c, dep, built)
-		mustReconcile(t, r, dep, "pass with the "+what+" target built")
-		return built
-	}
-	second := buildEdit(newerUpstreamDate, "first")
-	assertDatasetExists(t, c, first)
-	assertDatasetExists(t, c, second)
-	buildEdit(newestDate, "second")
-	assertDatasetGone(t, c, second)
-	assertDatasetExists(t, c, first)
-	assertTemplateRestoresFrom(t, c, dep, first)
-	if n := datasetCount(t, c, dep); n != 2 {
-		t.Errorf("owned datasets = %d, want the template's and the target", n)
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = newestDate })
+	mustReconcile(t, r, dep, "pass after the edit")
+	assertDatasetExists(t, c, first) // the template is on it until the next one is built
+	second := ownedDataset(getDeploy(t, c, dep))
+	markBuilt(t, c, dep, second)
+	mustReconcile(t, r, dep, "pass with the second dataset built")
+
+	assertTemplateRestoresFrom(t, c, dep, second)
+	assertDatasetGone(t, c, first)
+	assertServed(t, c, dep, "")
+	if n := datasetCount(t, c, dep); n != 1 {
+		t.Errorf("owned datasets = %d, want only the newest", n)
 	}
 }
 
@@ -5362,7 +5362,7 @@ func TestDeployScaleUpAfterAFirstRolloutCutShortAtZero(t *testing.T) {
 	live := liveServingDeployment(dep, ds, 1,
 		appsv1.DeploymentStatus{ObservedGeneration: 999, Replicas: 1, UpdatedReplicas: 1})
 	atZero(dep)
-	c, s, rec := zeroTestBed(t, dep, ds, live)
+	c, s, rec := fakeClusterWith(t, dep, ds, live)
 	r := newDeployReconciler(c, s, rec)
 
 	mustReconcile(t, r, dep, "pass at zero")
@@ -5380,7 +5380,7 @@ func TestDeployScaleUpAfterAFirstRolloutCutShortAtZero(t *testing.T) {
 func TestDeployScaleUpFromZeroServesTheKeptDataset(t *testing.T) {
 	dep, servedDS, live := servedFixture()
 	atZero(dep)
-	c, s, rec := zeroTestBed(t, dep, servedDS, live)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, live)
 	r := newDeployReconciler(c, s, rec)
 
 	mustReconcile(t, r, dep, "pass at zero")
@@ -5405,7 +5405,7 @@ func TestDeployAtZeroAScheduledCheckWaitsForTheScaleUp(t *testing.T) {
 	dep, servedDS, live := trackingFixture()
 	atZero(dep)
 	resolver := &stubResolver{date: newerUpstreamDate}
-	c, s, rec := zeroTestBed(t, dep, servedDS, live)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, live)
 	r := trackingReconciler(c, s, rec, resolver)
 
 	mustReconcile(t, r, dep, "pass at zero")
@@ -5439,7 +5439,7 @@ func TestDeployAtZeroAnEngineEditBuildsWithoutACheck(t *testing.T) {
 	dep.Spec.Dataset.BackendVersion = editedBackendVersion
 	atZero(dep)
 	resolver := &stubResolver{date: newerUpstreamDate}
-	c, s, rec := zeroTestBed(t, dep, servedDS, live)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, live)
 
 	mustReconcile(t, trackingReconciler(c, s, rec, resolver), dep, "pass at zero")
 
@@ -5467,7 +5467,7 @@ func TestDeployAtZeroDeploymentConflict(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: serving.GetServingName(dep), Namespace: dep.Namespace},
 		Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(int32(3))},
 	}
-	c, s, rec := zeroTestBed(t, dep, servedDS, foreign)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, foreign)
 
 	result := mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass at zero")
 
@@ -5488,7 +5488,7 @@ func TestDeployAtZeroAppliesAutoscalerAndBudget(t *testing.T) {
 	enableAutoscaling(dep, 2, 4)
 	enableDisruptionBudget(dep)
 	atZero(dep)
-	c, s, rec := zeroTestBed(t, dep, servedDS, live)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, live)
 
 	mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass at zero")
 
@@ -5500,59 +5500,70 @@ func TestDeployAtZeroAppliesAutoscalerAndBudget(t *testing.T) {
 	assertScaledToZeroReady(t, c, dep)
 }
 
-// A build running when the count reaches zero finishes, and nothing rolls out at
-// zero. On the scale-up the served dataset comes up first; the swap starts once one
-// of its pods is available.
-func TestDeployBuildFinishedAtZeroIsServedAfterTheServedDataset(t *testing.T) {
+// A build running when the count reaches zero finishes, and the template moves to it
+// at zero. The scale-up starts its pods on it directly; the old served dataset stays
+// recorded and kept until that rollout completes; then the history rule keeps it.
+func TestDeployBuildFinishedAtZeroMovesTheTemplate(t *testing.T) {
 	dep, servedDS, live := swapFixture()
 	building := ownedDataset(dep)
 	atZero(dep)
-	c, s, rec := zeroTestBed(t, dep, servedDS, building, live)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, building, live)
 	r := newDeployReconciler(c, s, rec)
 
 	mustReconcile(t, r, dep, "pass at zero")
 	setServingStatus(t, c, dep, noPods())
 	markBuilt(t, c, dep, building)
 	mustReconcile(t, r, dep, "pass at zero with the build done")
-	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertTemplateRestoresFrom(t, c, dep, building)
+	assertServingReplicas(t, c, dep, 0)
 	assertServed(t, c, dep, servedDS.Name)
 	assertDatasetExists(t, c, servedDS)
 
 	scaleTo(t, c, dep, 2)
 	mustReconcile(t, r, dep, "scale-up pass")
-	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertTemplateRestoresFrom(t, c, dep, building)
 	assertServingReplicas(t, c, dep, 2)
-	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+	assertServed(t, c, dep, servedDS.Name)
 
 	setServingStatus(t, c, dep, appsv1.DeploymentStatus{
-		ObservedGeneration: 999, Replicas: 2, UpdatedReplicas: 2, AvailableReplicas: 1,
+		ObservedGeneration: 999, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2,
 	})
-	mustReconcile(t, r, dep, "pass with a served pod up")
-	assertTemplateRestoresFrom(t, c, dep, building)
+	mustReconcile(t, r, dep, "pass with the rollout complete")
+	assertServed(t, c, dep, building.Name)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+	// The old served dataset is now a previous one, kept by the default history limit.
+	assertDatasetExists(t, c, servedDS)
+	if h := getDeploy(t, c, dep).Status.History; len(h) != 1 || h[0].Dataset != servedDS.Name {
+		t.Errorf("history = %+v, want the old served dataset", h)
+	}
 }
 
-// Editing the spec again at zero supersedes a target that was built but never
-// served: it goes, while the served dataset stays for the scale-up.
+// Repeated edits at zero leave the served dataset and the newest built one: each
+// built target takes the template, and the one before it is collected.
 func TestDeployAtZeroRepeatedEditsDoNotLeakDatasets(t *testing.T) {
 	dep, servedDS, live := swapFixture()
 	live.Status = noPods()
 	firstEdit := builtDataset(dep)
 	atZero(dep)
-	c, s, rec := zeroTestBed(t, dep, servedDS, firstEdit, live)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, firstEdit, live)
 	r := newDeployReconciler(c, s, rec)
 
 	mustReconcile(t, r, dep, "pass at zero")
-	assertDatasetExists(t, c, firstEdit)
+	assertTemplateRestoresFrom(t, c, dep, firstEdit)
 
 	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = newestDate })
 	mustReconcile(t, r, dep, "pass after the second edit")
+	assertDatasetExists(t, c, firstEdit) // the template is still on it
+	secondEdit := ownedDataset(getDeploy(t, c, dep))
+	markBuilt(t, c, dep, secondEdit)
+	mustReconcile(t, r, dep, "pass with the second edit built")
 
+	assertTemplateRestoresFrom(t, c, dep, secondEdit)
 	assertDatasetGone(t, c, firstEdit)
 	assertDatasetExists(t, c, servedDS)
 	assertServed(t, c, dep, servedDS.Name)
-	assertTemplateRestoresFrom(t, c, dep, servedDS)
 	if n := datasetCount(t, c, dep); n != 2 {
-		t.Errorf("owned datasets = %d, want the served one and the new target", n)
+		t.Errorf("owned datasets = %d, want the served one and the newest target", n)
 	}
 }
 
@@ -5562,7 +5573,7 @@ func TestDeployAtZeroRepeatedEditsDoNotLeakDatasets(t *testing.T) {
 func TestDeployAtZeroAfterTheServedDatasetWasDeleted(t *testing.T) {
 	dep, servedDS, live := servedFixture()
 	atZero(dep)
-	c, s, rec := zeroTestBed(t, dep, live)
+	c, s, rec := fakeClusterWith(t, dep, live)
 
 	mustReconcile(t, newDeployReconciler(c, s, rec), dep, "pass at zero")
 

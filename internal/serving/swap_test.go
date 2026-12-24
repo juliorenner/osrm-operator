@@ -125,15 +125,6 @@ func TestDecideSwap(t *testing.T) {
 	zeroUpdated.UpdatedReplicas = 0
 	notYetAPodOnTarget := liveDeployment(t, dep, target, zeroUpdated)
 	suppressed := withSwapFailed(newDeployment())
-	servedComingUp := liveDeployment(t, dep, served, appsv1.DeploymentStatus{
-		ObservedGeneration: 999, Replicas: 2, UpdatedReplicas: 2,
-	})
-	noneAvailable := stalledRollout
-	noneAvailable.AvailableReplicas = 0
-	servedNeverUp := liveDeployment(t, dep, served, noneAvailable)
-	noPodCreated := noneAvailable
-	noPodCreated.UpdatedReplicas = 0
-	servedTimedOutWithNoPod := liveDeployment(t, dep, served, noPodCreated)
 	atZero := newDeployment()
 	atZero.Spec.Serving.Replicas = ptr.To(int32(0))
 	targetAtZero := builtDatasetNamed(atZero, dataset.GetTargetDatasetName(atZero))
@@ -168,19 +159,11 @@ func TestDecideSwap(t *testing.T) {
 			dep, served, target, stalledOnServed, target, SwapProceeding, ""},
 		{"a timeout with no pod for the new template yet is not a stall",
 			dep, served, target, notYetAPodOnTarget, target, SwapProceeding, ""},
-		{"no pod of the served dataset available yet holds the swap",
-			dep, served, target, servedComingUp, served, SwapHeld, ""},
-		{"a served rollout given up on does not hold the swap",
-			dep, served, target, servedNeverUp, target, SwapProceeding, ""},
-		{"a served timeout before any pod was created does not hold the swap",
-			dep, served, target, servedTimedOutWithNoPod, target, SwapProceeding, ""},
-		{"at zero a ready target keeps the template on the served dataset",
+		{"at zero a ready target is applied",
 			atZero, servedAtZero, targetAtZero, liveDeployment(t, atZero, servedAtZero, completeRollout),
-			servedAtZero, SwapHeld, ""},
-		{"at zero a swap under way goes back to the served dataset",
-			atZero, servedAtZero, targetAtZero, onTargetAtZero, servedAtZero, SwapHeld, ""},
-		{"at zero with nothing served the target is applied, held",
-			atZero, nil, targetAtZero, nil, targetAtZero, SwapHeld, ""},
+			targetAtZero, SwapProceeding, ""},
+		{"at zero a swap under way keeps the target",
+			atZero, servedAtZero, targetAtZero, onTargetAtZero, targetAtZero, SwapProceeding, ""},
 		{"at zero with no servable target the served dataset is kept",
 			atZero, servedAtZero, nil, nil, servedAtZero, SwapBlocked, ""},
 		{"no live Deployment proceeds",

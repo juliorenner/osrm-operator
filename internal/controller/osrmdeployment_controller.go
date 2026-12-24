@@ -224,7 +224,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// Step 5 — garbage-collect superseded datasets, then requeue for the earliest of
 	// the terminal poll and the next scheduled check.
-	if err := r.collectDatasetGarbage(ctx, dep, outcome.Deploy); err != nil {
+	if err := r.collectDatasetGarbage(ctx, dep, outcome); err != nil {
 		return ctrl.Result{}, fmt.Errorf("collecting superseded datasets: %w", err)
 	}
 	return requeueFor(target, outcome, tracked.WakeAfter), nil
@@ -245,6 +245,9 @@ func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.Ta
 	outcome serving.ServingOutcome) deployCondition {
 	targetName := dataset.GetTargetDatasetName(dep)
 	switch {
+	case dep.Status.Served.Dataset == targetName && serving.ScaledToZero(outcome.Deploy):
+		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate,
+			fmt.Sprintf("Target dataset %q is the served one; it serves again once spec.serving.replicas is above 0", targetName)}
 	case dep.Status.Served.Dataset == targetName:
 		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate,
 			fmt.Sprintf("Serving the target dataset %q", targetName)}
@@ -252,13 +255,10 @@ func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.Ta
 		return deployCondition{metav1.ConditionFalse, upToDateReason(target.Phase), targetMessage(dep, target)}
 	case outcome.Phase == serving.SwapFailed:
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed, swapFailedMessage(dep, outcome)}
-	case outcome.Phase == serving.SwapHeld && dep.Spec.Serving.WantsZeroReplicas():
+	case serving.ScaledToZero(outcome.Deploy):
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
-			fmt.Sprintf("Target dataset %q is built and rolls out once spec.serving.replicas is above 0", targetName)}
-	case outcome.Phase == serving.SwapHeld:
-		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
-			fmt.Sprintf("Waiting for a pod of the served dataset %q before rolling out target dataset %q",
-				outcome.Served.Name, targetName)}
+			fmt.Sprintf("Target dataset %q is in the pod template and serves once spec.serving.replicas is above 0",
+				targetName)}
 	}
 	return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
 		fmt.Sprintf("Rolling out target dataset %q", targetName)}
@@ -286,10 +286,10 @@ func classifyReady(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcom
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonDisruptionBudgetConflict,
 			disruptionBudgetConflictMessage(dep)}
 	}
-	recorded := dep.Status.Served.Dataset
 	if serving.ScaledToZero(outcome.Deploy) {
-		return scaledToZeroReady(recorded)
+		return scaledToZeroReady(outcome.Applied.Name)
 	}
+	recorded := dep.Status.Served.Dataset
 	if outcome.Served != nil {
 		return classifyServingReady(outcome.Deploy, outcome.Served, recorded)
 	}
@@ -306,15 +306,10 @@ func classifyReady(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcom
 // scaledToZeroReady is Ready once the serving Deployment was applied at 0, as the
 // spec asks. It is reported at once: pods still in their shutdown are not waited
 // for, and the message says so.
-func scaledToZeroReady(recorded string) deployCondition {
-	const stopped = "Scaled to zero by request: serving pods are stopped or stopping"
-	if recorded == "" {
-		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonScaledToZero,
-			stopped + "; serving starts when spec.serving.replicas is above 0"}
-	}
+func scaledToZeroReady(applied string) deployCondition {
 	return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonScaledToZero,
-		fmt.Sprintf("%s; dataset %q is kept and serves again when spec.serving.replicas is above 0",
-			stopped, recorded)}
+		fmt.Sprintf("Scaled to zero by request: serving pods are stopped or stopping; "+
+			"dataset %q serves when spec.serving.replicas is above 0", applied)}
 }
 
 // upToDateReason is the DatasetUpToDate reason for a target that is not ready.
@@ -603,24 +598,21 @@ func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDep
 }
 
 // collectDatasetGarbage deletes the owned datasets this deployment no longer needs
-// (see dataset.SupersededDatasets for the rules) and records the history it kept.
-// Finished datasets are only released once the target is served (DatasetUpToDate is
-// True) and the live Deployment has finished rolling out the template step 3 applied.
-// The name match alone is not enough: a swap given up on mid-rollout makes the target
-// the served dataset again while pods of the abandoned target are still running or
-// restoring from its snapshot. The trade-off is deliberate: while the Deployment has
-// not settled (a replica that stays unavailable, say), superseded datasets and their
-// snapshots are kept, with no upper bound. The check is the same rollout-complete rule
-// that records the served dataset, and it can only delay a delete, never cause one.
-// A serving Deployment applied at 0 replicas releases them too: no pod exists or will
-// start, and the dataset its template restores from is kept, like the served one. So
-// edits at zero leave one built target, not one per edit. A failure is reported as a
-// warning event and returned so the pass backs off and retries.
+// (see dataset.SupersededDatasets) and records the history it kept. Built datasets
+// go only once serving.OtherDatasetsUnused: a target served by name alone is not
+// enough, because a swap given up on mid-rollout can leave pods on the abandoned
+// target. Until then superseded datasets stay, with no upper bound; the check can
+// only delay a delete. A failure is reported as a warning event and returned so the
+// pass backs off and retries.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment, live *appsv1.Deployment) error {
-	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
-	othersReleased := (upToDate && serving.RolloutComplete(live)) || serving.ScaledToZero(live)
-	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, serving.RestoredDatasetName(live), othersReleased)
+	dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) error {
+	targetServed := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
+	var appliedDataset string
+	if outcome.Applied != nil {
+		appliedDataset = outcome.Applied.Name
+	}
+	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, appliedDataset,
+		serving.OtherDatasetsUnused(outcome.Deploy, targetServed))
 	dep.Status.History = garbage.History
 
 	logger := logf.FromContext(ctx)

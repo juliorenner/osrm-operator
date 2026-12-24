@@ -85,6 +85,34 @@ func TestScaledToZero(t *testing.T) {
 	}
 }
 
+func TestOtherDatasetsUnused(t *testing.T) {
+	deploy := func(replicas, available int32) *appsv1.Deployment {
+		return &appsv1.Deployment{
+			Spec: appsv1.DeploymentSpec{Replicas: ptr.To(replicas)},
+			Status: appsv1.DeploymentStatus{Replicas: available, UpdatedReplicas: available,
+				AvailableReplicas: available},
+		}
+	}
+	for _, tc := range []struct {
+		name         string
+		deploy       *appsv1.Deployment
+		targetServed bool
+		want         bool
+	}{
+		{"target served, rollout complete", deploy(1, 1), true, true},
+		{"target served, rollout not complete", deploy(1, 0), true, false},
+		{"rollout complete on a dataset that is not the target", deploy(1, 1), false, false},
+		{"applied at 0, target not served", deploy(0, 0), false, true},
+		{"no Deployment applied", nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := OtherDatasetsUnused(tc.deploy, tc.targetServed); got != tc.want {
+				t.Errorf("OtherDatasetsUnused = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // RolloutStalled must be scoped to the rollout under way, not merely to the
 // presence of a timed-out condition: the Deployment controller latches
 // ProgressDeadlineExceeded until replica counters move upward, and a template
