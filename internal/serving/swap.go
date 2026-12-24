@@ -100,10 +100,10 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 // an autoscaler re-arms an abandoned swap with no human behind it. That is an accepted
 // cost of putting the autoscaler on the CR rather than on the Deployment
 // (Proposal 0006): the retried swap stalls and reverts once per progress deadline,
-// and traffic stays up throughout. A scale to zero re-arms nothing: at zero a
-// recorded SwapFailed is kept until the scale-up, which is the retry, or until a new
-// build replaces the condition. An edit at zero to an already-built dataset therefore
-// keeps reading SwapFailed until the scale-up.
+// and traffic stays up throughout. A scale to zero re-arms nothing: only pods prove
+// a swap, so at zero a recorded SwapFailed stays until the scale-up retries it, or
+// until a new build replaces the condition. An edit at zero to an already-built
+// dataset builds nothing, so it keeps reading SwapFailed until the scale-up.
 //
 // Single owner of that encoding: the controller writes the condition and reads this
 // for the message it keeps.

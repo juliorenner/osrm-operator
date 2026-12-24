@@ -5633,8 +5633,8 @@ func TestDeployAtZeroAnEditPastAFailedSwapProceeds(t *testing.T) {
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 }
 
-// An edit at zero to a dataset that is already built starts no build, so nothing
-// replaces the recorded SwapFailed: it is kept at zero, the template stays on the
+// Only pods prove a swap. An edit at zero to a dataset that is already built starts
+// no build, so nothing replaces the recorded SwapFailed: it is kept at zero, the template stays on the
 // served dataset, and the scale-up retries toward the edited target.
 func TestDeployAtZeroAnEditToABuiltDatasetKeepsTheFailedSwap(t *testing.T) {
 	dep, servedDS, live := swapFixture()
