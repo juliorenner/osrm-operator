@@ -31,6 +31,42 @@
           }
         }
       }
+    },
+    "snapshotClass": {
+      "type": "object",
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "description": "A VolumeSnapshotClass name.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253,
+          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+        },
+        "driver": {
+          "type": "string"
+        },
+        "default": {
+          "type": "boolean"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": ["string", "number", "boolean"]
+          }
+        },
+        "cloud": {
+          "description": "Picks the CSI driver: gcp, aws or azure. Empty when driver is set.",
+          "type": "string",
+          "enum": ["", "gcp", "aws", "azure"]
+        },
+        "deletionPolicy": {
+          "type": "string",
+          "enum": ["Delete", "Retain"]
+        }
+      }
     }
   }
 }

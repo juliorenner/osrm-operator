@@ -71,7 +71,9 @@ flowchart LR
 ## Install with Helm
 
 The chart installs the CRDs, RBAC, the manager and its metrics Service. It does **not** install the
-snapshot stack: install it first (see the [quickstart](#quickstart-local-kind) for Kind).
+snapshot stack: install it first (see the [quickstart](#quickstart-local-kind) for Kind). If the
+cluster has a CSI driver but no VolumeSnapshotClass, as on GKE, the chart can create one with
+`snapshotClass.create=true` (see the [chart README](./charts/chart/README.md#snapshot-class)).
 
 ```bash
 helm install osrm-operator oci://ghcr.io/juliorenner/charts/osrm-operator --version <version> \
