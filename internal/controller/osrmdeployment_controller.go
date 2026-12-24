@@ -221,7 +221,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// Step 5 — garbage-collect superseded datasets, then requeue for the earliest of
 	// the terminal poll and the next scheduled check.
-	if err := r.collectDatasetGarbage(ctx, dep); err != nil {
+	if err := r.collectDatasetGarbage(ctx, dep, outcome.Deploy); err != nil {
 		return ctrl.Result{}, fmt.Errorf("collecting superseded datasets: %w", err)
 	}
 	return requeueFor(target, outcome, tracked.WakeAfter), nil
@@ -574,13 +574,17 @@ func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDep
 
 // collectDatasetGarbage deletes the owned datasets this deployment no longer needs
 // (see dataset.SupersededDatasets for the rules). Finished datasets are only released
-// once DatasetUpToDate is True, which setDatasetUpToDate writes in step 4 for a served
-// target, because that means no pod can still restore from any other dataset. A
-// failure is reported as a warning event and returned so the pass backs off and retries.
+// once the target is served (DatasetUpToDate is True) and the live Deployment has
+// finished rolling out the template step 3 applied. The name match alone is not
+// enough: a swap given up on mid-rollout makes the target the served dataset again
+// while pods of the abandoned target are still running or restoring from its
+// snapshot. A failure is reported as a warning event and returned so the pass backs
+// off and retries.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
-	dep *osrmv1alpha1.OSRMDeployment) error {
+	dep *osrmv1alpha1.OSRMDeployment, live *appsv1.Deployment) error {
 	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
-	deleted, err := r.DatasetHandler.CollectGarbage(ctx, dep, upToDate)
+	targetServed := upToDate && serving.RolloutComplete(live)
+	deleted, err := r.DatasetHandler.CollectGarbage(ctx, dep, targetServed)
 
 	logger := logf.FromContext(ctx)
 	for _, ds := range deleted {

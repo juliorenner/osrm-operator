@@ -4573,3 +4573,59 @@ func seriesCount(t *testing.T, reg prometheus.Gatherer, metricNames ...string) i
 	}
 	return count
 }
+
+// A swap given up on mid-rollout: B is served, the spec moved to C, C was built and
+// its rollout started, then the spec went back to B. The target is the served
+// dataset again, but C's pods are still running until the rollout back to B
+// finishes, so C and its snapshot must stay until then.
+func TestDeployGCKeepsAnAbandonedSwapTargetUntilTheRolloutSettles(t *testing.T) {
+	dep := unitOSRMDeployment()
+	servedDS := builtDataset(dep)
+	markServed(dep, servedDS)
+	servedSpec := *dep.Spec.Dataset.DeepCopy()
+	retargetDatasetSpec(dep)
+	abandonedDS := builtDataset(dep)
+	dep.Spec.Dataset = servedSpec
+	midRollout := appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           2,
+		UpdatedReplicas:    1,
+		AvailableReplicas:  1,
+	}
+	live := liveServingDeployment(dep, abandonedDS, 1, midRollout)
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, abandonedDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, abandonedDS)
+}
+
+// Once the rollout back to the served dataset has finished, the abandoned target is
+// collected like any other superseded dataset.
+func TestDeployGCDeletesAnAbandonedSwapTargetOnceTheRolloutSettles(t *testing.T) {
+	dep := unitOSRMDeployment()
+	servedDS := builtDataset(dep)
+	markServed(dep, servedDS)
+	servedSpec := *dep.Spec.Dataset.DeepCopy()
+	retargetDatasetSpec(dep)
+	abandonedDS := builtDataset(dep)
+	dep.Spec.Dataset = servedSpec
+	live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, abandonedDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetGone(t, c, abandonedDS)
+}
