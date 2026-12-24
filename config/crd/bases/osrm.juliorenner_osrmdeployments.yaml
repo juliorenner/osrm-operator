@@ -1416,12 +1416,12 @@ spec:
 
                       0 scales the deployment to zero: the serving pods go, and the datasets,
                       their snapshots and status.history are kept. A count above 0 serves the
-                      kept dataset again with no rebuild. At 0 no dataset is checked, swapped
-                      or deleted, and no new build starts (one already running finishes): a
-                      dataset edit builds only once the count rises, while a serving edit
-                      reaches the serving Deployment at once and runs no pod. A resource
-                      created at 0 builds nothing until then. An autoscaler
-                      stops at 0 and resumes once the count is raised by hand.
+                      kept dataset again with no rebuild. At 0 no scheduled upstream check runs
+                      and no swap starts: a dataset edit builds its dataset at once, and that
+                      dataset is served after the count rises, once a pod of the served dataset
+                      is available. A resource created at 0 builds its first dataset and serves
+                      it once the count rises. An autoscaler stops at 0 and resumes once the
+                      count is raised by hand.
                     format: int32
                     minimum: 0
                     type: integer
@@ -1681,15 +1681,13 @@ spec:
                     "SwapFailed" means a swap rollout was given up on and the serving pods were
                     pointed back at the dataset they were already serving; it persists until the
                     target dataset is rebuilt or spec.dataset names a different one.
-                    While spec.serving.replicas is 0 it keeps its last value: no dataset is
-                    compared or swapped then.
-                  - "UpstreamTracking": present while spec.upgrade is set. True with reason
-                    "Tracking" while checks run on the schedule; False with reason "Pinned"
-                    while spec.dataset.sourceDate is set, "UpstreamCheckFailed" after a failed
-                    check (serving is untouched), "InvalidSchedule" when the schedule has no
-                    next slot. While spec.serving.replicas is 0 it keeps its last value, even
-                    with spec.upgrade removed: no check runs then, and it goes on the first
-                    pass above zero.
+                    While spec.serving.replicas is 0 a built target reads "RollingOut": it
+                    rolls out once the count rises.
+                  - "UpstreamTracking": present only while spec.upgrade is set. True with
+                    reason "Tracking" while checks run on the schedule; False with reason
+                    "Pinned" while spec.dataset.sourceDate is set, "UpstreamCheckFailed" after
+                    a failed check (serving is untouched), or "InvalidSchedule" when the
+                    schedule has no next slot.
 
                   There is no "Finished" condition: the OSRMDeployment is a long-lived resource
                   that keeps reconciling for as long as it exists, unlike the one-shot

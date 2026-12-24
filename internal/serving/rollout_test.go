@@ -14,46 +14,72 @@ import (
 // anything less — including a freshly applied template with no new-RS pods yet — must
 // read as incomplete, or GC could release the snapshot the pods still serve.
 func TestRolloutComplete(t *testing.T) {
-	deploymentWithStatus := func(status appsv1.DeploymentStatus) *appsv1.Deployment {
+	deploymentWithStatus := func(replicas int32, status appsv1.DeploymentStatus) *appsv1.Deployment {
 		return &appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{Generation: 2},
-			Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(int32(2))},
+			Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(replicas)},
 			Status:     status,
 		}
 	}
 
 	tests := []struct {
-		name   string
-		status appsv1.DeploymentStatus
-		want   bool
+		name     string
+		replicas int32
+		status   appsv1.DeploymentStatus
+		want     bool
 	}{
 		{
-			"complete: all four conditions at desired",
+			"complete: all four conditions at desired", 2,
 			appsv1.DeploymentStatus{
 				ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 2, AvailableReplicas: 2,
 			},
 			true,
 		},
 		{
-			"incomplete mid-rollout: updated replicas below desired",
+			"incomplete mid-rollout: updated replicas below desired", 2,
 			appsv1.DeploymentStatus{
 				ObservedGeneration: 2, Replicas: 3, UpdatedReplicas: 1, AvailableReplicas: 2,
 			},
 			false,
 		},
 		{
-			"incomplete: template applied but no new-RS pods yet",
+			"incomplete: template applied but no new-RS pods yet", 2,
 			appsv1.DeploymentStatus{
 				ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 0, AvailableReplicas: 2,
 			},
+			false,
+		},
+		{
+			// Every count is at its desired 0, but no pod ran the template.
+			"incomplete: scaled to zero proves no template", 0,
+			appsv1.DeploymentStatus{ObservedGeneration: 2},
 			false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := RolloutComplete(deploymentWithStatus(tt.status)); got != tt.want {
+			if got := RolloutComplete(deploymentWithStatus(tt.replicas, tt.status)); got != tt.want {
 				t.Errorf("RolloutComplete = %t, want %t (status %+v)", got, tt.want, tt.status)
+			}
+		})
+	}
+}
+
+func TestScaledToZero(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		deploy *appsv1.Deployment
+		want   bool
+	}{
+		{"no Deployment applied", nil, false},
+		{"applied at 0", &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(0))}}, true},
+		{"applied at 1", &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(1))}}, false},
+		{"unset count reads as 1", &appsv1.Deployment{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ScaledToZero(tc.deploy); got != tc.want {
+				t.Errorf("ScaledToZero = %t, want %t", got, tc.want)
 			}
 		})
 	}

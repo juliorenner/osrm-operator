@@ -159,27 +159,6 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		r.Metrics.ObserveDeployment(before, dep)
 	}()
 
-	// Step 0 — scaled to zero: the serving pods go and no other step runs. The next
-	// pass above zero starts from step 1, from the state left here: DatasetUpToDate
-	// and UpstreamTracking keep their last value, because step 1 reads them back.
-	if serving.WantsZeroReplicas(dep) {
-		dep.Status.ObservedGeneration = dep.Generation
-		// Dropped so a scale-up waits for the next slot instead of checking at once
-		// for a slot that passed at zero.
-		dep.Status.Upgrade.NextCheckTime = nil
-		zero, err := r.ServingHandler.ScaleToZero(ctx, dep)
-		switch {
-		case errors.Is(err, serving.ErrDeploymentConflict):
-			r.failBlocked(dep, osrmv1alpha1.DeployReasonDeploymentConflict, EventDeploymentConflict, err.Error())
-			return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
-		case err != nil:
-			return ctrl.Result{}, fmt.Errorf("scaling the serving pods to zero: %w", err)
-		}
-		r.recordScale(dep, zero.Deploy)
-		r.setReady(dep, classifyScaledToZeroReady(dep, zero))
-		return ctrl.Result{}, nil
-	}
-
 	// Step 1 — the tracked date: the pin, or the date the schedule follows, with an
 	// upstream check when one is due. The handler reads the previous pass's
 	// observedGeneration to spot an engine bump, so it is recorded after this step.
@@ -251,27 +230,6 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return requeueFor(target, outcome, tracked.WakeAfter), nil
 }
 
-// classifyScaledToZeroReady is the value for Ready while the count is 0: True with
-// ScaledToZero as soon as the Deployment is applied at 0, unless the pods could not
-// be scaled down. Pods still in their shutdown are not waited for: the status is
-// early by one pod's grace period, and the message says so.
-func classifyScaledToZeroReady(dep *osrmv1alpha1.OSRMDeployment, zero serving.ZeroReplicasOutcome) deployCondition {
-	if zero.PodsKept {
-		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonDatasetNotReady,
-			fmt.Sprintf("spec.serving.replicas is 0, but the serving pods cannot be scaled down: no dataset "+
-				"is recorded as served and the one they restore from is gone. Delete Deployment %q to remove them",
-				serving.GetServingName(dep))}
-	}
-	if dep.Status.Served.Dataset == "" {
-		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonScaledToZero,
-			"Scaled to zero by request: serving pods are stopped or stopping; " +
-				"serving starts when spec.serving.replicas is above 0"}
-	}
-	return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonScaledToZero,
-		fmt.Sprintf("Scaled to zero by request: serving pods are stopped or stopping; dataset %q is kept "+
-			"and serves again when spec.serving.replicas is above 0", dep.Status.Served.Dataset)}
-}
-
 // deployCondition is what the condition classifiers return; setReady and
 // setDatasetUpToDate, the single writers, take one.
 type deployCondition struct {
@@ -294,6 +252,9 @@ func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.Ta
 		return deployCondition{metav1.ConditionFalse, upToDateReason(target.Phase), targetMessage(dep, target)}
 	case outcome.Phase == serving.SwapFailed:
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed, swapFailedMessage(dep, outcome)}
+	case outcome.Phase == serving.SwapHeld && dep.Spec.Serving.WantsZeroReplicas():
+		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
+			fmt.Sprintf("Target dataset %q is built and rolls out once spec.serving.replicas is above 0", targetName)}
 	case outcome.Phase == serving.SwapHeld:
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
 			fmt.Sprintf("Waiting for a pod of the served dataset %q before rolling out target dataset %q",
@@ -326,6 +287,9 @@ func classifyReady(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcom
 			disruptionBudgetConflictMessage(dep)}
 	}
 	recorded := dep.Status.Served.Dataset
+	if serving.ScaledToZero(outcome.Deploy) {
+		return scaledToZeroReady(recorded)
+	}
 	if outcome.Served != nil {
 		return classifyServingReady(outcome.Deploy, outcome.Served, recorded)
 	}
@@ -337,6 +301,20 @@ func classifyReady(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcom
 	}
 	return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
 		fmt.Sprintf("Serving dataset %q", recorded)}
+}
+
+// scaledToZeroReady is Ready once the serving Deployment was applied at 0, as the
+// spec asks. It is reported at once: pods still in their shutdown are not waited
+// for, and the message says so.
+func scaledToZeroReady(recorded string) deployCondition {
+	const stopped = "Scaled to zero by request: serving pods are stopped or stopping"
+	if recorded == "" {
+		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonScaledToZero,
+			stopped + "; serving starts when spec.serving.replicas is above 0"}
+	}
+	return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonScaledToZero,
+		fmt.Sprintf("%s; dataset %q is kept and serves again when spec.serving.replicas is above 0",
+			stopped, recorded)}
 }
 
 // upToDateReason is the DatasetUpToDate reason for a target that is not ready.
@@ -489,10 +467,7 @@ func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment
 // the autoscaler finds no metrics at all.
 func (r *OSRMDeploymentReconciler) recordScale(dep *osrmv1alpha1.OSRMDeployment,
 	deploy *appsv1.Deployment) {
-	dep.Status.Replicas = 0 // no serving Deployment, no pods
-	if deploy != nil {
-		dep.Status.Replicas = deploy.Status.Replicas
-	}
+	dep.Status.Replicas = deploy.Status.Replicas
 	dep.Status.Selector = osrmv1alpha1.DeploymentSelector(dep.Name)
 }
 
@@ -583,8 +558,7 @@ func blockerPoll(target dataset.TargetOutcome, outcome serving.ServingOutcome) t
 // the tracked date from, and the condition.
 func (r *OSRMDeploymentReconciler) recordTracking(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) {
 	dep.Status.Upgrade = tracked.Upgrade
-	status, reason, message := upgrade.Condition(dep, tracked)
-	r.setUpstreamTracking(dep, deployCondition{status, reason, message})
+	r.setUpstreamTracking(dep, tracked)
 }
 
 // releaseSwapVerdict forgets a persisted SwapFailed when a tick moves the target:
@@ -613,16 +587,17 @@ func upstreamWarningFor(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.Upgrad
 
 // setUpstreamTracking is the only writer of the UpstreamTracking condition. It
 // removes the condition when there is no schedule to report on.
-func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDeployment, c deployCondition) {
+func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDeployment, tracked upgrade.UpgradeOutcome) {
 	if dep.Spec.Upgrade == nil {
 		meta.RemoveStatusCondition(&dep.Status.Conditions, string(osrmv1alpha1.DeployConditionUpstreamTracking))
 		return
 	}
+	status, reason, message := upgrade.Condition(dep, tracked)
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionUpstreamTracking),
-		Reason:             string(c.reason),
-		Message:            c.message,
-		Status:             c.status,
+		Reason:             string(reason),
+		Message:            message,
+		Status:             status,
 		ObservedGeneration: dep.Generation,
 	})
 }
@@ -636,14 +611,16 @@ func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDep
 // restoring from its snapshot. The trade-off is deliberate: while the Deployment has
 // not settled (a replica that stays unavailable, say), superseded datasets and their
 // snapshots are kept, with no upper bound. The check is the same rollout-complete rule
-// that records the served dataset, and it can only delay a delete, never cause one. A
-// failure is reported as a warning event and returned so the pass backs off and
+// that records the served dataset, and it can only delay a delete, never cause one.
+// A serving Deployment applied at 0 replicas releases them too: no pod exists or will
+// start, and its template is on the served dataset or the target, which are kept.
+// So edits at zero leave one built target, not one per edit. A failure is reported as a warning event and returned so the pass backs off and
 // retries.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment, live *appsv1.Deployment) error {
 	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
-	targetServed := upToDate && serving.RolloutComplete(live)
-	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, targetServed)
+	othersReleased := (upToDate && serving.RolloutComplete(live)) || serving.ScaledToZero(live)
+	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, othersReleased)
 	dep.Status.History = garbage.History
 
 	logger := logf.FromContext(ctx)

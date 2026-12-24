@@ -134,6 +134,11 @@ func TestDecideSwap(t *testing.T) {
 	noPodCreated := noneAvailable
 	noPodCreated.UpdatedReplicas = 0
 	servedTimedOutWithNoPod := liveDeployment(t, dep, served, noPodCreated)
+	atZero := newDeployment()
+	atZero.Spec.Serving.Replicas = ptr.To(int32(0))
+	targetAtZero := builtDatasetNamed(atZero, dataset.GetTargetDatasetName(atZero))
+	servedAtZero := builtDatasetNamed(atZero, servedDatasetName)
+	onTargetAtZero := liveDeployment(t, atZero, targetAtZero, incompleteRollout)
 
 	for _, tc := range []struct {
 		name           string
@@ -169,6 +174,15 @@ func TestDecideSwap(t *testing.T) {
 			dep, served, target, servedNeverUp, target, SwapProceeding, ""},
 		{"a served timeout before any pod was created does not hold the swap",
 			dep, served, target, servedTimedOutWithNoPod, target, SwapProceeding, ""},
+		{"at zero a ready target keeps the template on the served dataset",
+			atZero, servedAtZero, targetAtZero, liveDeployment(t, atZero, servedAtZero, completeRollout),
+			servedAtZero, SwapHeld, ""},
+		{"at zero a swap under way goes back to the served dataset",
+			atZero, servedAtZero, targetAtZero, onTargetAtZero, servedAtZero, SwapHeld, ""},
+		{"at zero with nothing served the target is applied, held",
+			atZero, nil, targetAtZero, nil, targetAtZero, SwapHeld, ""},
+		{"at zero with no servable target the served dataset is kept",
+			atZero, servedAtZero, nil, nil, servedAtZero, SwapBlocked, ""},
 		{"no live Deployment proceeds",
 			dep, served, target, nil, target, SwapProceeding, ""},
 		{"served is already the target",

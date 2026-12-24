@@ -17,13 +17,16 @@ const progressDeadlineExceededReason = "ProgressDeadlineExceeded"
 // AvailableReplicas at the desired count for the whole rollout, so a dataset swap
 // can look done while pods still serve the old dataset. So every replica must be
 // on the new template (UpdatedReplicas) and no old pod may be left (Replicas ==
-// desired). Nil-safe: no Deployment means nothing has rolled out.
+// desired). A Deployment at 0 replicas meets all four with no pod ever running the
+// template, so it proves nothing and is never complete. Nil-safe: no Deployment
+// means nothing has rolled out.
 func RolloutComplete(deploy *appsv1.Deployment) bool {
 	if deploy == nil {
 		return false
 	}
 	desired := DesiredReplicas(deploy)
-	return deploy.Status.ObservedGeneration >= deploy.Generation &&
+	return desired > 0 &&
+		deploy.Status.ObservedGeneration >= deploy.Generation &&
 		deploy.Status.UpdatedReplicas >= desired &&
 		deploy.Status.Replicas == desired &&
 		deploy.Status.AvailableReplicas >= desired
@@ -42,10 +45,14 @@ func RolloutStalled(deploy *appsv1.Deployment) bool {
 	if deploy.Status.ObservedGeneration < deploy.Generation || deploy.Status.UpdatedReplicas == 0 {
 		return false
 	}
+	return progressDeadlineExceeded(deploy)
+}
+
+// progressDeadlineExceeded reports whether the Deployment's Progressing condition
+// says it timed out, whatever its pod counts.
+func progressDeadlineExceeded(deploy *appsv1.Deployment) bool {
 	cond := progressingCondition(deploy)
-	return cond != nil &&
-		cond.Status == corev1.ConditionFalse &&
-		cond.Reason == progressDeadlineExceededReason
+	return cond != nil && cond.Status == corev1.ConditionFalse && cond.Reason == progressDeadlineExceededReason
 }
 
 // progressingCondition returns the Deployment's Progressing condition, or nil. One
@@ -80,6 +87,12 @@ func RolloutProgress(deploy *appsv1.Deployment) (reason, message string) {
 // rollout completion and availability messages can never disagree on "desired".
 func DesiredReplicas(deploy *appsv1.Deployment) int32 {
 	return ptr.Deref(deploy.Spec.Replicas, defaultReplicas)
+}
+
+// ScaledToZero reports whether the Deployment was applied asking for no pod.
+// Nil-safe: no Deployment was applied.
+func ScaledToZero(deploy *appsv1.Deployment) bool {
+	return deploy != nil && DesiredReplicas(deploy) == 0
 }
 
 // Availability reports how many serving replicas are available and how many are

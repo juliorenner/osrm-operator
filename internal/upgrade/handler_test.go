@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 )
@@ -395,6 +396,69 @@ func TestReconcileDueCheckWaitsWhileAnUpgradeIsInFlight(t *testing.T) {
 			}
 		})
 	}
+}
+
+// At spec.serving.replicas 0 a due check waits, like one held back by a build in
+// flight: the slot stays armed. The first-date lookup of a deployment with nothing
+// known is not a check, and still runs: there is nothing to build without it.
+func TestReconcileNoCheckAtZero(t *testing.T) {
+	scheduledDue := func() *osrmv1alpha1.OSRMDeployment {
+		dep := servingDeployment()
+		dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute))
+		return dep
+	}
+	engineBump := func() *osrmv1alpha1.OSRMDeployment {
+		dep := servingDeployment()
+		dep.Generation = 2
+		dep.Spec.Dataset.BackendVersion = bumpedEngine
+		dep.Spec.Upgrade = nil
+		return dep
+	}
+	for _, tc := range []struct {
+		name      string
+		dep       func() *osrmv1alpha1.OSRMDeployment
+		wantCalls int
+		wantNext  *time.Time
+	}{
+		{"a due scheduled check waits", scheduledDue, 0, ptr.To(now.Add(-time.Minute))},
+		{"an engine bump's check waits", engineBump, 0, ptr.To(now)},
+		{"the first-date lookup runs", trackingDeployment, 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{date: newerDate}
+			dep := tc.dep()
+			dep.Spec.Serving.Replicas = ptr.To(int32(0))
+
+			out := reconcile(t, newHandler(resolver), dep)
+
+			if resolver.calls != tc.wantCalls {
+				t.Errorf("calls = %d, want %d", resolver.calls, tc.wantCalls)
+			}
+			if tc.wantNext != nil {
+				assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, *tc.wantNext)
+			}
+		})
+	}
+}
+
+// A slot that came due at zero is checked on the first pass above zero, not at the
+// slot after it.
+func TestReconcileSlotMissedAtZeroIsCheckedOnTheScaleUp(t *testing.T) {
+	resolver := &fakeResolver{date: newerDate}
+	dep := servingDeployment()
+	dep.Status.Upgrade.NextCheckTime = metaTime(now.Add(-time.Minute))
+	dep.Spec.Serving.Replicas = ptr.To(int32(0))
+	h := newHandler(resolver)
+
+	dep.Status.Upgrade = reconcile(t, h, dep).Upgrade
+	dep.Spec.Serving.Replicas = ptr.To(int32(1))
+	out := reconcile(t, h, dep)
+
+	if resolver.calls != 1 || out.Upgrade.SourceDate != newerDate {
+		t.Errorf("calls = %d, sourceDate = %q; want one check adopting %s", resolver.calls,
+			out.Upgrade.SourceDate, newerDate)
+	}
+	assertTime(t, "nextCheckTime", out.Upgrade.NextCheckTime, nextSlot)
 }
 
 func TestReconcileTickFailureRetriesForAnHourAfterItsSlot(t *testing.T) {

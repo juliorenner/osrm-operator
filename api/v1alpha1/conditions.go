@@ -101,8 +101,6 @@ const (
 	// DeployConditionUpstreamTracking reports the health of the scheduled upstream
 	// check. It exists only while spec.upgrade is set: True while tracking, False
 	// while pinned, after a failed check, or with a schedule that has no next slot.
-	// At spec.serving.replicas 0 it keeps its last value, so a schedule removed at
-	// zero is seen on the first pass above zero.
 	DeployConditionUpstreamTracking OSRMDeploymentConditionName = "UpstreamTracking"
 )
 
@@ -144,8 +142,7 @@ const (
 
 	// DeployReasonScaledToZero is the Ready reason once spec.serving.replicas is 0
 	// and the serving Deployment is applied at 0: True, since no pod serves, as
-	// asked. Pods may still be stopping. The other conditions keep their last value
-	// at zero.
+	// asked. Pods may still be stopping.
 	DeployReasonScaledToZero OSRMDeploymentConditionReason = "ScaledToZero"
 
 	// UpstreamTracking reasons. UpstreamCheckFailed is also the Ready reason of a
