@@ -4579,7 +4579,8 @@ func seriesCount(t *testing.T, reg prometheus.Gatherer, metricNames ...string) i
 
 // ---------------------------------------------------------------------------
 // Dataset history: the previously served datasets a deployment keeps, so a
-// rollback is a rolling swap with no rebuild. Rows H1–H9 of the contract table.
+// rollback is a rolling swap with no rebuild. Rows H1–H12 of the scenario table in
+// docs/proposals/0008-dataset-history-rollback.md.
 // ---------------------------------------------------------------------------
 
 // historyEntryOf is the status.history entry ds gets when a swap moves off it at
@@ -4881,4 +4882,26 @@ func TestDeployHistoryPrunedEvenWhenADeleteFails(t *testing.T) {
 		t.Fatal("expected the failed delete to surface as a reconcile error")
 	}
 	assertHistory(t, c, dep)
+}
+
+// H12: the limit is applied after the gone entries are dropped. With limit 1, a swap
+// off a dataset someone deleted by hand must not push the last kept dataset out of
+// the history and into garbage collection.
+func TestDeployHistoryLimitCountsOnlyDatasetsThatStillExist(t *testing.T) {
+	dep, oldestDS, _, _ := postSwapFixture()
+	dep.Status.History = []osrmv1alpha1.PreviousDataset{historyEntryOf(oldestDS)}
+	dep.Spec.Dataset.SourceDate = secondEditSourceDate
+	targetDS := builtDataset(dep)
+	live := liveServingDeployment(dep, targetDS, 1, rolledOutStatus())
+
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), oldestDS, targetDS, live).Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, events.NewFakeRecorder(10)), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetExists(t, c, oldestDS)
+	assertHistory(t, c, dep, historyEntryOf(oldestDS))
 }

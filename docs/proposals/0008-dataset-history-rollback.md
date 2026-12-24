@@ -128,7 +128,9 @@ once the target is served, as rule 6 says.
 
 1. An entry is added only when a completed rollout moves the pods off a dataset. It is stamped
    `servedUntil` = the time the controller saw the rollout complete.
-2. The newest entry is first. The list never holds more than `limit` entries.
+2. The newest entry is first. The limit is applied in step 5, after the entries whose dataset is
+   gone are dropped, so a gone entry never pushes a kept dataset out. After step 5 the list holds
+   at most `limit` entries.
 3. The dataset now served is never in the history. Rolling back to an entry removes it.
 4. Garbage collection never deletes the target or a dataset in the history.
 5. An entry whose dataset is gone or not built is dropped from status on the next pass. Status
@@ -162,11 +164,11 @@ flowchart TB
   S1[Step 1: tracked date] --> S2[Step 2: target dataset, get or create]
   S2 --> S3[Step 3: serving, swap toward the target]
   S3 --> S4{Step 4: rollout complete?}
-  S4 -->|yes| H[history = HistoryAfterServing: push the dataset moved off, drop the one now served, trim to limit]
+  S4 -->|yes| H[history = HistoryAfterServing: push the dataset moved off, drop the one now served]
   H --> R[record served]
   S4 -->|no| C[conditions]
   R --> C
-  C --> S5[Step 5: GC keeps target + KeptHistory, deletes the rest by the old rules]
+  C --> S5[Step 5: KeptHistory drops gone entries, then cuts to limit; GC keeps target + kept, deletes the rest]
   S5 --> W[status.history = what GC kept]
 ```
 
@@ -221,6 +223,7 @@ Scenario table, in the style of PR #47 (A, B, C datasets in the order they were 
 | H9 | serving B, history [A], target C still building | B | T Ready | F BuildingDataset | [A] | – | – |
 | H10 | H4 where A was built with other `spec.dataset.job` settings, restored with it | A | T Ready | T UpToDate | [B] | – (no dataset created) | – |
 | H11 | H7 while deleting a stray dataset fails | A | T Ready | T UpToDate | [] | – (delete retried) | – |
+| H12 | serving B, history [A], L=1, B's OSRMDataset deleted by hand, rollout to C completes | C | T Ready | T UpToDate | [A] | – (A kept) | – |
 
 Every row is pinned by a `TestDeployHistory*` test. The admission rules are pinned by envtest
 specs, and the full rollback is a spec of `make test-e2e`.
@@ -280,7 +283,7 @@ Checked on 2026-12-24.
 
 | Claim | How it was checked | Result |
 | --- | --- | --- |
-| The contract rows are pinned | `TestDeployHistory*` (H1–H11; H10 and H11 added in review) and `TestHistoryAfterServing` / `TestKeptHistory` written first and run against stub functions | 7 of 9 controller rows and both unit tables failed; H3 and H7 passed, as they describe the old behaviour. All pass after the change. Of H10 and H11, H11 failed before its fix; H10 pins behaviour that already held |
+| The contract rows are pinned | `TestDeployHistory*` (H1–H12; H10–H12 added in review) and `TestHistoryAfterServing` / `TestKeptHistory` written first and run against stub functions | 7 of 9 controller rows and both unit tables failed; H3 and H7 passed, as they describe the old behaviour. All pass after the change. H11 and H12 failed before their fixes; H10 pins behaviour that already held |
 | Admission rules | envtest: default 1; `-1` and `4` rejected; `0` → `3` accepted | pass |
 | No RBAC change | `git diff config/rbac/` after `make manifests` | empty |
 | Gates | `make manifests generate fmt vet lint test`, `cover-check`, `kube-linter`, `trivy-scan`, `chart-drift` | all exit 0 |

@@ -85,6 +85,8 @@ kubectl patch osrmdeployment monaco --type merge \
 - **How to go back:** set `spec.dataset` back to the entry's values (`sourceDate`, and
   `backendVersion`, `algorithm` and `job` if those changed too). The dataset you leave becomes the
   kept one, so you can go forward again the same way.
+- **On a schedule:** if the deployment follows `spec.upgrade.schedule`, setting `sourceDate` pins
+  that date and scheduled upgrades stop. Remove `sourceDate` to resume them.
 - **Cost:** one VolumeSnapshot of the compiled data per kept dataset. Set `limit: 0` to keep none.
 
 See [proposal 0008](./docs/proposals/0008-dataset-history-rollback.md) and [runbook 4h](./docs/local-testing.md).

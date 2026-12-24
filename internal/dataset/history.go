@@ -25,13 +25,17 @@ import (
 
 // HistoryAfterServing is status.history once a completed rollout serves the dataset
 // named current. A swap off previous pushes it to the front, stamped now. The dataset
-// now served leaves the list, which is what rolling back to it looks like. At most
-// limit entries remain, the most recently served first.
+// now served leaves the list, which is what rolling back to it looks like. The most
+// recently served comes first.
+//
+// It does not apply the limit: an entry whose dataset is gone must not count
+// towards it, and only KeptHistory, which sees the datasets, can tell. Cutting here
+// could push a kept dataset out and into garbage collection.
 //
 // Only a completed rollout calls this, so only a dataset that really served traffic
 // ever enters the history: a failed build or a swap given up on never does.
 func HistoryAfterServing(history []osrmv1alpha1.PreviousDataset, previous osrmv1alpha1.ServedStatus,
-	current string, limit int, now metav1.Time) []osrmv1alpha1.PreviousDataset {
+	current string, now metav1.Time) []osrmv1alpha1.PreviousDataset {
 	var next []osrmv1alpha1.PreviousDataset
 	if previous.Dataset != "" && previous.Dataset != current {
 		next = append(next, osrmv1alpha1.PreviousDataset{
@@ -47,7 +51,7 @@ func HistoryAfterServing(history []osrmv1alpha1.PreviousDataset, previous osrmv1
 			next = append(next, entry)
 		}
 	}
-	return firstN(next, limit)
+	return next
 }
 
 // KeptHistory is the part of history that garbage collection keeps: the entries

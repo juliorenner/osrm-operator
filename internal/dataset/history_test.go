@@ -41,39 +41,28 @@ func TestHistoryAfterServing(t *testing.T) {
 		history  []osrmv1alpha1.PreviousDataset
 		previous osrmv1alpha1.ServedStatus
 		current  string
-		limit    int
 		want     []osrmv1alpha1.PreviousDataset
 	}{
 		{name: "first serve records nothing",
-			current: "a", limit: 1, want: nil},
+			current: "a", want: nil},
 		{name: "no swap leaves history as it is",
 			history:  []osrmv1alpha1.PreviousDataset{entry("a", "260101", earlier)},
-			previous: servedAs("b", "260201"), current: "b", limit: 1,
+			previous: servedAs("b", "260201"), current: "b",
 			want: []osrmv1alpha1.PreviousDataset{entry("a", "260101", earlier)}},
 		{name: "a swap keeps the dataset it moved off, stamped now",
-			previous: servedAs("a", "260101"), current: "b", limit: 1,
+			previous: servedAs("a", "260101"), current: "b",
 			want: []osrmv1alpha1.PreviousDataset{entry("a", "260101", swapAt)}},
-		{name: "a second swap drops the oldest past the limit",
+		{name: "a second swap puts the newest first and leaves the limit to KeptHistory",
 			history:  []osrmv1alpha1.PreviousDataset{entry("a", "260101", earlier)},
-			previous: servedAs("b", "260201"), current: "c", limit: 1,
-			want: []osrmv1alpha1.PreviousDataset{entry("b", "260201", swapAt)}},
-		{name: "a larger limit keeps both, newest first",
-			history:  []osrmv1alpha1.PreviousDataset{entry("a", "260101", earlier)},
-			previous: servedAs("b", "260201"), current: "c", limit: 2,
+			previous: servedAs("b", "260201"), current: "c",
 			want: []osrmv1alpha1.PreviousDataset{entry("b", "260201", swapAt), entry("a", "260101", earlier)}},
 		{name: "a rollback takes the dataset back out and keeps the one rolled away from",
 			history:  []osrmv1alpha1.PreviousDataset{entry("a", "260101", earlier)},
-			previous: servedAs("b", "260201"), current: "a", limit: 1,
-			want: []osrmv1alpha1.PreviousDataset{entry("b", "260201", swapAt)}},
-		{name: "limit 0 keeps nothing",
-			previous: servedAs("a", "260101"), current: "b", limit: 0, want: nil},
-		{name: "a lowered limit trims on the next pass",
-			history:  []osrmv1alpha1.PreviousDataset{entry("b", "260201", swapAt), entry("a", "260101", earlier)},
-			previous: servedAs("c", "260301"), current: "c", limit: 1,
+			previous: servedAs("b", "260201"), current: "a",
 			want: []osrmv1alpha1.PreviousDataset{entry("b", "260201", swapAt)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := HistoryAfterServing(tc.history, tc.previous, tc.current, tc.limit, swapAt)
+			got := HistoryAfterServing(tc.history, tc.previous, tc.current, swapAt)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("history = %+v, want %+v", got, tc.want)
 			}
@@ -100,7 +89,7 @@ func TestKeptHistory(t *testing.T) {
 		limit int
 		want  []string
 	}{
-		{"an entry whose dataset is gone or not built is dropped", 1, []string{"b"}},
+		{"an entry whose dataset is gone or not built is dropped and does not count", 1, []string{"b"}},
 		{"a larger limit keeps more, in order", 3, []string{"b", "a"}},
 		{"limit 0 keeps nothing", 0, []string{}},
 	} {

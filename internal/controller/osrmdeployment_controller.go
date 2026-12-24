@@ -428,7 +428,7 @@ func classifyServingReady(deploy *appsv1.Deployment, served *osrmv1alpha1.OSRMDa
 func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) {
 	dep.Status.History = dataset.HistoryAfterServing(dep.Status.History, dep.Status.Served, ds.Name,
-		dep.Spec.History.LimitOrDefault(), metav1.NewTime(r.Clock.Now()))
+		metav1.NewTime(r.Clock.Now()))
 	dep.Status.Served.Dataset = ds.Name
 	dep.Status.Served.SourceDate = ds.Spec.SourceDate
 	dep.Status.Served.BackendVersion = ds.Spec.BackendVersion
