@@ -52,8 +52,8 @@ helm install osrm-operator ./charts/chart \
 | `certManager.enabled` | `false` | Not supported yet: the chart creates no Certificate, so leave it `false`. |
 | `snapshotClass.create` | `false` | Create a VolumeSnapshotClass. See [Snapshot class](#snapshot-class). |
 | `snapshotClass.name` | `osrm-snapshots` | The class name. Put it in `spec.storage.snapshotClassName`. |
-| `snapshotClass.cloud` | `""` | `gcp`, `aws` or `azure`: picks that cloud's disk CSI driver. |
-| `snapshotClass.driver` | `""` | Any CSI driver name. Wins over `cloud`. |
+| `snapshotClass.cloud` | `""` | `gcp`, `aws` or `azure`: picks that cloud's disk CSI driver. If set, it must be one of these, even when `driver` is set. |
+| `snapshotClass.driver` | `""` | Any CSI driver name. When set, it is used instead of the driver from `cloud`. |
 | `snapshotClass.deletionPolicy` | `Delete` | `Delete` or `Retain`: what happens to the stored snapshot when its VolumeSnapshot is deleted. |
 | `snapshotClass.default` | `false` | Make it the cluster's default VolumeSnapshotClass. |
 | `snapshotClass.parameters` | `{}` | Driver parameters, passed as strings. |
@@ -64,8 +64,8 @@ Some clusters have the snapshot CRDs, the snapshot controller and a CSI driver, 
 VolumeSnapshotClass. GKE is one. There an OSRMDataset fails with `SnapshotClassNotFound`.
 `snapshotClass.create=true` makes the chart create the class. It is off by default.
 
-Set `cloud` or `driver`. With neither, or with an unknown `cloud` or `deletionPolicy`, the install
-fails with a message that names the setting. A `deletionPolicy` set to `null` means `Delete`.
+Set `cloud` or `driver`. With neither, with an empty `name`, or with an unknown `cloud` or
+`deletionPolicy`, the install fails with a message that names the setting. A `deletionPolicy` set to `null` means `Delete`.
 
 | `cloud` | CSI driver |
 | --- | --- |
