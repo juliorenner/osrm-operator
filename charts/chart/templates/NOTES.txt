@@ -28,13 +28,16 @@ The manager reconciles OSRM resources in namespace {{ .Values.watchNamespace }} 
 The manager reconciles OSRM resources in every namespace.
 {{- end }}
 
-Prerequisite: the cluster needs the VolumeSnapshot CRDs, the snapshot controller, a
-snapshot-capable CSI StorageClass and a VolumeSnapshotClass. Without the VolumeSnapshot
+{{- $snapshotClass := .Values.snapshotClass | default dict }}
+
+Prerequisite: the cluster needs the VolumeSnapshot CRDs, the snapshot controller{{ if $snapshotClass.create }} and
+a snapshot-capable CSI StorageClass.{{ else }}, a
+snapshot-capable CSI StorageClass and a VolumeSnapshotClass.{{ end }} Without the VolumeSnapshot
 CRDs the manager cannot start.
-{{- if .Values.snapshotClass.create }}
-This release creates the VolumeSnapshotClass {{ .Values.snapshotClass.name }}.
-{{- if .Values.snapshotClass.default }} It is the default
-class, so spec.storage.snapshotClassName can stay empty.
+{{- if $snapshotClass.create }}
+This release creates the VolumeSnapshotClass {{ $snapshotClass.name }}.
+{{- if $snapshotClass.default }} It is the default
+class, so spec.storage.snapshotClassName can stay empty for volumes of its CSI driver.
 {{- else }} Set
 spec.storage.snapshotClassName to it, or set snapshotClass.default=true.
 {{- end }}
