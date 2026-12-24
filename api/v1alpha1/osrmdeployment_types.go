@@ -318,6 +318,37 @@ type UpgradeSpec struct {
 	TimeZone string `json:"timeZone,omitempty"`
 }
 
+// HistorySpec sets how many previously served datasets the deployment keeps.
+// A kept dataset still has its snapshot, so going back to it is a rolling swap
+// with no rebuild. Editing this group never rebuilds or swaps.
+type HistorySpec struct {
+	// Limit is how many previously served datasets to keep, the most recently
+	// served first. Each kept dataset holds one snapshot of the compiled data,
+	// so the storage cost grows with the limit. 0 deletes a dataset as soon as
+	// a swap away from it completes. A dataset that never served, such as a
+	// failed build or a swap that was given up on, is never kept. Defaults to
+	// 1; at most 3.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=3
+	// +kubebuilder:default=1
+	// +optional
+	Limit *int32 `json:"limit,omitempty"`
+}
+
+// DefaultHistoryLimit is how many previously served datasets a deployment keeps
+// when spec.history.limit is unset.
+const DefaultHistoryLimit = 1
+
+// LimitOrDefault is spec.history.limit, reading an unset field as
+// DefaultHistoryLimit: a reader that skips API-server defaulting (a stale cache,
+// a fake client) must keep the same datasets the defaulted field would.
+func (h HistorySpec) LimitOrDefault() int {
+	if h.Limit == nil {
+		return DefaultHistoryLimit
+	}
+	return int(*h.Limit)
+}
+
 // OSRMDeploymentSpec defines the desired state of OSRMDeployment
 type OSRMDeploymentSpec struct {
 	// Dataset identifies the dataset to build and serve.
@@ -338,6 +369,16 @@ type OSRMDeploymentSpec struct {
 	// +kubebuilder:default={}
 	// +optional
 	Serving ServingSpec `json:"serving,omitempty"`
+
+	// Defaults to an empty object so the limit inside it always has its default
+	// value.
+
+	// History keeps previously served datasets so a rollback needs no rebuild.
+	// To roll back, set spec.dataset back to the values of an entry in
+	// status.history. Defaults to keeping one.
+	// +kubebuilder:default={}
+	// +optional
+	History HistorySpec `json:"history,omitempty"`
 
 	// Storage defines the storage configuration used for both the dataset build
 	// and the per-pod serving volumes.
@@ -368,6 +409,32 @@ type ServedStatus struct {
 	// the effective value, which lags spec.dataset.algorithm through a swap.
 	// +optional
 	Algorithm string `json:"algorithm,omitempty"`
+}
+
+// PreviousDataset is a dataset the deployment served before and still keeps.
+// Setting spec.dataset back to the values that built it swaps back to it with
+// no rebuild.
+type PreviousDataset struct {
+	// Dataset is the name of the kept OSRMDataset.
+	// +required
+	Dataset string `json:"dataset"`
+
+	// SourceDate is the kept dataset's sourceDate (YYMMDD).
+	// +optional
+	SourceDate string `json:"sourceDate,omitempty"`
+
+	// BackendVersion is the engine version the kept dataset was compiled with.
+	// +optional
+	BackendVersion string `json:"backendVersion,omitempty"`
+
+	// Algorithm is the routing algorithm the kept dataset was compiled for.
+	// +optional
+	Algorithm string `json:"algorithm,omitempty"`
+
+	// ServedUntil is when a completed swap moved the serving pods off this
+	// dataset.
+	// +required
+	ServedUntil metav1.Time `json:"servedUntil"`
 }
 
 // UpgradeStatus is the controller's bookkeeping for upstream tracking. It is
@@ -463,6 +530,16 @@ type OSRMDeploymentStatus struct {
 	// check timestamps. Absent while pinned.
 	// +optional
 	Upgrade UpgradeStatus `json:"upgrade,omitzero"`
+
+	// History lists the previously served datasets that are kept, the most
+	// recently served first, at most spec.history.limit of them. Each one can be
+	// rolled back to without a rebuild: set spec.dataset back to its values. The
+	// build settings in spec.dataset.job are part of what identifies a dataset
+	// too, so they must also be what they were when it was built; the kept
+	// OSRMDataset named by an entry holds them in its spec.job.
+	// +listType=atomic
+	// +optional
+	History []PreviousDataset `json:"history,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -492,6 +569,9 @@ type OSRMDeploymentStatus struct {
 // deployments with a schedule.
 // +kubebuilder:printcolumn:name="Tracking",type=string,priority=1,JSONPath=`.status.conditions[?(@.type=="UpstreamTracking")].reason`
 // +kubebuilder:printcolumn:name="NextCheck",type=string,priority=1,JSONPath=`.status.upgrade.nextCheckTime`
+// Previous is the date of the newest kept dataset, the one a rollback most often goes
+// back to. Behind -o wide, beside the other bookkeeping columns.
+// +kubebuilder:printcolumn:name="Previous",type=string,priority=1,JSONPath=`.status.history[0].sourceDate`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 53",message="metadata.name must be at most 53 characters: it feeds label values and child resource names"
 

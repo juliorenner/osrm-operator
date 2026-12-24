@@ -50,6 +50,10 @@ spec:
       name: NextCheck
       priority: 1
       type: string
+    - jsonPath: .status.history[0].sourceDate
+      name: Previous
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -293,6 +297,27 @@ spec:
                 required:
                 - backendVersion
                 - region
+                type: object
+              history:
+                default: {}
+                description: |-
+                  History keeps previously served datasets so a rollback needs no rebuild.
+                  To roll back, set spec.dataset back to the values of an entry in
+                  status.history. Defaults to keeping one.
+                properties:
+                  limit:
+                    default: 1
+                    description: |-
+                      Limit is how many previously served datasets to keep, the most recently
+                      served first. Each kept dataset holds one snapshot of the compiled data,
+                      so the storage cost grows with the limit. 0 deletes a dataset as soon as
+                      a swap away from it completes. A dataset that never served, such as a
+                      failed build or a swap that was given up on, is never kept. Defaults to
+                      1; at most 3.
+                    format: int32
+                    maximum: 3
+                    minimum: 0
+                    type: integer
                 type: object
               serving:
                 default: {}
@@ -1710,6 +1735,46 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              history:
+                description: |-
+                  History lists the previously served datasets that are kept, the most
+                  recently served first, at most spec.history.limit of them. Each one can be
+                  rolled back to without a rebuild: set spec.dataset back to its values. The
+                  build settings in spec.dataset.job are part of what identifies a dataset
+                  too, so they must also be what they were when it was built; the kept
+                  OSRMDataset named by an entry holds them in its spec.job.
+                items:
+                  description: |-
+                    PreviousDataset is a dataset the deployment served before and still keeps.
+                    Setting spec.dataset back to the values that built it swaps back to it with
+                    no rebuild.
+                  properties:
+                    algorithm:
+                      description: Algorithm is the routing algorithm the kept dataset
+                        was compiled for.
+                      type: string
+                    backendVersion:
+                      description: BackendVersion is the engine version the kept dataset
+                        was compiled with.
+                      type: string
+                    dataset:
+                      description: Dataset is the name of the kept OSRMDataset.
+                      type: string
+                    servedUntil:
+                      description: |-
+                        ServedUntil is when a completed swap moved the serving pods off this
+                        dataset.
+                      format: date-time
+                      type: string
+                    sourceDate:
+                      description: SourceDate is the kept dataset's sourceDate (YYMMDD).
+                      type: string
+                  required:
+                  - dataset
+                  - servedUntil
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               observedGeneration:
                 description: |-
                   observedGeneration is the .metadata.generation the controller last reconciled.

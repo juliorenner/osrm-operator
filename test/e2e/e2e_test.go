@@ -472,7 +472,7 @@ var _ = Describe("Manager", Ordered, func() {
 			}, 5*time.Minute, 10*time.Second).Should(Succeed())
 		})
 
-		It("should swap to a second dataset and collect the superseded one", func() {
+		It("should swap to a second dataset and keep the superseded one for rollback", func() {
 			By("recording the dataset currently served")
 			servedBefore, err := utils.Run(exec.Command("kubectl", "get", "osrmdeployment", deploymentName,
 				"-n", buildNamespace, "-o", "jsonpath={.status.served.dataset}"))
@@ -494,12 +494,15 @@ var _ = Describe("Manager", Ordered, func() {
 				g.Expect(served).To(Equal(previousDate), "the pods still serve the old date")
 			}, buildTimeout, 5*time.Second).Should(Succeed())
 
-			By("verifying the superseded dataset was collected")
+			By("verifying the superseded dataset is kept and listed in the history")
 			Eventually(func(g Gomega) {
 				out := kubectlOut(g, "get", "osrmdataset", "-n", buildNamespace,
 					"-o", "jsonpath={.items[*].metadata.name}")
-				g.Expect(out).NotTo(ContainSubstring(servedBefore),
-					"the superseded dataset was not garbage-collected")
+				g.Expect(out).To(ContainSubstring(servedBefore),
+					"the superseded dataset was deleted, so a rollback would rebuild it")
+				kept := kubectlOut(g, "get", "osrmdeployment", deploymentName, "-n", buildNamespace,
+					"-o", "jsonpath={.status.history[0].dataset}")
+				g.Expect(kept).To(Equal(servedBefore), "status.history does not list the superseded dataset")
 			}, 5*time.Minute, 5*time.Second).Should(Succeed())
 
 			By("asking the swapped pods for a route")
@@ -524,6 +527,48 @@ var _ = Describe("Manager", Ordered, func() {
 			Expect(metricsOutput).To(MatchRegexp(
 				`(?m)^osrm_deployment_swaps_total\{name="%s",namespace="%s",result="completed"\} 1$`,
 				deploymentName, buildNamespace), "the swap was not counted exactly once")
+		})
+
+		// Runs after the metrics spec, so the swap count above stays one.
+		It("should roll back to the kept dataset without a rebuild", func() {
+			jobsBefore, err := utils.Run(exec.Command("kubectl", "get", "jobs", "-n", buildNamespace,
+				"-o", "jsonpath={.items[*].metadata.name}"))
+			Expect(err).NotTo(HaveOccurred())
+			datasetsBefore, err := utils.Run(exec.Command("kubectl", "get", "osrmdataset", "-n", buildNamespace,
+				"-o", "jsonpath={.items[*].metadata.name}"))
+			Expect(err).NotTo(HaveOccurred())
+			servedBefore, err := utils.Run(exec.Command("kubectl", "get", "osrmdeployment", deploymentName,
+				"-n", buildNamespace, "-o", "jsonpath={.status.served.dataset}"))
+			Expect(err).NotTo(HaveOccurred())
+
+			By("setting the date back to the kept dataset's")
+			_, err = utils.Run(exec.Command("kubectl", "patch", "osrmdeployment", deploymentName,
+				"-n", buildNamespace, "--type=merge",
+				"-p", fmt.Sprintf(`{"spec":{"dataset":{"sourceDate":%q}}}`, latestDate)))
+			Expect(err).NotTo(HaveOccurred(), "Failed to patch the sourceDate")
+
+			By("waiting for the swap back to complete")
+			Eventually(func(g Gomega) {
+				g.Expect(conditionReason(g, buildNamespace, "osrmdeployment", deploymentName,
+					"DatasetUpToDate")).To(Equal("UpToDate"), "the rollback did not complete")
+				served := kubectlOut(g, "get", "osrmdeployment", deploymentName, "-n", buildNamespace,
+					"-o", "jsonpath={.status.served.sourceDate}")
+				g.Expect(served).To(Equal(latestDate), "the pods still serve the date rolled back from")
+			}, 5*time.Minute, 5*time.Second).Should(Succeed())
+
+			By("verifying no dataset and no compile Job were created, and the swapped-off dataset is kept")
+			Expect(utils.Run(exec.Command("kubectl", "get", "jobs", "-n", buildNamespace,
+				"-o", "jsonpath={.items[*].metadata.name}"))).To(Equal(jobsBefore), "a rollback started a build")
+			Expect(utils.Run(exec.Command("kubectl", "get", "osrmdataset", "-n", buildNamespace,
+				"-o", "jsonpath={.items[*].metadata.name}"))).To(Equal(datasetsBefore), "a rollback changed the datasets")
+			Expect(utils.Run(exec.Command("kubectl", "get", "osrmdeployment", deploymentName, "-n", buildNamespace,
+				"-o", "jsonpath={.status.history[0].dataset}"))).To(Equal(servedBefore),
+				"the dataset rolled away from is not the kept one")
+
+			By("asking the rolled-back pods for a route")
+			Eventually(func(g Gomega) {
+				g.Expect(routeResponse(buildNamespace, deploymentName)).To(ContainSubstring(`"code":"Ok"`))
+			}, 5*time.Minute, 10*time.Second).Should(Succeed())
 		})
 	})
 })

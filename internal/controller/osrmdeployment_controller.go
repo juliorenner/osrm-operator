@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	runtimecontroller "sigs.k8s.io/controller-runtime/pkg/controller"
@@ -53,6 +54,8 @@ type OSRMDeploymentReconciler struct {
 	UpgradeHandler *upgrade.UpgradeHandler
 	Recorder       events.EventRecorder
 	Metrics        *metrics.Observer
+	// Clock stamps when a swap moved the serving pods off a dataset.
+	Clock clock.PassiveClock
 }
 
 type OSRMDeploymentEvent string
@@ -93,7 +96,7 @@ const (
 // the controller can update the owner's finalizers subresource. See ADR-0006.
 // +kubebuilder:rbac:groups=osrm.juliorenner,resources=osrmdeployments/finalizers,verbs=update
 // osrmdatasets delete: garbage collection removes owned datasets outside the
-// served/target keep-set once the serving rollout is observed complete; each delete
+// served/target/history keep-set once the serving rollout is observed complete; each delete
 // cascades the dataset's compile Job and VolumeSnapshot via owner references
 // (ADR-0009). The autoscaler and the disruption budget below are the only other
 // kinds the controller deletes, each when its spec field goes away. See ADR-0006.
@@ -420,9 +423,12 @@ func classifyServingReady(deploy *appsv1.Deployment, served *osrmv1alpha1.OSRMDa
 // recordServed flips the served* status fields (plus the service name) to the dataset
 // a completed rollout serves — its single writer, and only called on completion, so
 // they never mix the new dataset's name with the old dataset's metadata while a
-// retargeted dataset is still building or rolling out.
+// retargeted dataset is still building or rolling out. The dataset a swap moved off
+// goes into the history first, while status still names it.
 func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment,
 	ds *osrmv1alpha1.OSRMDataset) {
+	dep.Status.History = dataset.HistoryAfterServing(dep.Status.History, dep.Status.Served, ds.Name,
+		metav1.NewTime(r.Clock.Now()))
 	dep.Status.Served.Dataset = ds.Name
 	dep.Status.Served.SourceDate = ds.Spec.SourceDate
 	dep.Status.Served.BackendVersion = ds.Spec.BackendVersion
@@ -573,24 +579,26 @@ func (r *OSRMDeploymentReconciler) setUpstreamTracking(dep *osrmv1alpha1.OSRMDep
 }
 
 // collectDatasetGarbage deletes the owned datasets this deployment no longer needs
-// (see dataset.SupersededDatasets for the rules). Finished datasets are only released
-// once the target is served (DatasetUpToDate is True) and the live Deployment has
-// finished rolling out the template step 3 applied. The name match alone is not
-// enough: a swap given up on mid-rollout makes the target the served dataset again
-// while pods of the abandoned target are still running or restoring from its
-// snapshot. The trade-off is deliberate: while the Deployment has not settled (a
-// replica that stays unavailable, say), superseded datasets and their snapshots are
-// kept, with no upper bound. The check is the same rollout-complete rule that records
-// the served dataset, and it can only delay a delete, never cause one. A failure is
-// reported as a warning event and returned so the pass backs off and retries.
+// (see dataset.SupersededDatasets for the rules) and records the history it kept.
+// Finished datasets are only released once the target is served (DatasetUpToDate is
+// True) and the live Deployment has finished rolling out the template step 3 applied.
+// The name match alone is not enough: a swap given up on mid-rollout makes the target
+// the served dataset again while pods of the abandoned target are still running or
+// restoring from its snapshot. The trade-off is deliberate: while the Deployment has
+// not settled (a replica that stays unavailable, say), superseded datasets and their
+// snapshots are kept, with no upper bound. The check is the same rollout-complete rule
+// that records the served dataset, and it can only delay a delete, never cause one. A
+// failure is reported as a warning event and returned so the pass backs off and
+// retries.
 func (r *OSRMDeploymentReconciler) collectDatasetGarbage(ctx context.Context,
 	dep *osrmv1alpha1.OSRMDeployment, live *appsv1.Deployment) error {
 	upToDate := meta.IsStatusConditionTrue(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
 	targetServed := upToDate && serving.RolloutComplete(live)
-	deleted, err := r.DatasetHandler.CollectGarbage(ctx, dep, targetServed)
+	garbage, err := r.DatasetHandler.CollectGarbage(ctx, dep, targetServed)
+	dep.Status.History = garbage.History
 
 	logger := logf.FromContext(ctx)
-	for _, ds := range deleted {
+	for _, ds := range garbage.Deleted {
 		// An unfinished dataset was still compiling: deleting it cancelled that build.
 		if meta.IsStatusConditionTrue(ds.Status.Conditions, string(osrmv1alpha1.ConditionFinished)) {
 			logger.Info("Deleted superseded OSRMDataset", "dataset", ds.Name)

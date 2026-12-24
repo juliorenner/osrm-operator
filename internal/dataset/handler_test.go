@@ -49,7 +49,7 @@ func newDeployment() *osrmv1alpha1.OSRMDeployment {
 			Dataset: osrmv1alpha1.DatasetSpec{
 				Region:         "europe/croatia",
 				Profile:        "car",
-				BackendVersion: "v6.0.0",
+				BackendVersion: testBackendVersion,
 				SourceDate:     "260713",
 			},
 			Storage: osrmv1alpha1.StorageSpec{
@@ -402,11 +402,14 @@ const (
 	abandonedDatasetName = "dep-abandoned"
 	servedDatasetName    = "dep-served"
 	failedDatasetName    = "dep-failed"
+	keptDatasetName      = "dep-kept"
+	goneDatasetName      = "dep-gone"
 )
 
 // gcFixture is the owned-dataset population GC judges: the target (unfinished), an
 // abandoned build (unfinished, not the target), the previously served dataset
-// (finished) and a terminally failed generation (finished without Ready).
+// (finished), a terminally failed generation (finished without Ready) and an older
+// served dataset the history keeps (finished).
 func gcFixture(t *testing.T, dep *osrmv1alpha1.OSRMDeployment) (list []osrmv1alpha1.OSRMDataset,
 	targetName string) {
 	t.Helper()
@@ -418,7 +421,15 @@ func gcFixture(t *testing.T, dep *osrmv1alpha1.OSRMDeployment) (list []osrmv1alp
 		osrmv1alpha1.ConditionFinished, metav1.ConditionTrue)
 	failed := withCondition(ownedDatasetNamed(t, dep, failedDatasetName),
 		osrmv1alpha1.ConditionFinished, metav1.ConditionTrue)
-	return []osrmv1alpha1.OSRMDataset{*target, *abandoned, *served, *failed}, targetName
+	kept := withCondition(withCondition(ownedDatasetNamed(t, dep, keptDatasetName),
+		osrmv1alpha1.ConditionReady, metav1.ConditionTrue),
+		osrmv1alpha1.ConditionFinished, metav1.ConditionTrue)
+	return []osrmv1alpha1.OSRMDataset{*target, *abandoned, *served, *failed, *kept}, targetName
+}
+
+// keptHistory is the history entry that keeps gcFixture's kept dataset.
+func keptHistory() []osrmv1alpha1.PreviousDataset {
+	return []osrmv1alpha1.PreviousDataset{{Dataset: keptDatasetName, SourceDate: "260601"}}
 }
 
 func namesOf(list []*osrmv1alpha1.OSRMDataset) []string {
@@ -434,13 +445,18 @@ func TestSupersededDatasets(t *testing.T) {
 
 	// Rule 1: the abandoned build and the failed build go; a built dataset waits for
 	// the target, because it may be the one serving.
-	if got := namesOf(SupersededDatasets(list, targetName, false)); !reflect.DeepEqual(got, []string{abandonedDatasetName, failedDatasetName}) {
+	if got := namesOf(SupersededDatasets(list, targetName, false, nil)); !reflect.DeepEqual(got, []string{abandonedDatasetName, failedDatasetName}) {
 		t.Errorf("target not served: superseded = %v, want the abandoned and the failed builds", got)
 	}
 	// Rule 2: once the target is served, every non-target dataset goes.
-	want := []string{abandonedDatasetName, servedDatasetName, failedDatasetName}
-	if got := namesOf(SupersededDatasets(list, targetName, true)); !reflect.DeepEqual(got, want) {
+	want := []string{abandonedDatasetName, servedDatasetName, failedDatasetName, keptDatasetName}
+	if got := namesOf(SupersededDatasets(list, targetName, true, nil)); !reflect.DeepEqual(got, want) {
 		t.Errorf("target served: superseded = %v, want %v", got, want)
+	}
+	// A dataset the history keeps is never selected.
+	want = []string{abandonedDatasetName, servedDatasetName, failedDatasetName}
+	if got := namesOf(SupersededDatasets(list, targetName, true, keptHistory())); !reflect.DeepEqual(got, want) {
+		t.Errorf("target served, history kept: superseded = %v, want %v", got, want)
 	}
 }
 
@@ -463,16 +479,21 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 		objs = append(objs, &list[i])
 	}
 	h := setup(t, objs...)
+	dep.Status.History = append(keptHistory(), osrmv1alpha1.PreviousDataset{Dataset: goneDatasetName})
 
-	deleted, err := h.CollectGarbage(context.Background(), dep, false)
+	garbage, err := h.CollectGarbage(context.Background(), dep, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := namesOf(deleted); !reflect.DeepEqual(got, []string{abandonedDatasetName, failedDatasetName}) {
+	if got := namesOf(garbage.Deleted); !reflect.DeepEqual(got, []string{abandonedDatasetName, failedDatasetName}) {
 		t.Errorf("deleted = %v, want the abandoned and the failed builds reported back", got)
+	}
+	if got := historyNames(garbage.History); !reflect.DeepEqual(got, []string{keptDatasetName}) {
+		t.Errorf("history = %v, want only the entry whose dataset still exists", got)
 	}
 	for name, want := range map[string]bool{
 		targetName: true, abandonedDatasetName: false, servedDatasetName: true, failedDatasetName: false,
+		keptDatasetName: true,
 	} {
 		if got := datasetExists(t, h, dep.Namespace, name); got != want {
 			t.Errorf("after GC with target unserved, %q exists = %v, want %v", name, got, want)
@@ -483,7 +504,7 @@ func TestCollectGarbageDeletesSupersededDatasets(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	for name, want := range map[string]bool{
-		targetName: true, servedDatasetName: false,
+		targetName: true, servedDatasetName: false, keptDatasetName: true,
 	} {
 		if got := datasetExists(t, h, dep.Namespace, name); got != want {
 			t.Errorf("after GC with target served, %q exists = %v, want %v", name, got, want)
@@ -499,12 +520,12 @@ func TestCollectGarbageIgnoresUncontrolledDataset(t *testing.T) {
 	foreign.OwnerReferences = nil
 	h := setup(t, dep, foreign)
 
-	deleted, err := h.CollectGarbage(context.Background(), dep, true)
+	garbage, err := h.CollectGarbage(context.Background(), dep, true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(deleted) != 0 {
-		t.Errorf("deleted = %v, want nothing", namesOf(deleted))
+	if len(garbage.Deleted) != 0 {
+		t.Errorf("deleted = %v, want nothing", namesOf(garbage.Deleted))
 	}
 	if !datasetExists(t, h, dep.Namespace, foreign.Name) {
 		t.Error("the uncontrolled dataset must survive")
@@ -529,6 +550,54 @@ func TestCollectGarbageWrapsDeleteFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `garbage-collecting dataset "dep-abandoned"`) {
 		t.Errorf("error %q must name the dataset it failed to collect", err)
+	}
+}
+
+// A failed delete does not hide what the list showed: the history it returns is
+// already pruned of the entry whose dataset is gone.
+func TestCollectGarbageReportsHistoryWhenADeleteFails(t *testing.T) {
+	dep := newDeployment()
+	list, _ := gcFixture(t, dep)
+	objs := make([]client.Object, 0, 1+len(list))
+	objs = append(objs, dep)
+	for i := range list {
+		objs = append(objs, &list[i])
+	}
+	dep.Status.History = append(keptHistory(), osrmv1alpha1.PreviousDataset{Dataset: goneDatasetName})
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+				return errors.New("boom")
+			},
+		}).Build()
+
+	garbage, err := New(c, buildScheme(t)).CollectGarbage(context.Background(), dep, true)
+	if err == nil {
+		t.Fatal("expected the delete failure")
+	}
+	if got := historyNames(garbage.History); !reflect.DeepEqual(got, []string{keptDatasetName}) {
+		t.Errorf("history = %v, want the pruned history even though a delete failed", got)
+	}
+}
+
+// When the datasets cannot be listed nothing is known about them, so the history
+// returned is the one status already holds.
+func TestCollectGarbageKeepsHistoryWhenListingFails(t *testing.T) {
+	dep := newDeployment()
+	dep.Status.History = append(keptHistory(), osrmv1alpha1.PreviousDataset{Dataset: goneDatasetName})
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(dep).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				return errors.New("boom")
+			},
+		}).Build()
+
+	garbage, err := New(c, buildScheme(t)).CollectGarbage(context.Background(), dep, true)
+	if err == nil {
+		t.Fatal("expected the list failure")
+	}
+	if !reflect.DeepEqual(garbage.History, dep.Status.History) {
+		t.Errorf("history = %+v, want status.history unchanged %+v", garbage.History, dep.Status.History)
 	}
 }
 

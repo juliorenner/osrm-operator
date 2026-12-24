@@ -139,6 +139,37 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(deployment.Spec.Serving.LoadMode).To(Equal(osrmv1alpha1.LoadModeHeap))
 		})
 
+		It("should default spec.history.limit to 1", func() {
+			deployment := newDeployment("defaulted-history")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: deployment.Name, Namespace: deployment.Namespace},
+				deployment)).To(Succeed())
+			Expect(deployment.Spec.History.Limit).To(HaveValue(BeEquivalentTo(osrmv1alpha1.DefaultHistoryLimit)))
+		})
+
+		It("should accept a history limit from 0 to 3 and reject one outside it", func() {
+			for _, limit := range []int32{-1, 4} {
+				deployment := newDeployment(fmt.Sprintf("bad-history-%d", limit+1))
+				deployment.Spec.History.Limit = ptr.To(limit)
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "limit %d", limit)
+				Expect(err.Error()).To(ContainSubstring("spec.history.limit"))
+			}
+
+			deployment := newDeployment("history-limit-edit")
+			deployment.Spec.History.Limit = ptr.To[int32](0)
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+			deployment.Spec.History.Limit = ptr.To[int32](3)
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
 		It("should accept updating spec.dataset.algorithm and spec.serving.loadMode", func() {
 			// Both are edits, not identity: the algorithm rebuilds and swaps, the
 			// load mode rolls in place — neither needs a recreate.
