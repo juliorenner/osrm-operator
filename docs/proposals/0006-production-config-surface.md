@@ -1284,3 +1284,17 @@ times with its `Owns(...)` removed and failed 20/20.
   not the binding constraint, and the floor is worth declaring explicitly rather than inferring.
 
 Status stays **Provisional** until the stack merges and those questions are settled.
+
+## Amendment (2026-12-24): `replicas` may be 0
+
+[Proposal 0009](./0009-scale-to-zero.md) refines two rows of the validation table above. The rest
+of this proposal stands.
+
+| Field | Was | Now |
+| --- | --- | --- |
+| `spec.serving.replicas` | minimum 1; `0` rejected | minimum 0. `0` scales the deployment to zero: no pods, every dataset kept |
+| the budget must leave room to evict | the `minAvailable` rules apply at every floor F | the two `minAvailable` rules apply only when F is above 0. F is 0 only with `replicas: 0` and no `autoscaling`. The `maxUnavailable` rule is unchanged |
+
+`autoscaling.minReplicas` keeps its minimum of 1. The verification record above says
+`--replicas=0` is rejected and "scaled to zero is unreachable, so `ScalingDisabled` cannot occur".
+Both are no longer true: proposal 0009's verification record has the HPA behaviour at zero.

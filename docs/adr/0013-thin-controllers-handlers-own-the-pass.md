@@ -108,6 +108,19 @@ controller the logs and the events; it also records the metrics, in at most one 
 maps its result. See `internal/controller/osrmdeployment_controller.go` and
 `internal/controller/osrmdataset_controller.go`.
 
+## Amendment (2026-12-24): one early-return step for `replicas: 0`
+
+Proposal 0009 adds step 0 to the OSRMDeployment's `Reconcile`. When `spec.serving.replicas` is 0
+it calls `ServingHandler.ScaleToZero`, maps the result and returns; steps 1 to 5 do not run.
+
+- This is the one fork rule 1 allows. Running steps 1 to 5 at zero would mean teaching each of
+  them about zero: a swap at 0 replicas would "complete" with no pod proving the target, and
+  garbage collection could then delete the dataset that last served.
+- `ScaleToZero` is the serving handler's second entry point (rule 2). It reads its own objects
+  by name and returns an outcome. The controller maps its errors inline, with one flat switch,
+  and maps `Ready` through a classifier.
+- No other mode may fork the pass. A new mode is a value the steps read.
+
 ## References
 
 - ADR-0001 (status conventions), ADR-0002 (package layout), ADR-0012 (readability).
