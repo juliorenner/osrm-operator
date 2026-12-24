@@ -3,16 +3,17 @@
 Installs the operator: the two CRDs, RBAC, the manager Deployment and its metrics Service.
 
 It does not install the snapshot stack. The cluster needs the VolumeSnapshot CRDs, the snapshot
-controller, a snapshot-capable CSI StorageClass and a VolumeSnapshotClass first. Without the
-VolumeSnapshot CRDs the manager cannot start. The chart can create the VolumeSnapshotClass: see
-[Snapshot class](#snapshot-class).
+controller and a snapshot-capable CSI StorageClass first. It also needs a VolumeSnapshotClass,
+unless the chart creates one (see [Snapshot class](#snapshot-class)). Without the VolumeSnapshot
+CRDs the manager cannot start.
 
 ## Install
 
 Install one release per namespace. Two releases in one namespace share the leader-election
 Lease and select each other's pods, so only one would reconcile. To scope several namespaces,
 give each release its own namespace and its own `watchNamespace`; set `crd.enabled=false` on all
-but one.
+but one. The snapshot class is cluster-wide too: set `snapshotClass.create=true` on one release
+only, or give each release its own `snapshotClass.name`.
 
 ```bash
 helm install osrm-operator oci://ghcr.io/juliorenner/charts/osrm-operator --version <version> \
@@ -64,7 +65,7 @@ VolumeSnapshotClass. GKE is one. There an OSRMDataset fails with `SnapshotClassN
 `snapshotClass.create=true` makes the chart create the class. It is off by default.
 
 Set `cloud` or `driver`. With neither, or with an unknown `cloud` or `deletionPolicy`, the install
-fails with a message that names the value.
+fails with a message that names the setting. A `deletionPolicy` set to `null` means `Delete`.
 
 | `cloud` | CSI driver |
 | --- | --- |
@@ -94,9 +95,13 @@ snapshotClass:
   deletionPolicy: Delete
 ```
 
-`helm uninstall` keeps the class while `crd.keep` is `true` (the default), like the CRDs: the
-VolumeSnapshots outlive the release and still name the class. Delete it by hand after the
-snapshots: `kubectl delete volumesnapshotclass osrm-snapshots`.
+`helm uninstall` keeps the class whenever the CRDs outlive the release: `crd.keep` is `true` (the
+default) or `crd.enabled` is `false`. The VolumeSnapshots outlive it too and still name the class.
+Delete it by hand after the snapshots: `kubectl delete volumesnapshotclass <snapshotClass.name>`.
+
+A kept class is also left behind when an upgrade turns `create` off or changes `name`. It stays
+the default class if it was one. Only a release with the same name and namespace takes a kept
+class back; any other release fails to install it, as the name is taken.
 
 ## What the chart installs
 
@@ -132,8 +137,8 @@ It does not describe every value.
 
 - `helm upgrade` applies CRD changes: the CRDs are templates, not files under `crds/`.
 - `helm uninstall` removes everything the chart created except the CRDs and the snapshot class
-  (`crd.keep`). The CRs and
-  the OSRM workloads they own keep running, unreconciled, until you reinstall.
+  (`crd.keep`). The CRs and the OSRM workloads they own keep running, unreconciled, until you
+  reinstall.
 - One namespaced object outlives the release: the leader-election Lease
   `e9cbfc72.juliorenner`. The manager creates it at runtime, so Helm does not own it. Delete the
   release namespace to remove it.

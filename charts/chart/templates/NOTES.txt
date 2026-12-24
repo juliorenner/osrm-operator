@@ -31,6 +31,12 @@ The manager reconciles OSRM resources in every namespace.
 Prerequisite: the cluster needs the VolumeSnapshot CRDs, the snapshot controller, a
 snapshot-capable CSI StorageClass and a VolumeSnapshotClass. Without the VolumeSnapshot
 CRDs the manager cannot start.
+{{- if .Values.snapshotClass.create }}
+This release creates the VolumeSnapshotClass {{ .Values.snapshotClass.name }}. Set
+spec.storage.snapshotClassName to it{{ if not .Values.snapshotClass.default }}, or set snapshotClass.default=true{{ end }}.
+{{- else }}
+The chart can create the VolumeSnapshotClass: set snapshotClass.create=true.
+{{- end }}
 
 To verify the installation:
 
