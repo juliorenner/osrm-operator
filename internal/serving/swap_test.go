@@ -125,11 +125,11 @@ func TestDecideSwap(t *testing.T) {
 	zeroUpdated.UpdatedReplicas = 0
 	notYetAPodOnTarget := liveDeployment(t, dep, target, zeroUpdated)
 	suppressed := withSwapFailed(newDeployment())
-	atZero := newDeployment()
-	atZero.Spec.Serving.Replicas = ptr.To(int32(0))
-	targetAtZero := builtDatasetNamed(atZero, dataset.GetTargetDatasetName(atZero))
-	servedAtZero := builtDatasetNamed(atZero, servedDatasetName)
-	onTargetAtZero := liveDeployment(t, atZero, targetAtZero, incompleteRollout)
+	rearmed := withSwapFailed(newDeployment())
+	rearmed.Generation++
+	scaledToZero := withSwapFailed(newDeployment())
+	scaledToZero.Generation++
+	scaledToZero.Spec.Serving.Replicas = ptr.To(int32(0))
 
 	for _, tc := range []struct {
 		name           string
@@ -159,13 +159,10 @@ func TestDecideSwap(t *testing.T) {
 			dep, served, target, stalledOnServed, target, SwapProceeding, ""},
 		{"a timeout with no pod for the new template yet is not a stall",
 			dep, served, target, notYetAPodOnTarget, target, SwapProceeding, ""},
-		{"at zero a ready target is applied",
-			atZero, servedAtZero, targetAtZero, liveDeployment(t, atZero, servedAtZero, completeRollout),
-			targetAtZero, SwapProceeding, ""},
-		{"at zero a swap under way keeps the target",
-			atZero, servedAtZero, targetAtZero, onTargetAtZero, targetAtZero, SwapProceeding, ""},
-		{"at zero with no servable target the served dataset is kept",
-			atZero, servedAtZero, nil, nil, servedAtZero, SwapBlocked, ""},
+		{"a spec edit re-arms a persisted SwapFailed",
+			rearmed, served, target, liveOnServed, target, SwapProceeding, ""},
+		{"a scale to zero does not re-arm a persisted SwapFailed",
+			scaledToZero, served, target, liveOnServed, served, SwapFailed, ""},
 		{"no live Deployment proceeds",
 			dep, served, target, nil, target, SwapProceeding, ""},
 		{"served is already the target",

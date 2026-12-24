@@ -5221,8 +5221,8 @@ func markBuilt(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment, 
 
 // Scaling a serving deployment to zero applies the serving Deployment at zero on the
 // dataset it serves. Ready says ScaledToZero in that same pass, while the pod may
-// still be stopping; every dataset, the history and DatasetUpToDate stay as they
-// are.
+// still be stopping; every dataset and the history stay as they are, and
+// DatasetUpToDate stays True, its message saying the dataset serves above 0.
 func TestDeployAtZeroKeepsTheServedDataset(t *testing.T) {
 	dep, servedDS, live := servedFixture()
 	previousDS := builtDatasetForDate(dep, "260601")
@@ -5583,4 +5583,54 @@ func TestDeployAtZeroAfterTheServedDatasetWasDeleted(t *testing.T) {
 	assertDatasetExists(t, c, servedDS)
 	assertServingReplicas(t, c, dep, 1)
 	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDatasetNotReady)
+}
+
+// A scale to zero is not a retry: a swap given up on stays given up on at zero,
+// although the scale moved the generation. The template stays on the served
+// dataset, so the scale-up does not start every pod on the failed one. The
+// scale-up is the retry: it applies the target with the count, a template change
+// the Deployment controller tracks against its progress deadline as on any swap.
+func TestDeployAtZeroKeepsAFailedSwap(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	targetDS := builtDataset(dep)
+	markSwapFailed(dep)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, targetDS, live)
+	r := newDeployReconciler(c, s, rec)
+
+	scaleTo(t, c, dep, 0)
+	mustReconcile(t, r, dep, "pass at zero")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertServingReplicas(t, c, dep, 0)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+	assertScaledToZeroReady(t, c, dep)
+	assertDatasetExists(t, c, servedDS)
+	assertDatasetExists(t, c, targetDS)
+
+	scaleTo(t, c, dep, 2)
+	mustReconcile(t, r, dep, "pass after the scale-up")
+	assertTemplateRestoresFrom(t, c, dep, targetDS)
+	assertServingReplicas(t, c, dep, 2)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+}
+
+// An edit at zero that moves the target is a new target, not the failed one: it
+// builds, then takes the template at zero as any edit does.
+func TestDeployAtZeroAnEditPastAFailedSwapProceeds(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	failedDS := builtDataset(dep)
+	markSwapFailed(dep)
+	atZero(dep)
+	c, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, live)
+	r := newDeployReconciler(c, s, rec)
+
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = newestDate })
+	mustReconcile(t, r, dep, "pass after the edit")
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
+	newTarget := ownedDataset(getDeploy(t, c, dep))
+	markBuilt(t, c, dep, newTarget)
+	mustReconcile(t, r, dep, "pass with the new target built")
+
+	assertTemplateRestoresFrom(t, c, dep, newTarget)
+	assertServingReplicas(t, c, dep, 0)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 }

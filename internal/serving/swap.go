@@ -37,7 +37,8 @@ type ServingOutcome struct {
 	// passes, where the persisted condition already carries the cause, and empty
 	// for every other phase.
 	FailureDetail string
-	// Served is the dataset the pods run now; nil when nothing is served yet.
+	// Served is the dataset the pods run now, or at zero the one they last ran; nil
+	// when nothing is served yet.
 	Served *osrmv1alpha1.OSRMDataset
 	// Applied is the dataset the Deployment was applied for this pass; nil when
 	// nothing was applied.
@@ -64,11 +65,12 @@ type ServingOutcome struct {
 //  1. Nothing served: apply the target. There is nothing to revert to, so a stalled
 //     first rollout is not reverted, and a persisted failure from an earlier life of
 //     the deployment does not block the first deploy.
-//  2. A persisted SwapFailed for this target and generation: keep serving, silently.
-//     Retrying would restart a rollout that was already given up on.
+//  2. A persisted SwapFailed for this target and generation, or held at zero: keep
+//     serving, silently. Retrying would restart a rollout that was already given up on.
 //  3. The live template already restores from the target and the Deployment
 //     controller gave up on that rollout: go back to the served dataset, once, and
-//     relay why.
+//     relay why. A scale-up from zero onto a template already on the target is no
+//     template change, so the Deployment reports no deadline and this never fires.
 //  4. Otherwise apply the target.
 func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.OSRMDataset,
 	live *appsv1.Deployment) (payload *osrmv1alpha1.OSRMDataset, phase SwapPhase, detail string) {
@@ -98,15 +100,18 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 // an autoscaler re-arms an abandoned swap with no human behind it. That is an accepted
 // cost of putting the autoscaler on the CR rather than on the Deployment
 // (Proposal 0006): the retried swap stalls and reverts once per progress deadline,
-// and traffic stays up throughout.
+// and traffic stays up throughout. A scale to zero re-arms nothing: the verdict holds
+// while the spec asks for 0, and the scale-up is the retry.
 //
 // Single owner of that encoding: the controller writes the condition and reads this
 // for the message it keeps.
 func PersistedSwapFailure(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
 	cond := meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
-	if cond != nil &&
-		cond.Reason == string(osrmv1alpha1.DeployReasonSwapFailed) &&
-		cond.ObservedGeneration == dep.Generation {
+	if cond == nil || cond.Reason != string(osrmv1alpha1.DeployReasonSwapFailed) {
+		return nil
+	}
+	// At zero nothing would roll out, so the scale-up would start every pod on the failed dataset.
+	if cond.ObservedGeneration == dep.Generation || dep.Spec.Serving.WantsZeroReplicas() {
 		return cond
 	}
 	return nil
