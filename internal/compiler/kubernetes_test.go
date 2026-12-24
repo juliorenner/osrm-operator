@@ -277,3 +277,20 @@ func TestBuildCompileJobScriptDropsSourceExtract(t *testing.T) {
 		t.Errorf("the source extract must be deleted only after preprocessing succeeded:\n%s", script)
 	}
 }
+
+// The snapshot is cut as soon as the Job completes, while the build volume is still
+// mounted, so the script must flush the volume as its last command: a Job that
+// completed then means the compiled files are on the disk, not only in the node's
+// memory. Both algorithm branches end at esac, so a flush after it covers both.
+func TestBuildCompileJobScriptFlushesTheVolumeLast(t *testing.T) {
+	script := compileContainerOf(t, newOSRMDataset()).Command[2]
+
+	flush := "sync -f " + dataMountPath
+	lines := strings.Split(strings.TrimSpace(script), "\n")
+	if last := strings.TrimSpace(lines[len(lines)-1]); last != flush {
+		t.Errorf("last command = %q, want %q:\n%s", last, flush, script)
+	}
+	if strings.Index(script, flush) < strings.Index(script, `rm -f "${PBF}"`) {
+		t.Errorf("the flush must come after the source extract is deleted:\n%s", script)
+	}
+}
