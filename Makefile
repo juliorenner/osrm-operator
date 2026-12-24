@@ -168,6 +168,10 @@ render-chart: helm-bin ## Render the Helm chart (cluster-wide, watchNamespace, e
 		--set rbac.helpers.enabled=true --set networkPolicy.enabled=true --set prometheus.enabled=true \
 		--set snapshotClass.create=true --set snapshotClass.cloud=gcp \
 		> dist/chart-rendered/all-options.yaml
+	"$(HELM)" template $(HELM_RELEASE) $(HELM_CHART_DIR) --namespace $(HELM_NAMESPACE) \
+		--set snapshotClass.create=true --set snapshotClass.driver=hostpath.csi.k8s.io \
+		--set snapshotClass.parameters.encrypted=true --set snapshotClass.parameters.iops=3000 \
+		> dist/chart-rendered/snapshot-class-driver.yaml
 
 .PHONY: trivy-scan
 trivy-scan: ## Scan Go dependencies (and for leaked secrets) with Trivy; fails on fixable vulns. Expects trivy on PATH (CI uses trivy-action; see go-gates.yml).

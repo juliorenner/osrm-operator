@@ -46,7 +46,7 @@
           "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
         },
         "driver": {
-          "description": "Any CSI driver name. Overrides cloud when set.",
+          "description": "Any CSI driver name. When set, it is used instead of the driver from cloud.",
           "type": "string",
           "pattern": "^\\S*$"
         },
@@ -60,7 +60,7 @@
           }
         },
         "cloud": {
-          "description": "Picks the CSI driver: gcp, aws or azure. A non-empty driver overrides it.",
+          "description": "Picks the CSI driver: gcp, aws or azure. If set, it must be one of these, even when driver is set.",
           "type": "string",
           "enum": ["", "gcp", "aws", "azure"]
         },
