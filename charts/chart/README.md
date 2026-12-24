@@ -52,7 +52,7 @@ helm install osrm-operator ./charts/chart \
 | `certManager.enabled` | `false` | Not supported yet: the chart creates no Certificate, so leave it `false`. |
 | `snapshotClass.create` | `false` | Create a VolumeSnapshotClass. See [Snapshot class](#snapshot-class). |
 | `snapshotClass.name` | `osrm-snapshots` | The class name. Put it in `spec.storage.snapshotClassName`. |
-| `snapshotClass.cloud` | `""` | `gcp`, `aws` or `azure`: picks that cloud's disk CSI driver. It must be one of these, even when `driver` is set. |
+| `snapshotClass.cloud` | `""` | `gcp`, `aws` or `azure`: picks that cloud's disk CSI driver. If set, it must be one of these, even when `driver` is set. |
 | `snapshotClass.driver` | `""` | Any CSI driver name. When set, it is used instead of the driver from `cloud`. |
 | `snapshotClass.deletionPolicy` | `Delete` | `Delete` or `Retain`: what happens to the stored snapshot when its VolumeSnapshot is deleted. |
 | `snapshotClass.default` | `false` | Make it the cluster's default VolumeSnapshotClass. |

@@ -188,7 +188,7 @@ networkPolicy:
 snapshotClass:
   create: false
   name: osrm-snapshots
-  # gcp, aws or azure: picks that cloud's disk CSI driver. It must be one of these, even when driver is set.
+  # gcp, aws or azure: picks that cloud's disk CSI driver. If set, it must be one of these, even when driver is set.
   cloud: ""
   # Any CSI driver name, for other clouds, on-prem or Kind.
   # When set, it is used instead of the driver from cloud.
