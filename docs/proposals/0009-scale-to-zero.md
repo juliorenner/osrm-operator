@@ -26,8 +26,8 @@
 - **No scheduled upstream check at zero.** A slot that came due at zero is checked on the first
   pass above zero.
 - **Ready is True** with the new reason `ScaledToZero`, reported as soon as the Deployment is at 0.
-- **No new field, RBAC verb, event or finalizer.** The amendment below adds one status field,
-  `status.swapFailedDataset`.
+- **No new RBAC verb, event or finalizer.** The first design added no field either; the amendment
+  below adds one status field, `status.swapFailedDataset`.
 
 ## Motivation
 
@@ -78,7 +78,7 @@ Each rule sits in the function that already owns its concern. "Pinned by" names 
 | 6 | Builds go on at zero: a running build finishes, a spec edit (date, engine, algorithm) builds at once, a new CR builds its first dataset | the normal step 2 | `TestDeployAtZeroAnEditBuildsItsDataset`, `TestDeployAtZeroAnEngineEditBuildsWithoutACheck`, `TestDeployCreatedAtZeroBuildsThenWaits` |
 | 7 | GC never selects the target, `status.served` or the dataset applied this pass (the template's). A Deployment applied at 0 releases the other built datasets: no pod exists or will start. So at zero at most three are kept beside the history: the served one, the template's, and a target still building | `dataset.SupersededDatasets`, `serving.OtherDatasetsUnused` | `TestSupersededDatasets`, `TestCollectGarbageKeepsTheDatasetsInUse`, `TestOtherDatasetsUnused`, `TestDeployAtZeroRepeatedEditsDoNotLeakDatasets`, `TestDeployCreatedAtZeroEditsMoveTheTemplate` |
 | 8 | The Service, the autoscaler and the budget are applied as on any pass. The HPA stops by itself at a target of 0 | the normal step 3 | `TestDeployAtZeroAppliesAutoscalerAndBudget` |
-| 9 | A recorded `SwapFailed` belongs to the dataset that failed, named in `status.swapFailedDataset` (amended, see [Amendment](#amendment-2026-12-24-a-failed-swap-belongs-to-its-dataset)). Neither the scale to zero nor the scale-up is a retry: the template stays on the served dataset at zero, and the scale-up starts the pods on it. An edit that moves the target to another dataset ends the verdict: a new one builds, and a built one goes into the template at zero like any built target | `serving.PersistedSwapFailure` | `TestDecideSwap`, `TestDeployAtZeroKeepsAFailedSwap`, `TestDeployAtZeroAnEditPastAFailedSwapProceeds`, `TestDeployAtZeroAnEditToABuiltDatasetMovesTheTemplate` |
+| 9 | A recorded `SwapFailed` belongs to the dataset that failed, named in `status.swapFailedDataset` (amended, see [Amendment](#amendment-2026-12-24-a-failed-swap-belongs-to-its-dataset)). Neither the scale to zero nor the scale-up is a retry: the template stays on the served dataset at zero, and the scale-up starts the pods on it. This assumes the served dataset still exists and the serving Deployment is the operator's: with the served dataset gone or not built, the pass applies the target as on a first deploy, and a foreign Deployment reads `DeploymentConflict` as on any pass. An edit that moves the target to another dataset ends the verdict: a new one builds, and a built one goes into the template at zero like any built target | `serving.PersistedSwapFailure` | `TestDecideSwap`, `TestDeployAtZeroKeepsAFailedSwap`, `TestDeployAtZeroAnEditPastAFailedSwapProceeds`, `TestDeployAtZeroAnEditToABuiltDatasetMovesTheTemplate` |
 
 ## Status and reporting
 

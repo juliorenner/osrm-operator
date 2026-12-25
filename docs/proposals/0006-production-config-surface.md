@@ -1039,7 +1039,8 @@ sizing: **a serving pod's working set is roughly half the compiled bytes, not eq
 proposal made first, and the reason the guidance is `0.6×` rather than `1×`.
 
 **Proposal 0005** — (superseded 2026-12-24: a scale write no longer re-arms a `SwapFailed`; see the
-[proposal 0009 amendment](./0009-scale-to-zero.md#amendment-2026-12-24-a-failed-swap-belongs-to-its-dataset).)
+[proposal 0009 amendment](./0009-scale-to-zero.md#amendment-2026-12-24-a-failed-swap-belongs-to-its-dataset).
+The rest of this paragraph is historical and describes the behaviour before that fix.)
 Its design is unchanged, but one of its premises gains an exception worth
 recording there. `PersistedSwapFailure` scopes an abandoned swap by `cond.ObservedGeneration ==
 dep.Generation` because, as its comment says, "a spec edit is the only way the target moves". With

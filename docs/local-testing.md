@@ -243,6 +243,7 @@ kubectl --context kind-<name> get osrmdeployments   # SWAPREASON=SwapFailed
 
 ```bash
 kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample -o jsonpath='{.status.swapFailedDataset}{"\n"}'
+kubectl --context kind-<name> taint nodes --all osrm-stall=yes:NoSchedule-
 kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=2
 # SWAPREASON stays SwapFailed; the second pod starts on the old snapshot
 ```
@@ -253,7 +254,6 @@ Moving the target to another dataset (an edit, or a newer date on a tracking dep
 the verdict.
 
 ```bash
-kubectl --context kind-<name> taint nodes --all osrm-stall=yes:NoSchedule-
 kubectl --context kind-<name> delete osrmdataset "$TGT"
 kubectl --context kind-<name> get osrmdeployments -w
 ```

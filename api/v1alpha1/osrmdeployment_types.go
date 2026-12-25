@@ -503,7 +503,7 @@ type OSRMDeploymentStatus struct {
 	//   the blocking failure (e.g. "TargetDatasetFailed", "DatasetConflict").
 	//   "SwapFailed" means a swap rollout was given up on and the serving pods were
 	//   pointed back at the dataset they were already serving; it persists, whatever
-	//   the replica count, until the target dataset is rebuilt or the target moves
+	//   the replica count, until the target dataset is deleted (its rebuild starts) or the target moves
 	//   to a different dataset. status.swapFailedDataset names the one given up on.
 	//   While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
 	//   template is on the built target, whose pods start once the count rises;

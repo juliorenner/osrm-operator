@@ -64,10 +64,10 @@ wake on, so the controller requeues for it. Two rules keep this within the ADR:
 - **The clock is injected** (`k8s.io/utils/clock`), so the pass stays testable with a fake clock.
 
 `UpstreamTracking` is a third condition with one writer, `setUpstreamTracking`, which also removes
-it when no schedule is set. `setDatasetUpToDate` is the only writer of `DatasetUpToDate`, and of
-`status.swapFailedDataset` beside it. (This note first named `releaseSwapVerdict` as an exception
-that forgot a `SwapFailed` when a tick moved the target. Since the proposal 0009 amendment the
-verdict names its dataset, so a new target ends it with no second writer.)
+it when no schedule is set. `releaseSwapVerdict` is the one named exception to `setDatasetUpToDate`
+being that condition's only writer: a tick moves the target without a spec generation change, so
+the controller forgets a persisted `SwapFailed` on that pass and step 4 rewrites the condition.
+(Superseded by the 2026-12-24 amendment on failed swaps below: the exception is gone.)
 
 ## Amendment (2026-11-11): a terminal dataset still reclaims its compile pods
 
@@ -142,6 +142,15 @@ is defined as **the serving state matches the spec**:
 
 A Kubernetes Deployment at 0 replicas is `Available=True` for the same reason. The rest of this
 ADR stands: the pass at zero is the normal pass, and every condition is computed as on any pass.
+
+## Amendment (2026-12-24): a failed swap names its dataset, so `DatasetUpToDate` has one writer again
+
+A `SwapFailed` verdict used to hold for one spec generation, and a replica-count write moved the
+generation and retried the failed dataset. The verdict now names its dataset in
+`status.swapFailedDataset` and holds while that dataset is the target (proposal 0009 amendment of
+the same date). A new target ends it with no second writer, so `releaseSwapVerdict` is removed and
+`setDatasetUpToDate` is again the only writer of `DatasetUpToDate`, and of
+`status.swapFailedDataset` beside it.
 
 ## References
 
