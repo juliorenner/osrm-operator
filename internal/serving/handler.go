@@ -10,6 +10,7 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/snapshot"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -24,11 +25,14 @@ var ErrServiceConflict = errors.New("service exists but is not owned by OSRMDepl
 
 type ServingHandler struct {
 	k8s *k8sHandler
+	// clock times a failed swap's retries.
+	clock clock.PassiveClock
 }
 
-// New builds a ServingHandler over the manager's cached client.
-func New(c client.Client) *ServingHandler {
-	return &ServingHandler{newK8sHandler(c)}
+// New builds a ServingHandler over the manager's cached client, with an uncached
+// reader for the reads a stale cache would get wrong.
+func New(c client.Client, uncached client.Reader, clk clock.PassiveClock) *ServingHandler {
+	return &ServingHandler{k8s: newK8sHandler(c, uncached), clock: clk}
 }
 
 // Reconcile runs the Deployment-side pass for an OSRMDeployment: read the live
@@ -56,24 +60,35 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 		return ServingOutcome{}, fmt.Errorf("resolving served dataset: %w", err)
 	}
 
-	payload, phase, detail := decideSwap(dep, served, target, live)
-	outcome := ServingOutcome{Phase: phase, FailureDetail: detail, Served: served, Applied: payload}
-	if outcome.FailedSwapDataset, err = h.resolveFailedSwapDataset(ctx, dep, phase); err != nil {
-		return ServingOutcome{}, fmt.Errorf("resolving the failed swap's dataset: %w", err)
+	if live, err = h.confirmRetryTemplate(ctx, dep, target, live); err != nil {
+		return ServingOutcome{}, fmt.Errorf("re-reading serving deployment: %w", err)
 	}
-	if payload == nil {
+
+	now := h.clock.Now()
+	decision := decideSwap(dep, served, target, live, now)
+	outcome := ServingOutcome{Phase: decision.phase, FailedAttempt: decision.failedAttempt,
+		FailureDetail: decision.detail, Served: served, Applied: decision.payload}
+	keep, err := h.failedSwapOutlivesBlock(ctx, dep, decision.phase)
+	if err != nil {
+		return ServingOutcome{}, fmt.Errorf("resolving the failed swap: %w", err)
+	}
+	outcome.DatasetSwap = nextDatasetSwapStatus(dep, decision, keep, now)
+	outcome.RetryAfter = retryAfter(dep, outcome.DatasetSwap, now)
+	if decision.payload == nil {
 		return outcome, nil
 	}
-	if outcome.Deploy, err = h.apply(ctx, dep, payload, live); err != nil {
-		return ServingOutcome{}, err
+	// From here on an error comes back with the outcome: once the Deployment apply
+	// went out, the caller must record the swap it acted on.
+	if outcome.Deploy, err = h.apply(ctx, dep, decision.payload, live); err != nil {
+		return outcome, err
 	}
 	// Last, and after the serving path is reconciled, so a contended autoscaler or
 	// disruption budget cannot hold up a dataset swap or a pod-template fix.
 	if outcome.AutoscalerConflict, err = h.reconcileAutoscaler(ctx, dep); err != nil {
-		return ServingOutcome{}, err
+		return outcome, err
 	}
 	if outcome.DisruptionBudgetConflict, err = h.reconcileDisruptionBudget(ctx, dep); err != nil {
-		return ServingOutcome{}, err
+		return outcome, err
 	}
 	return outcome, nil
 }
@@ -94,30 +109,6 @@ func (h *ServingHandler) resolveServed(ctx context.Context, dep *osrmv1alpha1.OS
 		return ds, nil
 	}
 	return h.getBuiltDataset(ctx, dep, dep.Status.Served.Dataset)
-}
-
-// resolveFailedSwapDataset returns the dataset a failed swap is about once this pass is done.
-// A swap given up on, this pass or before, is about the target. While no target is
-// servable, a recorded failure is kept as long as its dataset is still the target and
-// still built: a missing prerequisite does not end it, but deleting the dataset does,
-// since its rebuild is the retry. A swap under way ends it.
-func (h *ServingHandler) resolveFailedSwapDataset(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
-	phase SwapPhase) (string, error) {
-	targetName := dataset.GetTargetDatasetName(dep)
-	switch phase {
-	case SwapFailed:
-		return targetName, nil
-	case SwapBlocked:
-		if recordedFailedSwapDataset(dep) != targetName {
-			return "", nil
-		}
-		built, err := h.getBuiltDataset(ctx, dep, targetName)
-		if err != nil || built == nil {
-			return "", err
-		}
-		return targetName, nil
-	}
-	return "", nil
 }
 
 // datasetServedByDeployment maps the live serving Deployment's pod-template snapshot
@@ -166,7 +157,8 @@ func (h *ServingHandler) getBuiltDataset(ctx context.Context, dep *osrmv1alpha1.
 
 // apply reconciles the serving Deployment and Service toward the spec built from ds
 // and returns the applied Deployment — the server's merged view, carrying the live
-// rollout counters, so the caller needs no second, possibly stale, read. live is the
+// rollout counters, so the caller needs no second, possibly stale, read. A Service
+// error comes back with the applied Deployment, since its apply already went out. live is the
 // serving Deployment as read at the start of the pass, so the ownership guard judges
 // the same object every other step saw.
 func (h *ServingHandler) apply(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
@@ -187,14 +179,14 @@ func (h *ServingHandler) apply(ctx context.Context, dep *osrmv1alpha1.OSRMDeploy
 	svcKey := client.ObjectKey{Name: GetServiceName(dep), Namespace: dep.Namespace}
 	svc, exists, err := h.k8s.getService(ctx, svcKey)
 	if err != nil {
-		return nil, fmt.Errorf("retrieving service: %w", err)
+		return deploy, fmt.Errorf("retrieving service: %w", err)
 	}
 	svcOwned := exists && metav1.IsControlledBy(svc, dep)
 	if exists && !svcOwned {
-		return nil, ErrServiceConflict
+		return deploy, ErrServiceConflict
 	}
 	if err := h.k8s.applyService(ctx, dep, svcOwned); err != nil {
-		return nil, fmt.Errorf("applying service: %w", err)
+		return deploy, fmt.Errorf("applying service: %w", err)
 	}
 
 	return deploy, nil

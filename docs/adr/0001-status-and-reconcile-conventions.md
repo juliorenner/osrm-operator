@@ -145,6 +145,9 @@ ADR stands: the pass at zero is the normal pass, and every condition is computed
 
 ## Amendment (2026-12-24): a failed swap names its dataset, so `DatasetUpToDate` has one writer again
 
+> Superseded in part by the 2026-12-25 amendment below: a failed swap is now retried before it is
+> held, and `recordDatasetSwap` replaces `recordFailedSwapDataset`.
+
 A failed swap used to hold for one spec generation, and a replica-count write moved the
 generation and retried the failed dataset. A failed swap now names its dataset in
 `status.datasetSwap.failedDataset` and holds while that dataset is the target (proposal 0009
@@ -152,6 +155,27 @@ amendment of the same date). A new target ends it with no second writer, so `rel
 removed and `setDatasetUpToDate` is again the only writer of `DatasetUpToDate`.
 `recordFailedSwapDataset`, called in the same status step, is the only writer of
 `status.datasetSwap.failedDataset`.
+
+## Amendment (2026-12-25): a failed swap's retry is a third time-based requeue
+
+Proposal 0010 retries a failed swap after `spec.swapRetry.interval`. Two rules from the 2026-09-11
+amendment carry over:
+
+- **The wake is derived from persisted state.** `status.datasetSwap.lastFailureTime` plus the
+  interval is the next retry; the serving handler returns the time until it, and the controller
+  returns the earliest of that, the schedule wake and the blocker poll. A restart loses nothing.
+- **The clock is injected** into the serving handler, as into the upgrade handler.
+- **One uncached read guards the count.** When a retry is under way and the cached serving
+  Deployment is not on the target, the handler re-reads it past the cache before deciding: a stale
+  cache would otherwise count a failed attempt that did not happen.
+- **A pass that errored after its Deployment apply still records `status.datasetSwap`.** The
+  serving handler returns its outcome with a late Service, autoscaler or budget error (a Service
+  conflict included), and the controller records the failed swap before returning: the apply may have reverted an attempt or started a
+  retry, and the deferred status patch carries it.
+
+`recordDatasetSwap` replaces `recordFailedSwapDataset` and writes the whole `status.datasetSwap`
+(the failed dataset, the attempts count and the times) in the same status step. It is that object's only
+writer. `setDatasetUpToDate` stays the only writer of `DatasetUpToDate`.
 
 ## References
 

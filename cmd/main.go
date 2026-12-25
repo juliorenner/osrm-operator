@@ -235,7 +235,7 @@ func setupControllers(mgr ctrl.Manager) error {
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		DatasetHandler: dataset.New(mgr.GetClient(), mgr.GetScheme()),
-		ServingHandler: serving.New(mgr.GetClient()),
+		ServingHandler: serving.New(mgr.GetClient(), mgr.GetAPIReader(), realClock),
 		UpgradeHandler: upgrade.New(upstream, realClock),
 		Recorder:       mgr.GetEventRecorder("osrmdeployment-controller"),
 		Metrics:        observer,

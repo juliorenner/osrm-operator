@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -168,6 +169,52 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			})
 			deployment.Spec.History.Limit = ptr.To[int32](3)
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
+		It("should default spec.swapRetry to three retries six hours apart", func() {
+			deployment := newDeployment("defaulted-swap-retry")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: deployment.Name, Namespace: deployment.Namespace},
+				deployment)).To(Succeed())
+			Expect(deployment.Spec.SwapRetry.Limit).To(HaveValue(BeEquivalentTo(osrmv1alpha1.DefaultSwapRetryLimit)))
+			Expect(deployment.Spec.SwapRetry.Interval).To(HaveValue(Equal(
+				metav1.Duration{Duration: osrmv1alpha1.DefaultSwapRetryInterval})))
+		})
+
+		It("should accept a swap retry limit from 0 to 10 and reject one outside it", func() {
+			for _, limit := range []int32{-1, 11} {
+				deployment := newDeployment(fmt.Sprintf("bad-retry-limit-%d", limit+1))
+				deployment.Spec.SwapRetry.Limit = ptr.To(limit)
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "limit %d", limit)
+				Expect(err.Error()).To(ContainSubstring("spec.swapRetry.limit"))
+			}
+			for _, limit := range []int32{0, 10} {
+				deployment := newDeployment(fmt.Sprintf("retry-limit-%d", limit))
+				deployment.Spec.SwapRetry.Limit = ptr.To(limit)
+				Expect(k8sClient.Create(ctx, deployment)).To(Succeed(), "limit %d", limit)
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			}
+		})
+
+		It("should accept a swap retry interval from 1m to 168h and reject one outside it", func() {
+			for i, interval := range []time.Duration{30 * time.Second, 0, 169 * time.Hour} {
+				deployment := newDeployment(fmt.Sprintf("bad-retry-interval-%d", i))
+				deployment.Spec.SwapRetry.Interval = &metav1.Duration{Duration: interval}
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "interval %v", interval)
+				Expect(err.Error()).To(ContainSubstring("spec.swapRetry.interval must be between 1m and 168h"))
+			}
+			for i, interval := range []time.Duration{time.Minute, 90 * time.Minute, 168 * time.Hour} {
+				deployment := newDeployment(fmt.Sprintf("retry-interval-%d", i))
+				deployment.Spec.SwapRetry.Interval = &metav1.Duration{Duration: interval}
+				Expect(k8sClient.Create(ctx, deployment)).To(Succeed(), "interval %v", interval)
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			}
 		})
 
 		It("should accept updating spec.dataset.algorithm and spec.serving.loadMode", func() {

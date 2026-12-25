@@ -169,7 +169,8 @@ curl -s 'http://localhost:8080/table/v1/driving/7.4197,43.7307;7.4283,43.7420' |
 ## 4c. Exercise it — stalled swap auto-reverts (safe swap)
 
 A swap whose rollout can never finish is reverted to the dataset already being served, and reported
-as `SwapFailed`. Kubernetes supplies the verdict — it stamps `Progressing=False
+as `SwapFailed`. This section turns retries off (`spec.swapRetry.limit: 0`) so the first failure is
+final; section 4j exercises the retries. Kubernetes supplies the verdict — it stamps `Progressing=False
 (ProgressDeadlineExceeded)` after `progressDeadlineSeconds` and then does nothing further — so this
 section is about proving the operator acts on it without losing a serving pod.
 
@@ -195,9 +196,9 @@ starts. Scale the manager to zero as soon as it has created the dataset, let the
 it, taint, and only then bring it back.
 
 ```bash
-# 1. serving and up to date (per section 4b), then start the swap
+# 1. serving and up to date (per section 4b), then turn retries off and start the swap
 kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
-  -p '{"spec":{"dataset":{"sourceDate":"<newer YYMMDD>"}}}'
+  -p '{"spec":{"swapRetry":{"limit":0},"dataset":{"sourceDate":"<newer YYMMDD>"}}}'
 
 # 2. freeze the operator the moment it has created the target dataset
 #    (matched by sourceDate -- the dataset's own name is an opaque hash)
@@ -248,8 +249,9 @@ kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --repli
 # SWAPREASON stays SwapFailed; the second pod starts on the old snapshot
 ```
 
-Then prove the retry. Fix the cause, then delete the failed dataset: it is rebuilt and swapped to
-like any new target. This pays a full recompile; it is the reliable way to retry the same dataset.
+Then prove the retry by hand. Fix the cause, then delete the failed dataset: it is rebuilt and
+swapped to like any new target. This pays a full recompile. Raising `spec.swapRetry.limit` retries
+the same dataset with no rebuild instead (section 4j).
 Moving the target to another dataset (an edit, or a newer date on a tracking deployment) also ends
 the verdict.
 
@@ -262,9 +264,9 @@ kubectl --context kind-<name> get osrmdeployments -w
 rebuild may transiently show a Job or snapshot conflict while the deleted dataset's children finish
 cascading, which self-heals and is not a defect.
 
-> **A cluster-side fix alone does not retry the swap.** Restoring capacity or uncordoning changes
-> neither the target nor the dataset, and neither does a spec edit that keeps the target, so the
-> verdict holds until the target moves or the dataset is deleted.
+> **With `limit: 0`, a cluster-side fix alone does not retry the swap.** Restoring capacity or
+> uncordoning changes neither the target nor the dataset, and neither does a spec edit that keeps the
+> target, so the verdict holds until the target moves, the dataset is deleted or the limit is raised.
 
 ## 4d. Exercise it — scheduled upgrade (opt-in tracking)
 
@@ -787,6 +789,44 @@ kubectl --context kind-<name> wait osrmdeployment/osrmdeployment-sample --timeou
 ```
 
 Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
+
+## 4j. Exercise it — a failed swap is retried (proposal 0010)
+
+A failed swap is retried with the same built dataset, `spec.swapRetry.limit` times,
+`spec.swapRetry.interval` apart, and only while pods serve the old dataset and are available. Run
+on a throwaway cluster: it taints every node.
+
+**Set up.** Shorten the progress deadline as in section 4c (`startupProbeFailureThreshold` 30), and
+also `servingProgressDeadlineMarginSeconds` in `internal/serving/deployment.go` (30), for a ~90 s
+deadline. Revert both before committing. Give the compile Job and the manager a toleration for the
+taint, so builds run while serving pods cannot schedule; no manager freeze is needed then.
+
+```bash
+kubectl --context kind-<name> -n osrm-operator-system patch deployment osrm-operator-controller-manager \
+  -p '{"spec":{"template":{"spec":{"tolerations":[{"key":"osrm-stall","operator":"Exists","effect":"NoSchedule"}]}}}}'
+# an OSRMDeployment named retry: the section 4b sample, plus
+#   spec.dataset.job.tolerations: [{key: osrm-stall, operator: Exists, effect: NoSchedule}]
+#   spec.swapRetry: {limit: 2, interval: 2m}
+# Monaco dated extracts: pick recent dates from https://download.geofabrik.de/europe/
+kubectl --context kind-<name> get osrmdeployment retry -o jsonpath='{.status.datasetSwap}{"\n"}'
+kubectl --context kind-<name> get osrmdeployment retry \
+  -o jsonpath='{.status.conditions[?(@.type=="DatasetUpToDate")].message}{"\n"}'
+```
+
+Each case starts from `UpToDate`. Stall a swap with `kubectl taint nodes --all osrm-stall=yes:NoSchedule`
+and a new `sourceDate`; check the pod's snapshot and a `/route` call after each step.
+
+| Case | Do | Expect |
+| --- | --- | --- |
+| a. Retry succeeds | Stall; on `SwapRetryPending`, remove the taint | `Retry 1 of 2 at <T>`; at T `RollingOut` "retry 1 of 2", then `UpToDate`, `datasetSwap` empty. No new Job |
+| b. Every attempt fails | Stall; keep the taint | `attempts` 1, 2, then 3 and `SwapFailed` "given up on after 3 attempts"; no `nextRetryTime`. One `SwapReverted` event and one `reverted` per attempt |
+| c. Scale to 0 in the wait | Stall; on `SwapRetryPending`, scale to 0; wait past T; remove the taint; scale to 1 | At 0 after T: template on the old dataset, "Retry 1 of 2 is due and starts once every serving pod runs dataset …". After the scale-up the pod starts on the old dataset, then the retry starts and succeeds |
+| d. New target in the wait | Stall; on `SwapRetryPending`, set another `sourceDate` | `datasetSwap` empty while the new target builds; its own failure starts again at `attempts` 1 |
+| e. Replica change and restart in the wait | On `SwapRetryPending`, scale to 2, then `kubectl -n osrm-operator-system rollout restart deployment/osrm-operator-controller-manager` | `attempts`, `lastFailureTime` and `nextRetryTime` unchanged; the retry starts at T, not before |
+| f. Retries off | `spec.swapRetry.limit: 0`; stall | `SwapFailed` on the first failure, no `nextRetryTime`, no retry |
+
+Scrape the metrics (section 4f): `osrm_deployment_swaps_total{result="reverted"}` rises by one per
+failed attempt. Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
 
 ## 5. Check for RBAC gaps
 
