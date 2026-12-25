@@ -239,14 +239,15 @@ the condition message and the types doc say so.
 **Compatibility.** A CR that already reads `SwapFailed` from an older operator has no
 `swapFailedDataset`. That verdict is read as about the current target, above zero and at zero, and
 the first pass records the name. Nothing needs doing before the upgrade. The older operator released
-the verdict whenever the target moved, so a `SwapFailed` it left is about the current target, unless
-the spec was edited while no operator ran; then delete the held dataset, or edit again, to move on.
+the verdict whenever the target moved, so a `SwapFailed` it left is about the current target. The
+one exception is a target that was served or is kept in `status.history`: a failed dataset is in
+neither, so the spec was set back to it while no operator ran, and that rollback goes ahead.
 
 | Document | Change |
 | --- | --- |
 | Proposal 0005 | The edit-class row and tick rule 8: a spec edit no longer retries a failed swap; a newer date ends it because the target moved |
 | Proposal 0006 | "The one cost" of the scale subresource, rule 20 and P22: a scale write no longer retries a failed swap |
-| Proposal 0007 | `reverted` no longer rises from an autoscaler's write |
+| Proposal 0007 | `reverted` no longer rises from an autoscaler's write; rule 6 counts a new `status.swapFailedDataset` name, so a held swap is counted once |
 | ADR-0001 | The 2026-09-11 note on `releaseSwapVerdict`: kept and marked superseded; a dated amendment records the change |
 
 | Scenario | Test |
@@ -260,6 +261,8 @@ the spec was edited while no operator ran; then delete the held dataset, or edit
 | Operator restart | `TestDeploySwapFailedSurvivesAnOperatorRestart` |
 | A missing StorageClass in between, above zero and at zero | `TestDeploySwapFailedOutlivesAMissingStorageClass` |
 | A `SwapFailed` from an older operator, above zero and at zero | `TestDeployKeepsASwapFailedThatNamesNoDataset` |
+| A `SwapFailed` from an older operator, the spec set back to a served or kept dataset | `TestDeployASwapFailedThatNamesNoDatasetDoesNotHoldARollback` |
+| `reverted` counts a revert once, not again after a missing prerequisite or an upgrade | `TestObserveDeployment` |
 | The rule itself | `TestDecideSwap`, `TestFailedSwapDataset`, `TestReconcileReportsTheFailedSwapDataset` |
 
 ### Verification record (amendment)
@@ -292,7 +295,7 @@ was served; the swap to C = 261223 stalled the runbook 4c way (nodes tainted, th
 | --- | --- | --- |
 | The swap is given up on | 01:45:09 rollout toward C starts, surge pod `Pending` | 02:30:10 `SwapFailed`, `swapFailedDataset` = C, template on B, one `SwapReverted` event naming the retry "while pods are running" |
 | A missing StorageClass keeps it, above zero | 02:30:31 untaint, delete `csi-hostpath-sc` | `StorageClassNotFound`, `swapFailedDataset` = C, template on B, B's pod untouched |
-| It returns once the class is back | 02:30:37 recreate the class | `SwapFailed` again ("given up on (earlier)"), template on B, same pod |
+| It returns once the class is back | 02:30:37 recreate the class | `SwapFailed` again, the message saying the swap was given up on earlier, template on B, same pod |
 | The same at zero | 02:30:43 scale to 0, delete and recreate the class | `StorageClassNotFound`, then `SwapFailed` with `ScaledToZero`; template on B at 0 throughout |
 | The scale-up after it starts on B | 02:31 scale to 1 | the pod restores from B, not C. It crash-looped: the snapshot watcher of an earlier, discarded attempt had truncated B's archive after B's first pod restored it, so B itself was broken in this run. The operator's choice is the claim checked |
 | A `SwapFailed` from an older operator, at zero | 02:34:17 manager stopped, scaled to 0, `swapFailedDataset` removed through the status subresource | 02:34:39 manager back: `swapFailedDataset` = C again, `SwapFailed`, template on B at 0; scaled to 1, the new pod on B |

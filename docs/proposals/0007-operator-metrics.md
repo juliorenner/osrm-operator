@@ -116,7 +116,8 @@ Four things a reader of these queries should know:
 - **One bad slot is many failed checks.** A failed check retries every five minutes for an hour.
   Alert on the condition gauge, and use the counter for graphs.
 - **`reverted` counts real reverts only.** A scale write retries no failed swap (proposal 0009
-  amendment), so it never adds a revert.
+  amendment), so it never adds a revert. Nor does a failed swap held through a missing
+  prerequisite, or one an upgraded operator names for the first time.
 - **Pair every counter alert with the condition gauge.** A counter can miss an event that comes
   before a scrape saw its series at `0` (rule 13). The gauge is a level and has no such gap:
   `osrm_deployment_condition{reason="SwapFailed"}` for a revert,
@@ -134,7 +135,9 @@ Four things a reader of these queries should know:
    nothing.
 5. A swap is `completed` when the served dataset name changes from one name to another. The first
    dataset a deployment ever serves is not a swap.
-6. A swap is `reverted` when the `DatasetUpToDate` reason becomes `SwapFailed`.
+6. A swap is `reverted` when `status.swapFailedDataset` names a dataset it did not name before,
+   and the `DatasetUpToDate` reason was not already `SwapFailed` (amended with proposal 0009: the
+   reason alone counted a held swap again after a missing prerequisite).
 7. An upstream check ran when `status.upgrade.lastCheckTime` is set after the pass and is later
    than it was before, or was unset before. It succeeded when `lastSuccessfulCheckTime` moved the
    same way. A time that is cleared, as pinning a tracked deployment does, is not a check.
@@ -173,7 +176,7 @@ says.
 | --- | --- |
 | `Ready`, `DatasetUpToDate`, `UpstreamTracking` conditions | `osrm_deployment_condition` |
 | `status.served.dataset` | `osrm_deployment_swaps_total{result="completed"}` |
-| `DatasetUpToDate` reason `SwapFailed` | `osrm_deployment_swaps_total{result="reverted"}` |
+| `status.swapFailedDataset` names a new dataset (rule 6) | `osrm_deployment_swaps_total{result="reverted"}` |
 | `status.upgrade.lastCheckTime`, `lastSuccessfulCheckTime` | `osrm_deployment_upstream_checks_total` |
 | `status.served.sourceDate` | `osrm_deployment_served_source_timestamp_seconds` |
 | `OSRMDataset` `Finished` and `Ready` conditions | `osrm_dataset_builds_total`, `osrm_dataset_build_duration_seconds` |
