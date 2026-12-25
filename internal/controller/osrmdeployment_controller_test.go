@@ -37,12 +37,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
@@ -74,7 +76,7 @@ func newEnvtestDeployReconciler() *OSRMDeploymentReconciler {
 		// envtest has no informer cache in play.
 		APIReader:      k8sClient,
 		DatasetHandler: dataset.New(k8sClient, k8sClient.Scheme()),
-		ServingHandler: serving.New(k8sClient),
+		ServingHandler: serving.New(k8sClient, clocktesting.NewFakeClock(trackingNow)),
 		UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown},
 			clocktesting.NewFakeClock(trackingNow)),
 		Recorder: events.NewFakeRecorder(10),
@@ -219,17 +221,20 @@ func newDeployReconciler(c client.Client, s *runtime.Scheme, rec events.EventRec
 // the reconcile's fresh view of the CR from the cache's.
 func newDeployReconcilerWithUncached(c client.Client, uncached client.Reader,
 	s *runtime.Scheme, rec events.EventRecorder) *OSRMDeploymentReconciler {
+	// One clock for the serving handler and the controller, so a test that steps it
+	// moves a failed swap's retry plan and the history stamps together.
+	clk := clocktesting.NewFakeClock(trackingNow)
 	return &OSRMDeploymentReconciler{
 		Client:         c,
 		APIReader:      uncached,
 		DatasetHandler: dataset.New(c, s),
-		ServingHandler: serving.New(c),
+		ServingHandler: serving.New(c, clk),
 		// Pinned fixtures never reach upstream; a tracking test swaps this for a
 		// stub with a date.
 		UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown}, clocktesting.NewFakeClock(trackingNow)),
 		Recorder:       rec,
 		Metrics:        metrics.New(prometheus.NewRegistry()),
-		Clock:          clocktesting.NewFakeClock(trackingNow),
+		Clock:          clk,
 	}
 }
 
@@ -1544,7 +1549,7 @@ func stalledStatus(updatedReplicas int32) appsv1.DeploymentStatus {
 		Conditions: []appsv1.DeploymentCondition{{
 			Type:    appsv1.DeploymentProgressing,
 			Status:  corev1.ConditionFalse,
-			Reason:  "ProgressDeadlineExceeded",
+			Reason:  progressDeadlineExceeded,
 			Message: `ReplicaSet "osrmdeployment-sample-7d4f9c" has timed out progressing.`,
 		}},
 	}
@@ -1606,16 +1611,17 @@ func TestDeploySwapStallRevertsToServedDataset(t *testing.T) {
 			ref, snapshot.GetSnapshotName(servedDS.Name))
 	}
 	assertDeployReadyTrue(t, c, dep)
-	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
-	for _, want := range []string{targetDS.Name, servedDS.Name, "ProgressDeadlineExceeded",
-		"not tried again while it stays the target"} {
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapRetryPending)
+	for _, want := range []string{targetDS.Name, servedDS.Name, progressDeadlineExceeded,
+		"Retry 1 of 3 at 2026-09-12T18:00:00Z"} {
 		if !strings.Contains(cond.Message, want) {
-			t.Errorf("SwapFailed message %q does not mention %q", cond.Message, want)
+			t.Errorf("SwapRetryPending message %q does not mention %q", cond.Message, want)
 		}
 	}
-	assertFailedSwapDataset(t, c, dep, targetDS.Name)
-	if e := drainEvent(rec); !strings.Contains(e, string(EventSwapReverted)) {
-		t.Errorf("expected a %s warning event, got %q", EventSwapReverted, e)
+	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: targetDS.Name, Attempts: 1,
+		LastFailureTime: metaTime(trackingNow), NextRetryTime: metaTime(trackingNow.Add(6 * time.Hour))})
+	if e := drainEvent(rec); !strings.Contains(e, string(EventSwapReverted)) || !strings.Contains(e, "Retry 1 of 3") {
+		t.Errorf("expected a %s warning event naming the retry, got %q", EventSwapReverted, e)
 	}
 }
 
@@ -1779,7 +1785,7 @@ func TestDeployInitialRolloutStallRelaysProgressReason(t *testing.T) {
 		t.Errorf("Ready reason = %q, want %q (no new reason for the first rollout)",
 			cond.Reason, osrmv1alpha1.DeployReasonDeploying)
 	}
-	if !strings.Contains(cond.Message, "ProgressDeadlineExceeded") {
+	if !strings.Contains(cond.Message, progressDeadlineExceeded) {
 		t.Errorf("Deploying message %q should relay the Deployment's Progressing reason", cond.Message)
 	}
 }
@@ -3968,7 +3974,7 @@ func startDeploymentManager() {
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		DatasetHandler: dataset.New(mgr.GetClient(), mgr.GetScheme()),
-		ServingHandler: serving.New(mgr.GetClient()),
+		ServingHandler: serving.New(mgr.GetClient(), clocktesting.NewFakeClock(trackingNow)),
 		UpgradeHandler: upgrade.New(&stubResolver{err: errUpstreamDown},
 			clocktesting.NewFakeClock(trackingNow)),
 		Recorder: events.NewFakeRecorder(100),
@@ -4389,7 +4395,7 @@ func TestDeployMetricsCountCompletedSwap(t *testing.T) {
 	if got := getDeploy(t, c, dep).Status.Served.Dataset; got != targetDS.Name {
 		t.Fatalf("status.served.dataset = %q, want the target %q: the pass did not complete the swap", got, targetDS.Name)
 	}
-	if got, _ := sampleValue(t, reg, "osrm_deployment_swaps_total", map[string]string{"result": "completed"}); got != 1 {
+	if got, _ := sampleValue(t, reg, "osrm_deployment_swaps_total", map[string]string{swapResultLabel: "completed"}); got != 1 {
 		t.Errorf("osrm_deployment_swaps_total{result=completed} = %v, want 1", got)
 	}
 }
@@ -4450,7 +4456,7 @@ func TestDeployMetricsRecordedWhenPassErrors(t *testing.T) {
 		t.Error("osrm_deployment_condition has no UpstreamTracking series, want the one step 1 wrote")
 	}
 	if got, _ := sampleValue(t, reg, "osrm_deployment_upstream_checks_total",
-		map[string]string{"result": "succeeded"}); got != 1 {
+		map[string]string{swapResultLabel: "succeeded"}); got != 1 {
 		t.Errorf("osrm_deployment_upstream_checks_total{result=succeeded} = %v, want 1 for the check step 1 ran", got)
 	}
 }
@@ -5572,6 +5578,7 @@ func TestDeployAtZeroAfterTheServedDatasetWasDeleted(t *testing.T) {
 // pod starts on A, not on the dataset that just failed.
 func TestDeployAtZeroKeepsAFailedSwap(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
+	retriesOff(dep)
 	failedDS := builtDataset(dep)
 	stalledOnFailed := liveServingDeployment(dep, failedDS, 2, stalledStatus(1))
 	c, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, stalledOnFailed)
@@ -5610,6 +5617,7 @@ func TestDeployAtZeroKeepsAFailedSwap(t *testing.T) {
 // replica count.
 func TestDeploySwapFailedSurvivesAnOperatorRestart(t *testing.T) {
 	dep, servedDS, _ := swapFixture()
+	retriesOff(dep)
 	failedDS := builtDataset(dep)
 	stalledOnFailed := liveServingDeployment(dep, failedDS, 2, stalledStatus(1))
 	before, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, stalledOnFailed)
@@ -5644,6 +5652,7 @@ func TestDeploySwapFailedOutlivesAMissingStorageClass(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dep, servedDS, _ := swapFixture()
+			retriesOff(dep)
 			failedDS := builtDataset(dep)
 			stalledOnFailed := liveServingDeployment(dep, failedDS, 2, stalledStatus(1))
 			c, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, stalledOnFailed)
@@ -5709,6 +5718,13 @@ func TestDeployKeepsASwapFailedThatNamesNoDataset(t *testing.T) {
 			scaleTo(t, c, dep, 2)
 			mustReconcile(t, r, dep, "pass after the scale-up")
 			assertTemplateRestoresFrom(t, c, dep, servedDS)
+
+			// Its failure time is unknown, so it is never retried.
+			setServingStatus(t, c, dep, rolledOutStatus())
+			stepClock(t, r, 7*24*time.Hour)
+			mustReconcile(t, r, dep, "a week later")
+			assertTemplateRestoresFrom(t, c, dep, servedDS)
+			assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
 		})
 	}
 }
@@ -5794,4 +5810,584 @@ func TestDeployAtZeroAnEditToABuiltDatasetMovesTheTemplate(t *testing.T) {
 	mustReconcile(t, r, dep, "pass after the scale-up")
 	assertTemplateRestoresFrom(t, c, dep, builtDS)
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+}
+
+// ---------------------------------------------------------------------------
+// Retrying a failed swap (proposal 0010): the same built dataset is applied again
+// after spec.swapRetry.interval, a bounded number of times, and only while every
+// serving pod runs the served dataset and is available.
+// ---------------------------------------------------------------------------
+
+// retriesOff sets spec.swapRetry.limit to 0: the first failed try is final, the
+// behaviour from before retries. The rows pinning that held state set it.
+func retriesOff(dep *osrmv1alpha1.OSRMDeployment) {
+	dep.Spec.SwapRetry.Limit = ptr.To(int32(0))
+}
+
+// settleServing gives the serving Deployment a complete rollout of its current
+// template. Unlike rolledOutStatus, the observed generation is the Deployment's own,
+// so the next template change reads as a rollout under way, as on a real cluster.
+func settleServing(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment) {
+	t.Helper()
+	status := rolledOutStatus()
+	status.ObservedGeneration = servingDeploymentOf(t, c, dep).Generation
+	setServingStatus(t, c, dep, status)
+}
+
+// templateChangeBumpsGeneration makes the fake client move a Deployment's
+// metadata.generation when an apply changes its pod template, as the API server does.
+// Without it a retry's apply would leave the previous rollout's status looking
+// complete for the new template.
+var templateChangeBumpsGeneration = interceptor.Funcs{
+	Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration,
+		opts ...client.ApplyOption) error {
+		ac, ok := obj.(*appsv1ac.DeploymentApplyConfiguration)
+		if !ok {
+			return c.Apply(ctx, obj, opts...)
+		}
+		key := types.NamespacedName{Namespace: *ac.Namespace, Name: *ac.Name}
+		before := &appsv1.Deployment{}
+		if err := c.Get(ctx, key, before); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		if err := c.Apply(ctx, obj, opts...); err != nil {
+			return err
+		}
+		after := &appsv1.Deployment{}
+		if err := c.Get(ctx, key, after); err != nil {
+			return err
+		}
+		if equality.Semantic.DeepEqual(before.Spec.Template, after.Spec.Template) {
+			return nil
+		}
+		after.Generation = before.Generation + 1
+		if err := c.Update(ctx, after); err != nil {
+			return err
+		}
+		// Apply hands the server's view back through obj; it must carry the bump too.
+		ac.WithGeneration(after.Generation)
+		return nil
+	},
+}
+
+// retryFakeCluster is fakeClusterWith on a client whose applies move a Deployment's
+// generation on a template change.
+func retryFakeCluster(t *testing.T, dep *osrmv1alpha1.OSRMDeployment,
+	objs ...client.Object) (client.Client, *runtime.Scheme, *events.FakeRecorder) {
+	t.Helper()
+	s := deployUnitScheme(t)
+	all := append([]client.Object{dep, wffcStorageClass(), defaultSnapshotClass()}, objs...)
+	c := deployFakeClientBuilder(s).WithObjects(all...).WithInterceptorFuncs(templateChangeBumpsGeneration).Build()
+	return c, s, events.NewFakeRecorder(10)
+}
+
+// progressDeadlineExceeded is the Deployment controller's reason for a stalled rollout.
+const progressDeadlineExceeded = "ProgressDeadlineExceeded"
+
+// swapResultLabel is the label of osrm_deployment_swaps_total that names the outcome.
+const swapResultLabel = "result"
+
+// retryInterval is the short spec.swapRetry.interval the retry rows set.
+const retryInterval = 2 * time.Minute
+
+// retryCluster is a fake cluster with one deployment whose swap from servedDS to
+// failedDS failed, and the reconciler that runs it.
+type retryCluster struct {
+	c                  client.Client
+	r                  *OSRMDeploymentReconciler
+	rec                *events.FakeRecorder
+	reg                *prometheus.Registry
+	dep                *osrmv1alpha1.OSRMDeployment
+	servedDS, failedDS *osrmv1alpha1.OSRMDataset
+}
+
+// failedSwapCluster is a cluster right after a pass gave the swap to failedDS up:
+// the template is back on servedDS, whose pods are all available again. The
+// deployment retries every retryInterval, at most limit times.
+func failedSwapCluster(t *testing.T, limit int32) retryCluster {
+	t.Helper()
+	dep, servedDS, _ := swapFixture()
+	dep.Spec.SwapRetry = osrmv1alpha1.SwapRetrySpec{Limit: ptr.To(limit),
+		Interval: &metav1.Duration{Duration: retryInterval}}
+	failedDS := builtDataset(dep)
+	stalledOnFailed := liveServingDeployment(dep, failedDS, 2, stalledStatus(1))
+	c, s, rec := retryFakeCluster(t, dep, servedDS, failedDS, stalledOnFailed)
+	r := newDeployReconciler(c, s, rec)
+	reg := prometheus.NewRegistry()
+	r.Metrics = metrics.New(reg)
+
+	mustReconcile(t, r, dep, "pass that gives the swap up")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	settleServing(t, c, dep)
+	drainEvent(rec)
+	return retryCluster{c: c, r: r, rec: rec, reg: reg, dep: dep, servedDS: servedDS, failedDS: failedDS}
+}
+
+// startedRetryCluster is failedSwapCluster after the retry came due and started.
+func startedRetryCluster(t *testing.T, limit int32) retryCluster {
+	t.Helper()
+	k := failedSwapCluster(t, limit)
+	stepClock(t, k.r, retryInterval)
+	mustReconcile(t, k.r, k.dep, "pass that starts the retry")
+	assertTemplateRestoresFrom(t, k.c, k.dep, k.failedDS)
+	setServingStatus(t, k.c, k.dep, stalledStatus(0))
+	return k
+}
+
+func stepClock(t *testing.T, r *OSRMDeploymentReconciler, d time.Duration) {
+	t.Helper()
+	clk, ok := r.Clock.(*clocktesting.FakeClock)
+	if !ok {
+		t.Fatalf("reconciler clock is %T, want a fake clock", r.Clock)
+	}
+	clk.Step(d)
+}
+
+func retryPlanOf(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment) osrmv1alpha1.DatasetSwapStatus {
+	t.Helper()
+	return getDeploy(t, c, dep).Status.DatasetSwap
+}
+
+// assertRetryPlan compares status.datasetSwap field by field; times compare at the
+// second the API stores them with.
+func assertRetryPlan(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment,
+	want osrmv1alpha1.DatasetSwapStatus) {
+	t.Helper()
+	got := retryPlanOf(t, c, dep)
+	if got.FailedDataset != want.FailedDataset || got.Attempts != want.Attempts ||
+		!sameSecond(got.LastFailureTime, want.LastFailureTime) ||
+		!sameSecond(got.NextRetryTime, want.NextRetryTime) ||
+		!sameSecond(got.RetryStartTime, want.RetryStartTime) {
+		t.Errorf("status.datasetSwap = %+v, want %+v", got, want)
+	}
+}
+
+func sameSecond(a, b *metav1.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Unix() == b.Unix()
+}
+
+func revertedSwaps(t *testing.T, reg prometheus.Gatherer) float64 {
+	t.Helper()
+	got, _ := sampleValue(t, reg, "osrm_deployment_swaps_total", map[string]string{swapResultLabel: "reverted"})
+	return got
+}
+
+// Before the interval passes the failed swap is held on the served dataset, and the
+// operator wakes when the retry is due.
+func TestDeployRetryPendingWaitsForTheInterval(t *testing.T) {
+	k := failedSwapCluster(t, 3)
+	c := k.c
+	r := k.r
+	rec := k.rec
+	dep := k.dep
+	servedDS := k.servedDS
+	failedDS := k.failedDS
+	plan := retryPlanOf(t, c, dep)
+
+	stepClock(t, r, time.Minute)
+	result := mustReconcile(t, r, dep, "pass before the retry is due")
+
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertDeployReadyTrue(t, c, dep)
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapRetryPending)
+	if !strings.Contains(cond.Message, "Retry 1 of 3 at 2026-09-12T12:02:00Z") {
+		t.Errorf("message %q does not say when retry 1 of 3 is due", cond.Message)
+	}
+	assertRetryPlan(t, c, dep, plan)
+	if plan.FailedDataset != failedDS.Name {
+		t.Errorf("failed dataset = %q, want %q", plan.FailedDataset, failedDS.Name)
+	}
+	if result.RequeueAfter != time.Minute {
+		t.Errorf("RequeueAfter = %v, want the minute left until the retry", result.RequeueAfter)
+	}
+	assertNoEvent(t, rec)
+}
+
+// Once due, with every pod on the served dataset and available, the same built
+// dataset is applied again: no new dataset, no build.
+func TestDeployRetryStartsWhenDue(t *testing.T) {
+	k := failedSwapCluster(t, 3)
+	c := k.c
+	r := k.r
+	rec := k.rec
+	dep := k.dep
+	failedDS := k.failedDS
+	datasets := datasetCount(t, c, dep)
+
+	stepClock(t, r, retryInterval)
+	mustReconcile(t, r, dep, "pass when the retry is due")
+
+	assertTemplateRestoresFrom(t, c, dep, failedDS)
+	assertDeployReadyTrue(t, c, dep)
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+	if want := fmt.Sprintf("Retrying the swap to dataset %q (retry 1 of 3)", failedDS.Name); cond.Message != want {
+		t.Errorf("message = %q, want %q", cond.Message, want)
+	}
+	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: failedDS.Name, Attempts: 1,
+		LastFailureTime: metaTime(trackingNow), RetryStartTime: metaTime(trackingNow.Add(retryInterval))})
+	if got := datasetCount(t, c, dep); got != datasets {
+		t.Errorf("datasets = %d, want %d: a retry builds nothing", got, datasets)
+	}
+	assertNoEvent(t, rec)
+}
+
+// A due retry waits while the served pods are not all available.
+func TestDeployRetryWaitsForServingPods(t *testing.T) {
+	k := failedSwapCluster(t, 3)
+	c := k.c
+	r := k.r
+	dep := k.dep
+	servedDS := k.servedDS
+	setServingStatus(t, c, dep, appsv1.DeploymentStatus{ObservedGeneration: 999, Replicas: 1, UpdatedReplicas: 1})
+
+	stepClock(t, r, retryInterval)
+	mustReconcile(t, r, dep, "pass with the retry due and no pod available")
+
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapRetryPending)
+	want := fmt.Sprintf("Retry 1 of 3 is due and starts once every serving pod runs dataset %q and is available",
+		servedDS.Name)
+	if !strings.Contains(cond.Message, want) {
+		t.Errorf("message %q does not contain %q", cond.Message, want)
+	}
+}
+
+// A retry never starts from zero replicas. It waits at zero, the scale-up starts the
+// pods on the served dataset, and the retry starts once they are available.
+func TestDeployAtZeroRetryWaitsForTheScaleUp(t *testing.T) {
+	k := failedSwapCluster(t, 3)
+	c := k.c
+	r := k.r
+	dep := k.dep
+	servedDS := k.servedDS
+	failedDS := k.failedDS
+	scaleTo(t, c, dep, 0)
+	stepClock(t, r, retryInterval)
+
+	mustReconcile(t, r, dep, "pass at zero with the retry due")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertServingReplicas(t, c, dep, 0)
+	assertScaledToZeroReady(t, c, dep)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapRetryPending)
+	setServingStatus(t, c, dep, noPods())
+
+	scaleTo(t, c, dep, 1)
+	mustReconcile(t, r, dep, "pass after the scale-up, pod starting")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapRetryPending)
+
+	settleServing(t, c, dep)
+	mustReconcile(t, r, dep, "pass with the pod up on the served dataset")
+	assertTemplateRestoresFrom(t, c, dep, failedDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+}
+
+// A retry under way is cut short by a scale to zero: the template goes back to the
+// served dataset, so the scale-up never starts pods on the failed one. It is no
+// failed try, and the retry is due again once pods serve.
+func TestDeployRetryCutShortAtZero(t *testing.T) {
+	k := startedRetryCluster(t, 3)
+	c := k.c
+	r := k.r
+	rec := k.rec
+	dep := k.dep
+	servedDS := k.servedDS
+	failedDS := k.failedDS
+
+	scaleTo(t, c, dep, 0)
+	mustReconcile(t, r, dep, "pass at zero mid-retry")
+
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertServingReplicas(t, c, dep, 0)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapRetryPending)
+	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: failedDS.Name, Attempts: 1,
+		LastFailureTime: metaTime(trackingNow), NextRetryTime: metaTime(trackingNow.Add(retryInterval))})
+	if got := revertedSwaps(t, k.reg); got != 1 {
+		t.Errorf("reverted swaps = %v, want 1: a retry cut short is no failed try", got)
+	}
+	assertNoEvent(t, rec)
+}
+
+// A retry whose rollout stalls is one more failed try: back to the served dataset,
+// the count and the reverted counter move once, and the next retry is planned.
+func TestDeployFailedRetryCountsTheTry(t *testing.T) {
+	k := startedRetryCluster(t, 3)
+	c := k.c
+	r := k.r
+	rec := k.rec
+	dep := k.dep
+	servedDS := k.servedDS
+	failedDS := k.failedDS
+	setServingStatus(t, c, dep, stalledStatus(1))
+
+	stepClock(t, r, time.Minute)
+	mustReconcile(t, r, dep, "pass that sees the retry stall")
+
+	failedAt := trackingNow.Add(retryInterval + time.Minute)
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapRetryPending)
+	if !strings.Contains(cond.Message, "Retry 2 of 3 at 2026-09-12T12:05:00Z") {
+		t.Errorf("message %q does not plan retry 2 of 3", cond.Message)
+	}
+	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: failedDS.Name, Attempts: 2,
+		LastFailureTime: metaTime(failedAt), NextRetryTime: metaTime(failedAt.Add(retryInterval))})
+	if e := drainEvent(rec); !strings.Contains(e, string(EventSwapReverted)) {
+		t.Errorf("expected a %s warning event, got %q", EventSwapReverted, e)
+	}
+	if got := revertedSwaps(t, k.reg); got != 2 {
+		t.Errorf("reverted swaps = %v, want 2", got)
+	}
+}
+
+// Right after a revert the cache can still show the stalled rollout toward the failed
+// dataset. With no retry under way that stall is the failure already counted.
+func TestDeployStaleStallAfterARevertIsNotCountedAgain(t *testing.T) {
+	k := failedSwapCluster(t, 3)
+	c := k.c
+	r := k.r
+	rec := k.rec
+	dep := k.dep
+	servedDS := k.servedDS
+	failedDS := k.failedDS
+	plan := retryPlanOf(t, c, dep)
+	stale := servingDeploymentOf(t, c, dep)
+	stale.Spec = liveServingDeployment(dep, failedDS, 2, appsv1.DeploymentStatus{}).Spec
+	if err := c.Update(context.Background(), stale); err != nil {
+		t.Fatalf("seed the stale view: %v", err)
+	}
+	setServingStatus(t, c, dep, stalledStatus(1))
+
+	mustReconcile(t, r, dep, "pass reading the stale stall")
+
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapRetryPending)
+	assertRetryPlan(t, c, dep, plan)
+	assertNoEvent(t, rec)
+	if got := revertedSwaps(t, k.reg); got != 1 {
+		t.Errorf("reverted swaps = %v, want 1", got)
+	}
+}
+
+// After the last retry fails the swap is given up on, as with no retries: SwapFailed,
+// no next retry, held on later passes.
+func TestDeployLastRetryFailsGivesUp(t *testing.T) {
+	k := startedRetryCluster(t, 1)
+	c := k.c
+	r := k.r
+	rec := k.rec
+	dep := k.dep
+	servedDS := k.servedDS
+	failedDS := k.failedDS
+	setServingStatus(t, c, dep, stalledStatus(1))
+
+	mustReconcile(t, r, dep, "pass that sees the last retry stall")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+	if !strings.Contains(cond.Message, "given up on after all 2 tries") {
+		t.Errorf("message %q does not say every try failed", cond.Message)
+	}
+	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: failedDS.Name, Attempts: 2,
+		LastFailureTime: metaTime(trackingNow.Add(retryInterval))})
+	if e := drainEvent(rec); !strings.Contains(e, string(EventSwapReverted)) {
+		t.Errorf("expected a %s warning event, got %q", EventSwapReverted, e)
+	}
+	if got := revertedSwaps(t, k.reg); got != 2 {
+		t.Errorf("reverted swaps = %v, want 2", got)
+	}
+
+	settleServing(t, c, dep)
+	stepClock(t, r, 24*time.Hour)
+	result := mustReconcile(t, r, dep, "a day later")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, blockedPollInterval)
+	}
+	assertNoEvent(t, rec)
+}
+
+// A retry whose rollout completes ends the failed swap: the dataset is served and
+// status.datasetSwap is cleared in the same pass.
+func TestDeployRetrySucceeds(t *testing.T) {
+	k := startedRetryCluster(t, 3)
+	c := k.c
+	r := k.r
+	dep := k.dep
+	failedDS := k.failedDS
+	settleServing(t, c, dep)
+
+	mustReconcile(t, r, dep, "pass that sees the retry complete")
+
+	assertTemplateRestoresFrom(t, c, dep, failedDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+	assertServed(t, c, dep, failedDS.Name)
+	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{})
+	if got := revertedSwaps(t, k.reg); got != 1 {
+		t.Errorf("reverted swaps = %v, want 1", got)
+	}
+}
+
+// A replica change, by a person or by the autoscaler, changes nothing in the retry
+// plan: no early retry, no reset.
+func TestDeployReplicaChangeKeepsTheRetryPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*osrmv1alpha1.OSRMDeployment)
+	}{
+		{"a user edits spec.serving.replicas", func(*osrmv1alpha1.OSRMDeployment) {}},
+		{"the autoscaler writes the count", func(dep *osrmv1alpha1.OSRMDeployment) { enableAutoscaling(dep, 2, 9) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := failedSwapCluster(t, 3)
+			c := k.c
+			r := k.r
+			rec := k.rec
+			dep := k.dep
+			servedDS := k.servedDS
+			editSpec(t, c, dep, tc.setup)
+			plan := retryPlanOf(t, c, dep)
+
+			scaleTo(t, c, dep, 3)
+			mustReconcile(t, r, dep, "pass after the new count")
+
+			assertTemplateRestoresFrom(t, c, dep, servedDS)
+			assertServingReplicas(t, c, dep, 3)
+			assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapRetryPending)
+			assertRetryPlan(t, c, dep, plan)
+			assertNoEvent(t, rec)
+		})
+	}
+}
+
+// Status is the operator's only memory of the plan. A restarted operator reading
+// nothing but the stored objects keeps it, and retries when it is due.
+func TestDeployRetryPlanSurvivesAnOperatorRestart(t *testing.T) {
+	k := failedSwapCluster(t, 3)
+	before := k.c
+	dep := k.dep
+	servedDS := k.servedDS
+	failedDS := k.failedDS
+	stored := getDeploy(t, before, dep)
+	reverted := servingDeploymentOf(t, before, dep)
+	for _, obj := range []client.Object{stored, reverted} {
+		obj.SetResourceVersion("")
+	}
+	plan := stored.Status.DatasetSwap
+
+	after, s, rec := retryFakeCluster(t, stored, servedDS, failedDS, reverted)
+	restarted := newDeployReconciler(after, s, rec)
+	stepClock(t, restarted, time.Minute)
+	mustReconcile(t, restarted, dep, "first pass of the restarted operator")
+	assertTemplateRestoresFrom(t, after, dep, servedDS)
+	assertRetryPlan(t, after, dep, plan)
+
+	stepClock(t, restarted, time.Minute)
+	mustReconcile(t, restarted, dep, "pass when the retry is due")
+	assertTemplateRestoresFrom(t, after, dep, failedDS)
+	assertDatasetUpToDate(t, after, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+}
+
+// A new target ends the failed swap and its plan, as an edit always has.
+func TestDeployNewTargetDropsThePendingRetry(t *testing.T) {
+	k := failedSwapCluster(t, 3)
+	c := k.c
+	r := k.r
+	dep := k.dep
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.Dataset.SourceDate = "260101" })
+	newTarget := builtDataset(getDeploy(t, c, dep))
+	if err := c.Create(context.Background(), newTarget); err != nil {
+		t.Fatalf("seed the new target: %v", err)
+	}
+
+	mustReconcile(t, r, dep, "pass after the edit")
+
+	assertTemplateRestoresFrom(t, c, dep, newTarget)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{})
+}
+
+// A newer tracked date ends the failed swap and its plan: the new dataset builds.
+func TestDeployNewerDateDropsThePendingRetry(t *testing.T) {
+	dep, servedDS, targetDS, live := failedSwapTrackingFixture()
+	dep.Status.DatasetSwap.Attempts = 1
+	dep.Status.DatasetSwap.LastFailureTime = metaTime(trackingNow.Add(-time.Hour))
+	resolver := &stubResolver{date: newestDate}
+	s := deployUnitScheme(t)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).Build()
+
+	if _, err := reconcileDeploy(t, trackingReconciler(c, s, events.NewFakeRecorder(10), resolver), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonBuildingDataset)
+	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{})
+}
+
+// limit 0 is the behaviour from before retries: the first failure is final.
+func TestDeployRetriesOffGivesUpAtOnce(t *testing.T) {
+	k := failedSwapCluster(t, 0)
+	c := k.c
+	r := k.r
+	dep := k.dep
+	servedDS := k.servedDS
+	failedDS := k.failedDS
+
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+	for _, want := range []string{failedDS.Name, servedDS.Name, progressDeadlineExceeded,
+		"not tried again while it stays the target"} {
+		if !strings.Contains(cond.Message, want) {
+			t.Errorf("SwapFailed message %q does not mention %q", cond.Message, want)
+		}
+	}
+	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: failedDS.Name, Attempts: 1,
+		LastFailureTime: metaTime(trackingNow)})
+
+	stepClock(t, r, 7*24*time.Hour)
+	mustReconcile(t, r, dep, "a week later")
+	assertTemplateRestoresFrom(t, c, dep, servedDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
+}
+
+// Raising the limit after giving up plans a retry from the last failure, which is a
+// way to retry by hand without a rebuild.
+func TestDeployLimitRaisedAfterGivingUpRetries(t *testing.T) {
+	k := failedSwapCluster(t, 0)
+	c := k.c
+	r := k.r
+	dep := k.dep
+	failedDS := k.failedDS
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) { got.Spec.SwapRetry.Limit = ptr.To(int32(1)) })
+	stepClock(t, r, retryInterval)
+
+	mustReconcile(t, r, dep, "pass after the limit was raised")
+
+	assertTemplateRestoresFrom(t, c, dep, failedDS)
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+}
+
+// An interval edit moves the next retry at once.
+func TestDeployIntervalEditMovesTheNextRetry(t *testing.T) {
+	k := failedSwapCluster(t, 3)
+	c := k.c
+	r := k.r
+	dep := k.dep
+	failedDS := k.failedDS
+	editSpec(t, c, dep, func(got *osrmv1alpha1.OSRMDeployment) {
+		got.Spec.SwapRetry.Interval = &metav1.Duration{Duration: time.Hour}
+	})
+
+	result := mustReconcile(t, r, dep, "pass after the interval edit")
+	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: failedDS.Name, Attempts: 1,
+		LastFailureTime: metaTime(trackingNow), NextRetryTime: metaTime(trackingNow.Add(time.Hour))})
+	if result.RequeueAfter != blockedPollInterval {
+		t.Errorf("RequeueAfter = %v, want the %v poll, sooner than the retry", result.RequeueAfter, blockedPollInterval)
+	}
+
+	stepClock(t, r, time.Hour)
+	mustReconcile(t, r, dep, "pass an hour later")
+	assertTemplateRestoresFrom(t, c, dep, failedDS)
 }

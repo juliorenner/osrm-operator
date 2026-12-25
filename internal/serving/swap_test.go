@@ -165,7 +165,7 @@ func TestDecideSwap(t *testing.T) {
 		{"a failed swap blocks the target before stall detection, with no detail",
 			failedSwap, served, target, stalledOnTarget, served, SwapFailed, ""},
 		{"a stalled rollout toward the target reverts with the cause",
-			dep, served, target, stalledOnTarget, served, SwapFailed,
+			dep, served, target, stalledOnTarget, served, SwapRetryPending,
 			progressDeadlineExceededReason + ": " + stalledMessage},
 		{"a stall while the template is still on the served dataset is not a swap stall",
 			dep, served, target, stalledOnServed, target, SwapProceeding, ""},
@@ -187,7 +187,7 @@ func TestDecideSwap(t *testing.T) {
 			dep, target, target, liveDeployment(t, dep, target, completeRollout), target, SwapProceeding, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			payload, phase, detail := decideSwap(tc.dep, tc.served, tc.target, tc.live)
+			payload, phase, detail := decideSwap(tc.dep, tc.served, tc.target, tc.live, retryNow)
 			if payload != tc.wantPayload {
 				t.Errorf("payload = %v, want %v", nameOf(payload), nameOf(tc.wantPayload))
 			}
@@ -368,8 +368,8 @@ func TestReconcileRevertsStalledSwap(t *testing.T) {
 	h := setup(t, dep, served, target, liveDeployment(t, dep, target, stalledRollout))
 
 	outcome := reconcileOutcome(t, h, dep, target)
-	if outcome.Phase != SwapFailed || !strings.Contains(outcome.FailureDetail, progressDeadlineExceededReason) {
-		t.Fatalf("outcome = %+v, want Failed with the Progressing cause", outcome)
+	if outcome.Phase != SwapRetryPending || !strings.Contains(outcome.FailureDetail, progressDeadlineExceededReason) {
+		t.Fatalf("outcome = %+v, want RetryPending with the Progressing cause", outcome)
 	}
 	if got := snapshotOf(t, outcome.Deploy); got != snapshot.GetSnapshotName(served.Name) {
 		t.Errorf("applied snapshot = %q, want the served dataset's (reverted)", got)
@@ -525,8 +525,8 @@ func TestReconcileReportsTheFailedSwapDataset(t *testing.T) {
 			h := setup(t, objs...)
 
 			outcome := reconcileOutcome(t, h, tc.dep, tc.servable)
-			if outcome.FailedSwapDataset != tc.wantDataset {
-				t.Errorf("FailedSwapDataset = %q, want %q (phase %q)", outcome.FailedSwapDataset, tc.wantDataset, outcome.Phase)
+			if got := outcome.DatasetSwap.FailedDataset; got != tc.wantDataset {
+				t.Errorf("DatasetSwap.FailedDataset = %q, want %q (phase %q)", got, tc.wantDataset, outcome.Phase)
 			}
 		})
 	}
