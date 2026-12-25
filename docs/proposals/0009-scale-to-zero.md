@@ -199,6 +199,12 @@ dataset), before the `SwapFailed` hold of rule 9 and the `DatasetUpToDate` wordi
 
 ## Amendment (2026-12-24): a failed swap belongs to its dataset
 
+> **Superseded in part by [proposal 0010](./0010-swap-retry.md) (2026-12-25).** A failed swap is now
+> retried with the same built dataset, `spec.swapRetry.limit` times (default 3), while pods serve the
+> old dataset. "Not tried again while it stays the target" holds only once the retries are used up,
+> or with `limit: 0`. Everything else here stands: a scale event, a restart or an autoscaler write
+> still never retries a failed swap early.
+
 **The bug.** Found on Kind right after release. Serving A at 1 replica, the swap to B fails and
 reverts to A (`SwapFailed`). Scaled to 0, then to 1: the scale-up moved `metadata.generation`, the
 verdict was released, and the swap to B was retried. With no pod left on A, the only pod started on

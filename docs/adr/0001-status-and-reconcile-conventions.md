@@ -153,6 +153,20 @@ removed and `setDatasetUpToDate` is again the only writer of `DatasetUpToDate`.
 `recordFailedSwapDataset`, called in the same status step, is the only writer of
 `status.datasetSwap.failedDataset`.
 
+## Amendment (2026-12-25): a failed swap's retry is a third time-based requeue
+
+Proposal 0010 retries a failed swap after `spec.swapRetry.interval`. Two rules from the 2026-09-11
+amendment carry over:
+
+- **The wake is derived from persisted state.** `status.datasetSwap.lastFailureTime` plus the
+  interval is the next retry; the serving handler returns the time until it, and the controller
+  returns the earliest of that, the schedule wake and the blocker poll. A restart loses nothing.
+- **The clock is injected** into the serving handler, as into the upgrade handler.
+
+`recordDatasetSwap` replaces `recordFailedSwapDataset` and writes the whole `status.datasetSwap`
+(the failed dataset, the try count and the times) in the same status step. It is that object's only
+writer. `setDatasetUpToDate` stays the only writer of `DatasetUpToDate`.
+
 ## References
 
 - `internal/controller/osrmdataset_controller.go` (`Reconcile`, `setReady`, `isTerminal`, the deferred patch).

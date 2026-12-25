@@ -115,8 +115,8 @@ Four things a reader of these queries should know:
   restarts an alert's `for:` timer. `max without(reason)` avoids that.
 - **One bad slot is many failed checks.** A failed check retries every five minutes for an hour.
   Alert on the condition gauge, and use the counter for graphs.
-- **`reverted` counts real reverts only.** A scale write retries no failed swap (proposal 0009
-  amendment), so it never adds a revert. Nor does a failed swap held through a missing
+- **`reverted` counts real reverts only.** A scale write retries no failed swap early (proposal 0009
+  amendment, proposal 0010), so it never adds a revert. A retry that fails adds one. Nor does a failed swap held through a missing
   prerequisite, or one an upgraded operator names for the first time.
 - **Pair every counter alert with the condition gauge.** A counter can miss an event that comes
   before a scrape saw its series at `0` (rule 13). The gauge is a level and has no such gap:
@@ -135,9 +135,9 @@ Four things a reader of these queries should know:
    nothing.
 5. A swap is `completed` when the served dataset name changes from one name to another. The first
    dataset a deployment ever serves is not a swap.
-6. A swap is `reverted` when `status.datasetSwap.failedDataset` names a dataset it did not name before,
-   and the `DatasetUpToDate` reason was not already `SwapFailed` (amended with proposal 0009: the
-   reason alone counted a held swap again after a missing prerequisite).
+6. A swap is `reverted` when `status.datasetSwap.lastFailureTime` moves forward: each failed try,
+   the first and each failed retry, counts once (amended with proposal 0010; before it, a new name in
+   `status.datasetSwap.failedDataset` counted, and before proposal 0009 the `SwapFailed` reason).
 7. An upstream check ran when `status.upgrade.lastCheckTime` is set after the pass and is later
    than it was before, or was unset before. It succeeded when `lastSuccessfulCheckTime` moved the
    same way. A time that is cleared, as pinning a tracked deployment does, is not a check.

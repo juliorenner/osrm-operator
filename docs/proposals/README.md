@@ -14,7 +14,8 @@ discussed before implementation.
 | [0006](./0006-production-config-surface.md) | Production config surface: `autoscaling`, `disruptionBudget`, `affinity`, `priorityClassName` | Provisional (draft for discussion; fills 0003's reserved serving-knobs note and supersedes its `replicas` default; superseded in part by 0009) |
 | [0007](./0007-operator-metrics.md) | Operator metrics: six Prometheus metrics derived from status | Adopted (delivers the metrics part of 0001's "Observability: metrics & events" note, the event audit is a follow-up; closes its "Notification channels" note) |
 | [0008](./0008-dataset-history-rollback.md) | Keep the previous dataset so a rollback needs no rebuild: `spec.history.limit`, `status.history` | Adopted (delivers 0001's `historyLimit` and "Rollback" section) |
-| [0009](./0009-scale-to-zero.md) | Scale an OSRMDeployment to zero and keep its dataset: `replicas: 0` | Adopted (supersedes 0006's `replicas` minimum of 1 and its budget floor rules at a floor of 0) |
+| [0009](./0009-scale-to-zero.md) | Scale an OSRMDeployment to zero and keep its dataset: `replicas: 0` | Adopted (supersedes 0006's `replicas` minimum of 1 and its budget floor rules at a floor of 0; superseded in part by 0010) |
+| [0010](./0010-swap-retry.md) | Retry a failed swap with a backoff: `spec.swapRetry`, `status.datasetSwap` retry fields | Adopted (supersedes 0009's "not tried again while it stays the target"; amends 0007's rule 6) |
 
 Future enhancements (non-GCP block storage, ingress examples, richer post-deploy validation) will be
 added here as their own numbered proposals rather than expanding proposal 0001.
