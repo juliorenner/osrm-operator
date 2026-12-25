@@ -69,11 +69,13 @@ const (
 	readinessProbeTimeoutSeconds   int32 = 2
 	readinessProbeFailureThreshold int32 = 3
 
-	// Liveness kills only a pod silent for ~2 minutes (12 x 10s, 5s each to answer).
+	// Liveness kills only a pod silent for ~5 minutes (30 x 10s, 5s each to answer).
 	// The old shared 1s x 3 probe killed healthy pods on a GKE cluster: cold mmap
 	// pods at normal load and heap pods at their CPU limit, each kill a full reload.
+	// A pod failing readiness is already out of the Service, so waiting costs
+	// capacity, not errors, and a cold mmap pod was seen silent for minutes.
 	livenessProbeTimeoutSeconds   int32 = 5
-	livenessProbeFailureThreshold int32 = 12
+	livenessProbeFailureThreshold int32 = 30
 )
 
 const (

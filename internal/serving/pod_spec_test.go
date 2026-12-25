@@ -166,7 +166,7 @@ func TestBuildServingDeploymentProbes(t *testing.T) {
 
 // Readiness and liveness hit the same endpoint but do different jobs: readiness takes a
 // slow pod out of the Service quickly, liveness kills only a pod that stays silent for
-// about two minutes, so a busy or cold pod is drained instead of restarted.
+// about five minutes, so a busy or cold pod is drained instead of restarted.
 func TestBuildServingDeploymentProbeTimings(t *testing.T) {
 	c := servingContainerOf(t, buildDeployment(t, newDeployment(), newBuiltDataset()))
 
@@ -176,7 +176,7 @@ func TestBuildServingDeploymentProbeTimings(t *testing.T) {
 		periodSeconds, timeoutSeconds, failureThreshold int32
 	}{
 		{name: "readiness", probe: c.ReadinessProbe, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3},
-		{name: "liveness", probe: c.LivenessProbe, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 12},
+		{name: "liveness", probe: c.LivenessProbe, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.probe == nil {
