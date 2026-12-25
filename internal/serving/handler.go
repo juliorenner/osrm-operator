@@ -58,6 +58,9 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 
 	payload, phase, detail := decideSwap(dep, served, target, live)
 	outcome := ServingOutcome{Phase: phase, FailureDetail: detail, Served: served, Applied: payload}
+	if outcome.SwapFailedDataset, err = h.swapFailedDatasetAfter(ctx, dep, phase); err != nil {
+		return ServingOutcome{}, fmt.Errorf("resolving the failed swap's dataset: %w", err)
+	}
 	if payload == nil {
 		return outcome, nil
 	}

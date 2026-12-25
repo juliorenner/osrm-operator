@@ -503,8 +503,8 @@ type OSRMDeploymentStatus struct {
 	//   the blocking failure (e.g. "TargetDatasetFailed", "DatasetConflict").
 	//   "SwapFailed" means a swap rollout was given up on and the serving pods were
 	//   pointed back at the dataset they were already serving; it persists, whatever
-	//   the replica count, until the target dataset is deleted (its rebuild starts) or the target moves
-	//   to a different dataset. status.swapFailedDataset names the one given up on.
+	//   the replica count, until the target moves to another dataset or the failed
+	//   one is deleted to be rebuilt. status.swapFailedDataset names that dataset.
 	//   While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
 	//   template is on the built target, whose pods start once the count rises;
 	//   status.served keeps the last dataset pods ran.
@@ -521,6 +521,15 @@ type OSRMDeploymentStatus struct {
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// SwapFailedDataset names the dataset whose swap rollout was given up on, and
+	// is empty when none was. It is not tried again while it stays the target,
+	// whatever the replica count. DatasetUpToDate reads "SwapFailed" meanwhile,
+	// unless a missing prerequisite shows its own reason. To retry it while pods
+	// are running, delete that dataset so it is rebuilt; or change spec.dataset so
+	// it names another one.
+	// +optional
+	SwapFailedDataset string `json:"swapFailedDataset,omitempty"`
 
 	// observedGeneration is the .metadata.generation the controller last reconciled.
 	// It lets clients tell whether the current status reflects the latest spec.
@@ -564,13 +573,6 @@ type OSRMDeploymentStatus struct {
 	// +listType=atomic
 	// +optional
 	History []PreviousDataset `json:"history,omitempty"`
-
-	// SwapFailedDataset names the dataset whose swap was given up on, while
-	// DatasetUpToDate reads "SwapFailed", and is empty otherwise. That dataset is
-	// not tried again while it stays the target, whatever the replica count:
-	// delete it to rebuild and retry it, or change spec.dataset so it names another one.
-	// +optional
-	SwapFailedDataset string `json:"swapFailedDataset,omitempty"`
 }
 
 // +kubebuilder:object:root=true
