@@ -283,3 +283,17 @@ serving.
 
 A first run on another cluster was discarded: the host's container runtime restarted mid-run, so
 its progress-deadline timing could not be trusted.
+
+Review round, 2026-12-25 (UTC), on a fresh throwaway cluster with the round's code. B = 261222
+was served; the swap to C = 261223 stalled the runbook 4c way (nodes tainted, the surge pod
+`Pending`). Each pass below was woken by an annotation on the CR.
+
+| Claim | How it was checked | Result |
+| --- | --- | --- |
+| The swap is given up on | 01:45:09 rollout toward C starts, surge pod `Pending` | 02:30:10 `SwapFailed`, `swapFailedDataset` = C, template on B, one `SwapReverted` event naming the retry "while pods are running" |
+| A missing StorageClass keeps it, above zero | 02:30:31 untaint, delete `csi-hostpath-sc` | `StorageClassNotFound`, `swapFailedDataset` = C, template on B, B's pod untouched |
+| It returns once the class is back | 02:30:37 recreate the class | `SwapFailed` again ("given up on (earlier)"), template on B, same pod |
+| The same at zero | 02:30:43 scale to 0, delete and recreate the class | `StorageClassNotFound`, then `SwapFailed` with `ScaledToZero`; template on B at 0 throughout |
+| The scale-up after it starts on B | 02:31 scale to 1 | the pod restores from B, not C. It crash-looped: the snapshot watcher of an earlier, discarded attempt had truncated B's archive after B's first pod restored it, so B itself was broken in this run. The operator's choice is the claim checked |
+| A `SwapFailed` from an older operator, at zero | 02:34:17 manager stopped, scaled to 0, `swapFailedDataset` removed through the status subresource | 02:34:39 manager back: `swapFailedDataset` = C again, `SwapFailed`, template on B at 0; scaled to 1, the new pod on B |
+| RBAC under real enforcement | `grep -ic forbidden` on the last manager's log | 0 |

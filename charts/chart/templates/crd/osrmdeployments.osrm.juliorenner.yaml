@@ -1682,9 +1682,10 @@ spec:
                     with a reason naming the phase (e.g. "BuildingDataset", "RollingOut") or
                     the blocking failure (e.g. "TargetDatasetFailed", "DatasetConflict").
                     "SwapFailed" means a swap rollout was given up on and the serving pods were
-                    pointed back at the dataset they were already serving; it persists, whatever
-                    the replica count, until the target moves to another dataset or the failed
-                    one is deleted to be rebuilt. status.swapFailedDataset names that dataset.
+                    pointed back at the dataset they were already serving. The verdict persists,
+                    whatever the replica count, until the target moves to another dataset or the
+                    failed one is deleted to be rebuilt. status.swapFailedDataset names that
+                    dataset; a missing prerequisite may show its own reason meanwhile.
                     While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
                     template is on the built target, whose pods start once the count rises;
                     status.served keeps the last dataset pods ran.
