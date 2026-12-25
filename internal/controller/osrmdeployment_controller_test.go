@@ -1543,7 +1543,7 @@ func stalledStatus(updatedReplicas int32) appsv1.DeploymentStatus {
 }
 
 // markSwapFailed seeds the persisted state a previous pass's revert leaves behind: the
-// SwapFailed reason and status.failedSwap.dataset naming the current target.
+// SwapFailed reason and status.datasetSwap.failedDataset naming the current target.
 func markSwapFailed(dep *osrmv1alpha1.OSRMDeployment) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionDatasetUpToDate),
@@ -1552,14 +1552,14 @@ func markSwapFailed(dep *osrmv1alpha1.OSRMDeployment) {
 		ObservedGeneration: dep.Generation,
 		Message:            "Swap to the target dataset was given up on; serving the previous dataset",
 	})
-	dep.Status.FailedSwap.Dataset = dataset.GetTargetDatasetName(dep)
+	dep.Status.DatasetSwap.FailedDataset = dataset.GetTargetDatasetName(dep)
 }
 
-// assertFailedSwapDataset checks which dataset status.failedSwap.dataset names.
+// assertFailedSwapDataset checks which dataset status.datasetSwap.failedDataset names.
 func assertFailedSwapDataset(t *testing.T, c client.Client, dep *osrmv1alpha1.OSRMDeployment, want string) {
 	t.Helper()
-	if got := getDeploy(t, c, dep).Status.FailedSwap.Dataset; got != want {
-		t.Errorf("status.failedSwap.dataset = %q, want %q", got, want)
+	if got := getDeploy(t, c, dep).Status.DatasetSwap.FailedDataset; got != want {
+		t.Errorf("status.datasetSwap.failedDataset = %q, want %q", got, want)
 	}
 }
 
@@ -5669,7 +5669,7 @@ func TestDeploySwapFailedOutlivesAMissingStorageClass(t *testing.T) {
 	}
 }
 
-// A SwapFailed written by an operator older than status.failedSwap.dataset names no
+// A SwapFailed written by an operator older than status.datasetSwap.failedDataset names no
 // dataset. It is about the current target, above zero and at zero: the template stays
 // on the served dataset, the first pass names the failed dataset, and a scale-up
 // starts the pod on the served dataset.
@@ -5685,7 +5685,7 @@ func TestDeployKeepsASwapFailedThatNamesNoDataset(t *testing.T) {
 			dep, servedDS, live := swapFixture()
 			failedDS := builtDataset(dep)
 			markSwapFailed(dep)
-			dep.Status.FailedSwap.Dataset = ""
+			dep.Status.DatasetSwap.FailedDataset = ""
 			dep.Spec.Serving.Replicas = ptr.To(tc.replicas)
 			c, s, rec := fakeClusterWith(t, dep, servedDS, failedDS, live)
 			r := newDeployReconciler(c, s, rec)
@@ -5710,7 +5710,7 @@ func TestDeployASwapFailedThatNamesNoDatasetDoesNotHoldARollback(t *testing.T) {
 	t.Run("back to the served dataset", func(t *testing.T) {
 		dep, servedDS, live := servedFixture()
 		markSwapFailed(dep)
-		dep.Status.FailedSwap.Dataset = ""
+		dep.Status.DatasetSwap.FailedDataset = ""
 		c, s, rec := fakeClusterWith(t, dep, servedDS, live)
 
 		mustReconcile(t, newDeployReconciler(c, s, rec), dep, "first pass of the upgraded operator")
@@ -5728,7 +5728,7 @@ func TestDeployASwapFailedThatNamesNoDatasetDoesNotHoldARollback(t *testing.T) {
 		dep.Status.History = []osrmv1alpha1.PreviousDataset{{Dataset: keptDS.Name}}
 		dep.Spec.Dataset = keptSpec
 		markSwapFailed(dep)
-		dep.Status.FailedSwap.Dataset = ""
+		dep.Status.DatasetSwap.FailedDataset = ""
 		live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
 		c, s, rec := fakeClusterWith(t, dep, servedDS, keptDS, live)
 

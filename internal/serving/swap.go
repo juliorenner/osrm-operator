@@ -58,7 +58,7 @@ type ServingOutcome struct {
 	// control, so this pass wrote none.
 	DisruptionBudgetConflict bool
 	// FailedSwapDataset is the dataset a failed swap is about after this pass, for
-	// status.failedSwap.dataset; empty when no failed swap holds.
+	// status.datasetSwap.failedDataset; empty when no failed swap holds.
 	FailedSwapDataset string
 }
 
@@ -95,13 +95,13 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 
 // failedSwapDataset is the dataset a recorded failed swap is about, or "" when none
 // is recorded. A SwapFailed written by an operator older than
-// status.failedSwap.dataset names no dataset; it is about the current target, since
+// status.datasetSwap.failedDataset names no dataset; it is about the current target, since
 // that operator released the verdict whenever the target moved. A target that was
 // served or is kept in the history never failed a swap: the spec was set back to it
 // while no operator ran, and that rollback goes ahead.
 func failedSwapDataset(dep *osrmv1alpha1.OSRMDeployment) string {
-	if dep.Status.FailedSwap.Dataset != "" {
-		return dep.Status.FailedSwap.Dataset
+	if dep.Status.DatasetSwap.FailedDataset != "" {
+		return dep.Status.DatasetSwap.FailedDataset
 	}
 	target := dataset.GetTargetDatasetName(dep)
 	if PersistedSwapFailure(dep) == nil || target == dep.Status.Served.Dataset ||

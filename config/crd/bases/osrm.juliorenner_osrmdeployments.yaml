@@ -1681,7 +1681,7 @@ spec:
                     "SwapFailed" means a swap rollout was given up on and the serving pods were
                     pointed back at the dataset they were already serving. The verdict persists,
                     whatever the replica count, until the target moves to another dataset or the
-                    failed one is deleted to be rebuilt. status.failedSwap.dataset names that
+                    failed one is deleted to be rebuilt. status.datasetSwap.failedDataset names that
                     dataset; a missing prerequisite may show its own reason meanwhile.
                     While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
                     template is on the built target, whose pods start once the count rises;
@@ -1753,14 +1753,18 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              failedSwap:
+              datasetSwap:
                 description: |-
-                  FailedSwap describes the swap rollout that was given up on. Absent when no
-                  swap was given up on.
+                  DatasetSwap records a swap to a new dataset that was given up on. Absent
+                  when no swap was given up on.
                 properties:
-                  dataset:
-                    description: Dataset names the dataset whose swap rollout was
-                      given up on.
+                  failedDataset:
+                    description: |-
+                      FailedDataset names the dataset whose swap rollout was given up on. It is
+                      not tried again while it stays the target, whatever the replica count.
+                      DatasetUpToDate reads "SwapFailed" meanwhile, unless a missing prerequisite
+                      shows its own reason. To retry it while pods are running, delete that
+                      dataset so it is rebuilt; or change spec.dataset so it names another one.
                     type: string
                 type: object
               history:

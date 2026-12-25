@@ -135,7 +135,7 @@ Four things a reader of these queries should know:
    nothing.
 5. A swap is `completed` when the served dataset name changes from one name to another. The first
    dataset a deployment ever serves is not a swap.
-6. A swap is `reverted` when `status.failedSwap.dataset` names a dataset it did not name before,
+6. A swap is `reverted` when `status.datasetSwap.failedDataset` names a dataset it did not name before,
    and the `DatasetUpToDate` reason was not already `SwapFailed` (amended with proposal 0009: the
    reason alone counted a held swap again after a missing prerequisite).
 7. An upstream check ran when `status.upgrade.lastCheckTime` is set after the pass and is later
@@ -176,7 +176,7 @@ says.
 | --- | --- |
 | `Ready`, `DatasetUpToDate`, `UpstreamTracking` conditions | `osrm_deployment_condition` |
 | `status.served.dataset` | `osrm_deployment_swaps_total{result="completed"}` |
-| `status.failedSwap.dataset` names a new dataset (rule 6) | `osrm_deployment_swaps_total{result="reverted"}` |
+| `status.datasetSwap.failedDataset` names a new dataset (rule 6) | `osrm_deployment_swaps_total{result="reverted"}` |
 | `status.upgrade.lastCheckTime`, `lastSuccessfulCheckTime` | `osrm_deployment_upstream_checks_total` |
 | `status.served.sourceDate` | `osrm_deployment_served_source_timestamp_seconds` |
 | `OSRMDataset` `Finished` and `Ready` conditions | `osrm_dataset_builds_total`, `osrm_dataset_build_duration_seconds` |
