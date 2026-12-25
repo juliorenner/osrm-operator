@@ -255,13 +255,13 @@ neither, so the spec was set back to it while no operator ran, and that rollback
 | The bug sequence: stall, revert, scale to 0, scale to 1 | `TestDeployAtZeroKeepsAFailedSwap` |
 | A replica change above zero, by a person and by the autoscaler | `TestDeployReplicaChangeKeepsPersistedSwapFailed` |
 | A serving edit | `TestDeployServingEditKeepsARevertedSwap` |
-| A new target, built | `TestDeploySwapFailedDoesNotHoldADifferentTarget`, `TestDeployTickToABuiltDatasetReleasesTheVerdict` |
+| A new target, built | `TestDeployFailedSwapDoesNotBlockADifferentTarget`, `TestDeployTickToABuiltDatasetReleasesTheVerdict` |
 | A new target at zero, built | `TestDeployAtZeroAnEditToABuiltDatasetMovesTheTemplate` |
 | Retry by deleting the failed dataset | `TestDeploySwapFailedReleasedByUnbuiltTarget` |
 | Operator restart | `TestDeploySwapFailedSurvivesAnOperatorRestart` |
 | A missing StorageClass in between, above zero and at zero | `TestDeploySwapFailedOutlivesAMissingStorageClass` |
 | A `SwapFailed` from an older operator, above zero and at zero | `TestDeployKeepsASwapFailedThatNamesNoDataset` |
-| A `SwapFailed` from an older operator, the spec set back to a served or kept dataset | `TestDeployASwapFailedThatNamesNoDatasetDoesNotHoldARollback` |
+| A `SwapFailed` from an older operator, the spec set back to a served or kept dataset | `TestDeployASwapFailedThatNamesNoDatasetDoesNotBlockARollback` |
 | `reverted` counts a revert once, not again after a missing prerequisite or an upgrade | `TestObserveDeployment` |
 | The rule itself | `TestDecideSwap`, `TestFailedSwapDataset`, `TestReconcileReportsTheFailedSwapDataset` |
 

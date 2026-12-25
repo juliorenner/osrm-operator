@@ -213,7 +213,8 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if serving.RolloutComplete(outcome.Deploy) {
 		r.recordServed(dep, outcome.Applied)
 	}
-	r.setDatasetUpToDate(dep, classifyDatasetUpToDate(dep, target, outcome), outcome.FailedSwapDataset)
+	r.recordFailedSwapDataset(dep, outcome.FailedSwapDataset)
+	r.setDatasetUpToDate(dep, classifyDatasetUpToDate(dep, target, outcome))
 	r.setReady(dep, classifyReady(dep, target, outcome))
 	if event, message := warningFor(dep, target, outcome); event != "" {
 		r.triggerWarningEvent(dep, event, message)
@@ -382,25 +383,23 @@ func failedTargetMessage(name string, ready *metav1.Condition) string {
 // gone, so the swap is reported as given up on in an earlier pass.
 func swapFailedMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
 	if outcome.FailureDetail != "" {
-		return revertMessage(dep, outcome)
+		return revertMessage(dep, outcome, fmt.Sprintf("(%s)", outcome.FailureDetail))
 	}
 	if persisted := serving.PersistedSwapFailure(dep); persisted != nil {
 		return persisted.Message
 	}
-	targetName := dataset.GetTargetDatasetName(dep)
-	return fmt.Sprintf("Swap to dataset %q was given up on in an earlier pass; serving dataset %q instead. %s",
-		targetName, outcome.Served.Name, swapRetryAdvice(targetName))
+	return revertMessage(dep, outcome, "in an earlier pass")
 }
 
-// revertMessage explains a swap the pass just gave up on and how to retry it. The
-// serving pass only gives a swap up while something is served, so outcome.Served is set.
-func revertMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
+// revertMessage explains a failed swap and how to retry it; when says when or why it
+// failed. The serving pass only gives a swap up while something is served, so
+// outcome.Served is set.
+func revertMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome, when string) string {
 	targetName := dataset.GetTargetDatasetName(dep)
-	return fmt.Sprintf("Swap to dataset %q was given up on (%s); serving dataset %q instead. %s",
-		targetName, outcome.FailureDetail, outcome.Served.Name, swapRetryAdvice(targetName))
+	return fmt.Sprintf("Swap to dataset %q was given up on %s; serving dataset %q instead. %s",
+		targetName, when, outcome.Served.Name, swapRetryAdvice(targetName))
 }
 
-// swapRetryAdvice says how to move on from a swap given up on.
 func swapRetryAdvice(targetName string) string {
 	return fmt.Sprintf("Inspect the serving Deployment's pods for the cause. The dataset is not "+
 		"tried again while it stays the target: delete dataset %q to rebuild and retry it "+
@@ -457,6 +456,14 @@ func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment
 	dep.Status.ServiceName = serving.GetServiceName(dep)
 }
 
+// recordFailedSwapDataset writes status.datasetSwap.failedDataset — its single writer.
+// The name can outlive a SwapFailed reason: a missing prerequisite shows its own
+// reason while the failed swap is still recorded (serving decides when it ends).
+func (r *OSRMDeploymentReconciler) recordFailedSwapDataset(dep *osrmv1alpha1.OSRMDeployment,
+	failedDataset string) {
+	dep.Status.DatasetSwap.FailedDataset = failedDataset
+}
+
 // recordScale writes the status half of the scale subresource — its single writer.
 // Replicas is the serving Deployment's own count, the pods that exist, not the count
 // the spec asks for: an autoscaler dividing a metric by it would otherwise divide by a
@@ -502,7 +509,7 @@ func warningFor(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
 		return event, targetMessage(dep, target)
 	}
 	if outcome.Phase == serving.SwapFailed && outcome.FailureDetail != "" {
-		return EventSwapReverted, revertMessage(dep, outcome)
+		return EventSwapReverted, revertMessage(dep, outcome, fmt.Sprintf("(%s)", outcome.FailureDetail))
 	}
 	return "", ""
 }
@@ -649,11 +656,8 @@ func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment, c 
 }
 
 // setDatasetUpToDate is the single writer of the DatasetUpToDate condition,
-// mirroring setReady's chokepoint role (ADR-0001), and of status.datasetSwap.failedDataset.
-// The name can outlive a SwapFailed reason: a missing prerequisite shows its own
-// reason while the failed swap still holds (serving decides when it ends).
-func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, c deployCondition,
-	swapFailedDataset string) {
+// mirroring setReady's chokepoint role (ADR-0001).
+func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, c deployCondition) {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
 		Type:               string(osrmv1alpha1.DeployConditionDatasetUpToDate),
 		Reason:             string(c.reason),
@@ -661,7 +665,6 @@ func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDepl
 		Status:             c.status,
 		ObservedGeneration: dep.Generation,
 	})
-	dep.Status.DatasetSwap.FailedDataset = swapFailedDataset
 }
 
 // One deployment's upstream check can hold a worker for the whole check budget

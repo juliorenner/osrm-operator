@@ -58,7 +58,7 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 
 	payload, phase, detail := decideSwap(dep, served, target, live)
 	outcome := ServingOutcome{Phase: phase, FailureDetail: detail, Served: served, Applied: payload}
-	if outcome.FailedSwapDataset, err = h.swapFailedDatasetAfter(ctx, dep, phase); err != nil {
+	if outcome.FailedSwapDataset, err = h.resolveFailedSwapDataset(ctx, dep, phase); err != nil {
 		return ServingOutcome{}, fmt.Errorf("resolving the failed swap's dataset: %w", err)
 	}
 	if payload == nil {
@@ -94,6 +94,30 @@ func (h *ServingHandler) resolveServed(ctx context.Context, dep *osrmv1alpha1.OS
 		return ds, nil
 	}
 	return h.getBuiltDataset(ctx, dep, dep.Status.Served.Dataset)
+}
+
+// resolveFailedSwapDataset returns the dataset a failed swap is about once this pass is done.
+// A swap given up on, this pass or before, is about the target. While no target is
+// servable, a recorded failure is kept as long as its dataset is still the target and
+// still built: a missing prerequisite does not end it, but deleting the dataset does,
+// since its rebuild is the retry. A swap under way ends it.
+func (h *ServingHandler) resolveFailedSwapDataset(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	phase SwapPhase) (string, error) {
+	targetName := dataset.GetTargetDatasetName(dep)
+	switch phase {
+	case SwapFailed:
+		return targetName, nil
+	case SwapBlocked:
+		if recordedFailedSwapDataset(dep) != targetName {
+			return "", nil
+		}
+		built, err := h.getBuiltDataset(ctx, dep, targetName)
+		if err != nil || built == nil {
+			return "", err
+		}
+		return targetName, nil
+	}
+	return "", nil
 }
 
 // datasetServedByDeployment maps the live serving Deployment's pod-template snapshot

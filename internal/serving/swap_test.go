@@ -85,7 +85,7 @@ var (
 	}
 )
 
-// withSwapFailed seeds the persisted verdict a previous pass's revert leaves behind:
+// withSwapFailed seeds the failed swap a previous pass's revert leaves behind:
 // the SwapFailed reason and the target dataset it gave up on.
 func withSwapFailed(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDeployment {
 	meta.SetStatusCondition(&dep.Status.Conditions, metav1.Condition{
@@ -99,8 +99,8 @@ func withSwapFailed(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDeployme
 	return dep
 }
 
-// withSwapFailedFromAnOlderOperator seeds the SwapFailed an operator older than
-// status.datasetSwap.failedDataset leaves behind: the reason, and no dataset named.
+// withSwapFailedFromAnOlderOperator seeds the SwapFailed an operator from before
+// status.datasetSwap.failedDataset existed leaves behind: the reason, and no dataset named.
 func withSwapFailedFromAnOlderOperator(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDeployment {
 	withSwapFailed(dep)
 	dep.Status.DatasetSwap.FailedDataset = ""
@@ -130,7 +130,7 @@ func TestDecideSwap(t *testing.T) {
 	zeroUpdated := stalledRollout
 	zeroUpdated.UpdatedReplicas = 0
 	notYetAPodOnTarget := liveDeployment(t, dep, target, zeroUpdated)
-	held := withSwapFailed(newDeployment())
+	failedSwap := withSwapFailed(newDeployment())
 	failedThenRescaled := withSwapFailed(newDeployment())
 	failedThenRescaled.Generation++
 	failedThenRescaled.Spec.Serving.Replicas = ptr.To(int32(5))
@@ -139,9 +139,9 @@ func TestDecideSwap(t *testing.T) {
 	failedThenScaledToZero.Spec.Serving.Replicas = ptr.To(int32(0))
 	failedForAnotherDataset := withSwapFailed(newDeployment())
 	failedForAnotherDataset.Status.DatasetSwap.FailedDataset = "croatia-routing-other"
-	unnamed := withSwapFailedFromAnOlderOperator(newDeployment())
-	unnamedAtZero := withSwapFailedFromAnOlderOperator(newDeployment())
-	unnamedAtZero.Spec.Serving.Replicas = ptr.To(int32(0))
+	failedSwapFromAnOlderOperator := withSwapFailedFromAnOlderOperator(newDeployment())
+	failedSwapFromAnOlderOperatorAtZero := withSwapFailedFromAnOlderOperator(newDeployment())
+	failedSwapFromAnOlderOperatorAtZero.Spec.Serving.Replicas = ptr.To(int32(0))
 
 	for _, tc := range []struct {
 		name           string
@@ -159,11 +159,11 @@ func TestDecideSwap(t *testing.T) {
 		{"nothing served applies the target",
 			dep, nil, target, nil, target, SwapProceeding, ""},
 		{"nothing served ignores a persisted SwapFailed",
-			held, nil, target, nil, target, SwapProceeding, ""},
+			failedSwap, nil, target, nil, target, SwapProceeding, ""},
 		{"nothing served does not revert a stalled first rollout",
 			dep, nil, target, stalledOnTarget, target, SwapProceeding, ""},
-		{"a persisted SwapFailed holds before stall detection, with no detail",
-			held, served, target, stalledOnTarget, served, SwapFailed, ""},
+		{"a failed swap blocks the target before stall detection, with no detail",
+			failedSwap, served, target, stalledOnTarget, served, SwapFailed, ""},
 		{"a stalled rollout toward the target reverts with the cause",
 			dep, served, target, stalledOnTarget, served, SwapFailed,
 			progressDeadlineExceededReason + ": " + stalledMessage},
@@ -175,12 +175,12 @@ func TestDecideSwap(t *testing.T) {
 			failedThenRescaled, served, target, liveOnServed, served, SwapFailed, ""},
 		{"a scale to zero keeps a persisted SwapFailed",
 			failedThenScaledToZero, served, target, liveOnServed, served, SwapFailed, ""},
-		{"a SwapFailed about another dataset does not hold back the target",
+		{"a failed swap to another dataset does not block the target",
 			failedForAnotherDataset, served, target, liveOnServed, target, SwapProceeding, ""},
-		{"a SwapFailed from an older operator holds the target",
-			unnamed, served, target, liveOnServed, served, SwapFailed, ""},
-		{"a SwapFailed from an older operator holds the target at zero",
-			unnamedAtZero, served, target, liveOnServed, served, SwapFailed, ""},
+		{"a SwapFailed from an older operator blocks the target",
+			failedSwapFromAnOlderOperator, served, target, liveOnServed, served, SwapFailed, ""},
+		{"a SwapFailed from an older operator blocks the target at zero",
+			failedSwapFromAnOlderOperatorAtZero, served, target, liveOnServed, served, SwapFailed, ""},
 		{"no live Deployment proceeds",
 			dep, served, target, nil, target, SwapProceeding, ""},
 		{"served is already the target",
@@ -238,7 +238,7 @@ func TestPersistedSwapFailure(t *testing.T) {
 	}
 }
 
-func TestFailedSwapDataset(t *testing.T) {
+func TestRecordedFailedSwapDataset(t *testing.T) {
 	named := withSwapFailed(newDeployment())
 	named.Generation++
 	retargeted := withSwapFailed(newDeployment())
@@ -272,8 +272,8 @@ func TestFailedSwapDataset(t *testing.T) {
 			olderOnAKeptDataset, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := failedSwapDataset(tc.dep); got != tc.want {
-				t.Errorf("failedSwapDataset = %q, want %q", got, tc.want)
+			if got := recordedFailedSwapDataset(tc.dep); got != tc.want {
+				t.Errorf("recordedFailedSwapDataset = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -377,7 +377,7 @@ func TestReconcileRevertsStalledSwap(t *testing.T) {
 }
 
 // A previous pass already gave the swap up: keep serving, with no new detail.
-func TestReconcileKeepsAHeldSwap(t *testing.T) {
+func TestReconcileKeepsAFailedSwap(t *testing.T) {
 	dep := withSwapFailed(newDeployment())
 	served := builtDatasetNamed(dep, servedDatasetName)
 	target := builtDatasetNamed(dep, dataset.GetTargetDatasetName(dep))
@@ -502,7 +502,7 @@ func TestReconcileReportsTheFailedSwapDataset(t *testing.T) {
 	}{
 		{"a swap given up on this pass", newDeployment(),
 			liveDeployment(t, dep, target, stalledRollout), target, target, targetName},
-		{"a failed swap held", withSwapFailed(newDeployment()),
+		{"a failed swap kept", withSwapFailed(newDeployment()),
 			liveDeployment(t, dep, served, completeRollout), target, target, targetName},
 		{"a failed swap while a prerequisite blocks the target", withSwapFailed(newDeployment()),
 			liveDeployment(t, dep, served, completeRollout), target, nil, targetName},

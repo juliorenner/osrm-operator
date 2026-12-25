@@ -136,7 +136,7 @@ const (
 
 	// DeployReasonSwapFailed marks a swap rollout the Deployment controller gave up
 	// on: the serving pods were pointed back at the dataset they were already
-	// serving. The verdict it reports outlives the condition: while
+	// serving. The failed swap it reports outlives the condition: while
 	// status.datasetSwap.failedDataset names the current target, the swap is not attempted again.
 	DeployReasonSwapFailed OSRMDeploymentConditionReason = "SwapFailed"
 

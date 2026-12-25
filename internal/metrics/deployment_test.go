@@ -54,9 +54,9 @@ type counterValues struct{ completed, reverted, succeeded, failed float64 }
 func TestObserveDeployment(t *testing.T) {
 	readyServingA := deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonUpToDate))
 	rollingOut := deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonRollingOut))
-	swapFailed := failedSwapOf(deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonSwapFailed)), "ds-b")
-	swapFailedOnC := failedSwapOf(deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonSwapFailed)), "ds-c")
-	heldBehindMissingStorageClass := failedSwapOf(deployment("ds-a", "260910", readyCondition(),
+	swapFailed := withFailedSwap(deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonSwapFailed)), "ds-b")
+	swapFailedOnC := withFailedSwap(deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonSwapFailed)), "ds-c")
+	failedSwapBehindMissingStorageClass := withFailedSwap(deployment("ds-a", "260910", readyCondition(),
 		upToDate(osrmv1alpha1.DeployReasonStorageClassNotFound)), "ds-b")
 	swapFailedFromAnOlderOperator := deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonSwapFailed))
 	conflict := metav1.Condition{Type: string(osrmv1alpha1.DeployConditionReady), Status: metav1.ConditionFalse, Reason: string(osrmv1alpha1.DeployReasonAutoscalerConflict)}
@@ -99,7 +99,7 @@ func TestObserveDeployment(t *testing.T) {
 			name: "swap reverted while a conflict stands",
 			passes: []deploymentPass{{
 				deployment("ds-a", "260910", conflict, upToDate(osrmv1alpha1.DeployReasonRollingOut)),
-				failedSwapOf(deployment("ds-a", "260910", conflict, upToDate(osrmv1alpha1.DeployReasonSwapFailed)), "ds-b"),
+				withFailedSwap(deployment("ds-a", "260910", conflict, upToDate(osrmv1alpha1.DeployReasonSwapFailed)), "ds-b"),
 			}},
 			wantCounters:   counterValues{reverted: 1},
 			wantConditions: []string{swapFailedSeries, "Ready/False/AutoscalerConflict"},
@@ -205,11 +205,11 @@ func TestObserveDeployment(t *testing.T) {
 			wantTimestamp:  &sep10Unix,
 		},
 		{
-			name: "a failed swap held through a missing StorageClass counts once",
+			name: "a failed swap kept through a missing StorageClass counts once",
 			passes: []deploymentPass{
 				{rollingOut, swapFailed},
-				{swapFailed, heldBehindMissingStorageClass},
-				{heldBehindMissingStorageClass, swapFailed},
+				{swapFailed, failedSwapBehindMissingStorageClass},
+				{failedSwapBehindMissingStorageClass, swapFailed},
 			},
 			wantCounters:   counterValues{reverted: 1},
 			wantConditions: []string{swapFailedSeries, readySeries},
@@ -461,10 +461,10 @@ func withChecks(dep *osrmv1alpha1.OSRMDeployment, lastCheck, lastSuccessfulCheck
 	return checked
 }
 
-// failedSwapOf records name as the dataset whose swap was given up on.
-func failedSwapOf(dep *osrmv1alpha1.OSRMDeployment, name string) *osrmv1alpha1.OSRMDeployment {
-	dep.Status.DatasetSwap.FailedDataset = name
-	return dep
+func withFailedSwap(dep *osrmv1alpha1.OSRMDeployment, failedDataset string) *osrmv1alpha1.OSRMDeployment {
+	failed := dep.DeepCopy()
+	failed.Status.DatasetSwap.FailedDataset = failedDataset
+	return failed
 }
 
 func readyCondition() metav1.Condition {

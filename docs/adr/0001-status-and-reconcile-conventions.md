@@ -145,12 +145,13 @@ ADR stands: the pass at zero is the normal pass, and every condition is computed
 
 ## Amendment (2026-12-24): a failed swap names its dataset, so `DatasetUpToDate` has one writer again
 
-A `SwapFailed` verdict used to hold for one spec generation, and a replica-count write moved the
-generation and retried the failed dataset. The verdict now names its dataset in
-`status.datasetSwap.failedDataset` and holds while that dataset is the target (proposal 0009 amendment of
-the same date). A new target ends it with no second writer, so `releaseSwapVerdict` is removed and
-`setDatasetUpToDate` is again the only writer of `DatasetUpToDate`, and of
-`status.datasetSwap.failedDataset` beside it.
+A failed swap used to hold for one spec generation, and a replica-count write moved the
+generation and retried the failed dataset. A failed swap now names its dataset in
+`status.datasetSwap.failedDataset` and holds while that dataset is the target (proposal 0009
+amendment of the same date). A new target ends it with no second writer, so `releaseSwapVerdict` is
+removed and `setDatasetUpToDate` is again the only writer of `DatasetUpToDate`.
+`recordFailedSwapDataset`, called in the same status step, is the only writer of
+`status.datasetSwap.failedDataset`.
 
 ## References
 

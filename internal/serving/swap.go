@@ -1,7 +1,6 @@
 package serving
 
 import (
-	"context"
 	"fmt"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -58,7 +57,7 @@ type ServingOutcome struct {
 	// control, so this pass wrote none.
 	DisruptionBudgetConflict bool
 	// FailedSwapDataset is the dataset a failed swap is about after this pass, for
-	// status.datasetSwap.failedDataset; empty when no failed swap holds.
+	// status.datasetSwap.failedDataset; empty when there is no failed swap.
 	FailedSwapDataset string
 }
 
@@ -69,7 +68,7 @@ type ServingOutcome struct {
 //  1. Nothing served: apply the target. There is nothing to revert to, so a stalled
 //     first rollout is not reverted, and a persisted failure from an earlier life of
 //     the deployment does not block the first deploy.
-//  2. A failed swap recorded for the target (see failedSwapDataset): keep serving,
+//  2. A failed swap recorded for the target (see recordedFailedSwapDataset): keep serving,
 //     silently. Retrying would restart a rollout that was already given up on.
 //  3. The live template already restores from the target and the Deployment
 //     controller gave up on that rollout: go back to the served dataset, once, and
@@ -84,7 +83,7 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 	if served == nil {
 		return target, SwapProceeding, ""
 	}
-	if failedSwapDataset(dep) == target.Name {
+	if recordedFailedSwapDataset(dep) == target.Name {
 		return served, SwapFailed, ""
 	}
 	if templateRestoresFrom(live, target) && RolloutStalled(live) {
@@ -93,13 +92,13 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 	return target, SwapProceeding, ""
 }
 
-// failedSwapDataset is the dataset a recorded failed swap is about, or "" when none
-// is recorded. A SwapFailed written by an operator older than
-// status.datasetSwap.failedDataset names no dataset; it is about the current target, since
-// that operator released the verdict whenever the target moved. A target that was
-// served or is kept in the history never failed a swap: the spec was set back to it
-// while no operator ran, and that rollback goes ahead.
-func failedSwapDataset(dep *osrmv1alpha1.OSRMDeployment) string {
+// recordedFailedSwapDataset is the dataset a recorded failed swap is about, or "" when
+// none is recorded. A SwapFailed written by an operator from before
+// status.datasetSwap.failedDataset existed names no dataset; it is about the current
+// target, since that operator ended the failed swap whenever the target moved. A target
+// that was served or is kept in the history never failed a swap: the spec was set back
+// to it while no operator ran, and that rollback goes ahead.
+func recordedFailedSwapDataset(dep *osrmv1alpha1.OSRMDeployment) string {
 	if dep.Status.DatasetSwap.FailedDataset != "" {
 		return dep.Status.DatasetSwap.FailedDataset
 	}
@@ -120,30 +119,6 @@ func PersistedSwapFailure(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
 		return nil
 	}
 	return cond
-}
-
-// swapFailedDatasetAfter is the dataset a failed swap is about once this pass is done.
-// A swap given up on, this pass or before, is about the target. While no target is
-// servable, a recorded failure is kept as long as its dataset is still the target and
-// still built: a missing prerequisite does not end it, but deleting the dataset does,
-// since its rebuild is the retry. A swap under way ends it.
-func (h *ServingHandler) swapFailedDatasetAfter(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
-	phase SwapPhase) (string, error) {
-	targetName := dataset.GetTargetDatasetName(dep)
-	switch phase {
-	case SwapFailed:
-		return targetName, nil
-	case SwapBlocked:
-		if failedSwapDataset(dep) != targetName {
-			return "", nil
-		}
-		built, err := h.getBuiltDataset(ctx, dep, targetName)
-		if err != nil || built == nil {
-			return "", err
-		}
-		return targetName, nil
-	}
-	return "", nil
 }
 
 // rolloutTimedOutDetail is the revert detail when the Deployment carries no
