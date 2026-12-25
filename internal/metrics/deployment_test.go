@@ -463,7 +463,7 @@ func withChecks(dep *osrmv1alpha1.OSRMDeployment, lastCheck, lastSuccessfulCheck
 
 // failedSwapOf records name as the dataset whose swap was given up on.
 func failedSwapOf(dep *osrmv1alpha1.OSRMDeployment, name string) *osrmv1alpha1.OSRMDeployment {
-	dep.Status.SwapFailedDataset = name
+	dep.Status.FailedSwap.Dataset = name
 	return dep
 }
 

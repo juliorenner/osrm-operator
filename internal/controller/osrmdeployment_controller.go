@@ -213,7 +213,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if serving.RolloutComplete(outcome.Deploy) {
 		r.recordServed(dep, outcome.Applied)
 	}
-	r.setDatasetUpToDate(dep, classifyDatasetUpToDate(dep, target, outcome), outcome.SwapFailedDataset)
+	r.setDatasetUpToDate(dep, classifyDatasetUpToDate(dep, target, outcome), outcome.FailedSwapDataset)
 	r.setReady(dep, classifyReady(dep, target, outcome))
 	if event, message := warningFor(dep, target, outcome); event != "" {
 		r.triggerWarningEvent(dep, event, message)
@@ -649,7 +649,7 @@ func (r *OSRMDeploymentReconciler) setReady(dep *osrmv1alpha1.OSRMDeployment, c 
 }
 
 // setDatasetUpToDate is the single writer of the DatasetUpToDate condition,
-// mirroring setReady's chokepoint role (ADR-0001), and of status.swapFailedDataset.
+// mirroring setReady's chokepoint role (ADR-0001), and of status.failedSwap.dataset.
 // The name can outlive a SwapFailed reason: a missing prerequisite shows its own
 // reason while the failed swap still holds (serving decides when it ends).
 func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, c deployCondition,
@@ -661,7 +661,7 @@ func (r *OSRMDeploymentReconciler) setDatasetUpToDate(dep *osrmv1alpha1.OSRMDepl
 		Status:             c.status,
 		ObservedGeneration: dep.Generation,
 	})
-	dep.Status.SwapFailedDataset = swapFailedDataset
+	dep.Status.FailedSwap.Dataset = swapFailedDataset
 }
 
 // One deployment's upstream check can hold a worker for the whole check budget

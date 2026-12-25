@@ -239,10 +239,10 @@ kubectl --context kind-<name> get osrmdeployments   # SWAPREASON=SwapFailed
 ```
 
 4. No retry: further reconciles leave the template on the old snapshot and emit no further event.
-   `status.swapFailedDataset` names the failed dataset. A new replica count is not a retry either:
+   `status.failedSwap.dataset` names the failed dataset. A new replica count is not a retry either:
 
 ```bash
-kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample -o jsonpath='{.status.swapFailedDataset}{"\n"}'
+kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample -o jsonpath='{.status.failedSwap.dataset}{"\n"}'
 kubectl --context kind-<name> taint nodes --all osrm-stall=yes:NoSchedule-
 kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=2
 # SWAPREASON stays SwapFailed; the second pod starts on the old snapshot

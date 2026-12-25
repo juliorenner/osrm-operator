@@ -150,8 +150,8 @@ func servedDatasetReplaced(before, after *osrmv1alpha1.OSRMDeployment) bool {
 // and an upgraded operator naming the dataset of a SwapFailed it found already recorded
 // reverted nothing, so neither counts.
 func swapFailedThisPass(before, after *osrmv1alpha1.OSRMDeployment) bool {
-	failed := after.Status.SwapFailedDataset
-	return failed != "" && failed != before.Status.SwapFailedDataset &&
+	failed := after.Status.FailedSwap.Dataset
+	return failed != "" && failed != before.Status.FailedSwap.Dataset &&
 		datasetUpToDateReason(before) != osrmv1alpha1.DeployReasonSwapFailed
 }
 

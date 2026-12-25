@@ -478,6 +478,17 @@ type UpgradeStatus struct {
 	NextCheckTime *metav1.Time `json:"nextCheckTime,omitempty"`
 }
 
+// FailedSwapStatus describes a swap rollout that was given up on. The dataset is
+// not tried again while it stays the target, whatever the replica count.
+// DatasetUpToDate reads "SwapFailed" meanwhile, unless a missing prerequisite
+// shows its own reason. To retry it while pods are running, delete that dataset
+// so it is rebuilt; or change spec.dataset so it names another one.
+type FailedSwapStatus struct {
+	// Dataset names the dataset whose swap rollout was given up on.
+	// +optional
+	Dataset string `json:"dataset,omitempty"`
+}
+
 // OSRMDeploymentStatus defines the observed state of OSRMDeployment.
 type OSRMDeploymentStatus struct {
 	// For Kubernetes API conventions, see:
@@ -504,7 +515,7 @@ type OSRMDeploymentStatus struct {
 	//   "SwapFailed" means a swap rollout was given up on and the serving pods were
 	//   pointed back at the dataset they were already serving. The verdict persists,
 	//   whatever the replica count, until the target moves to another dataset or the
-	//   failed one is deleted to be rebuilt. status.swapFailedDataset names that
+	//   failed one is deleted to be rebuilt. status.failedSwap.dataset names that
 	//   dataset; a missing prerequisite may show its own reason meanwhile.
 	//   While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
 	//   template is on the built target, whose pods start once the count rises;
@@ -523,14 +534,10 @@ type OSRMDeploymentStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// SwapFailedDataset names the dataset whose swap rollout was given up on, and
-	// is empty when none was. It is not tried again while it stays the target,
-	// whatever the replica count. DatasetUpToDate reads "SwapFailed" meanwhile,
-	// unless a missing prerequisite shows its own reason. To retry it while pods
-	// are running, delete that dataset so it is rebuilt; or change spec.dataset so
-	// it names another one.
+	// FailedSwap describes the swap rollout that was given up on. Absent when no
+	// swap was given up on.
 	// +optional
-	SwapFailedDataset string `json:"swapFailedDataset,omitempty"`
+	FailedSwap FailedSwapStatus `json:"failedSwap,omitzero"`
 
 	// observedGeneration is the .metadata.generation the controller last reconciled.
 	// It lets clients tell whether the current status reflects the latest spec.

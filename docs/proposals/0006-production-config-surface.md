@@ -644,7 +644,7 @@ control. Targeting the CR removes the question rather than answering it.
 ### The one cost: `generation` moves without a human
 
 > **Superseded (2026-12-24).** The cost below no longer exists: a `SwapFailed` verdict now names
-> its dataset in `status.swapFailedDataset` and holds while that dataset is the target, whatever
+> its dataset in `status.failedSwap.dataset` and holds while that dataset is the target, whatever
 > the replica count ([proposal 0009 amendment](./0009-scale-to-zero.md#amendment-2026-12-24-a-failed-swap-belongs-to-its-dataset)).
 > Accepting it was wrong at zero: the scale-up started every pod on the failed dataset. The text
 > stays as the record of the earlier reasoning.
@@ -1116,7 +1116,7 @@ itself depends on that reading, but **four sites do**, and they are not equally 
 
 | Reader | What it does on a generation bump | Verdict |
 | --- | --- | --- |
-| `internal/serving/swap.go:96` | re-arms a persisted `SwapFailed` | **fixed** (2026-12-24) — first accepted as bounded and wasteful; it caused an outage after a scale from zero, so the verdict is now keyed on `status.swapFailedDataset` and reads no generation (proposal 0009 amendment) |
+| `internal/serving/swap.go:96` | re-arms a persisted `SwapFailed` | **fixed** (2026-12-24) — first accepted as bounded and wasteful; it caused an outage after a scale from zero, so the verdict is now keyed on `status.failedSwap.dataset` and reads no generation (proposal 0009 amendment) |
 | `internal/upgrade/handler.go:192` | re-arms a bootstrap upstream resolve | **accepted** — a redundant Geofabrik probe, no state change |
 | `internal/upgrade/handler.go:326` | contributes to engine-bump detection | **accepted** — it also compares the served engine version, so a scale write alone cannot make it fire |
 | `internal/upgrade/handler.go:153` | treated the bump as a spec edit and **dropped the pending upstream-check anchor** | **fixed** — now keyed on the `UpstreamTracking` condition, see below |

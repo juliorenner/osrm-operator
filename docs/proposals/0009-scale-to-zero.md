@@ -27,7 +27,7 @@
   pass above zero.
 - **Ready is True** with the new reason `ScaledToZero`, reported as soon as the Deployment is at 0.
 - **No new RBAC verb, event or finalizer.** The first design added no field either; the amendment
-  below adds one status field, `status.swapFailedDataset`.
+  below adds one status object, `status.failedSwap`, which names the failed dataset.
 
 ## Motivation
 
@@ -78,7 +78,7 @@ Each rule sits in the function that already owns its concern. "Pinned by" names 
 | 6 | Builds go on at zero: a running build finishes, a spec edit (date, engine, algorithm) builds at once, a new CR builds its first dataset | the normal step 2 | `TestDeployAtZeroAnEditBuildsItsDataset`, `TestDeployAtZeroAnEngineEditBuildsWithoutACheck`, `TestDeployCreatedAtZeroBuildsThenWaits` |
 | 7 | GC never selects the target, `status.served` or the dataset applied this pass (the template's). A Deployment applied at 0 releases the other built datasets: no pod exists or will start. So at zero at most three are kept beside the history: the served one, the template's, and a target still building | `dataset.SupersededDatasets`, `serving.OtherDatasetsUnused` | `TestSupersededDatasets`, `TestCollectGarbageKeepsTheDatasetsInUse`, `TestOtherDatasetsUnused`, `TestDeployAtZeroRepeatedEditsDoNotLeakDatasets`, `TestDeployCreatedAtZeroEditsMoveTheTemplate` |
 | 8 | The Service, the autoscaler and the budget are applied as on any pass. The HPA stops by itself at a target of 0 | the normal step 3 | `TestDeployAtZeroAppliesAutoscalerAndBudget` |
-| 9 | A recorded `SwapFailed` belongs to the dataset that failed, named in `status.swapFailedDataset` (amended, see [Amendment](#amendment-2026-12-24-a-failed-swap-belongs-to-its-dataset)). Neither the scale to zero nor the scale-up is a retry: the template stays on the served dataset at zero, and the scale-up starts the pods on it. This assumes the served dataset still exists and the serving Deployment is the operator's: with the served dataset gone or not built, the pass applies the target as on a first deploy, and a foreign Deployment reads `DeploymentConflict` as on any pass. An edit that moves the target to another dataset ends the verdict: a new one builds, and a built one goes into the template at zero like any built target | `serving.PersistedSwapFailure` | `TestDecideSwap`, `TestDeployAtZeroKeepsAFailedSwap`, `TestDeployAtZeroAnEditPastAFailedSwapProceeds`, `TestDeployAtZeroAnEditToABuiltDatasetMovesTheTemplate` |
+| 9 | A recorded `SwapFailed` belongs to the dataset that failed, named in `status.failedSwap.dataset` (amended, see [Amendment](#amendment-2026-12-24-a-failed-swap-belongs-to-its-dataset)). Neither the scale to zero nor the scale-up is a retry: the template stays on the served dataset at zero, and the scale-up starts the pods on it. This assumes the served dataset still exists and the serving Deployment is the operator's: with the served dataset gone or not built, the pass applies the target as on a first deploy, and a foreign Deployment reads `DeploymentConflict` as on any pass. An edit that moves the target to another dataset ends the verdict: a new one builds, and a built one goes into the template at zero like any built target | `serving.PersistedSwapFailure` | `TestDecideSwap`, `TestDeployAtZeroKeepsAFailedSwap`, `TestDeployAtZeroAnEditPastAFailedSwapProceeds`, `TestDeployAtZeroAnEditToABuiltDatasetMovesTheTemplate` |
 
 ## Status and reporting
 
@@ -118,7 +118,7 @@ Each row is a test in `internal/controller/osrmdeployment_controller_test.go`.
 | `TestDeployAtZeroKeepsAFailedSwap` | Swap A→B stalls and is given up on (`SwapFailed`), scaled to 0, then to 1 | at 0: template on A, `SwapFailed` kept, Ready `ScaledToZero`, both kept; at 1: the pod starts on A, `SwapFailed` for B kept; Ready once the pod is up |
 | `TestDeploySwapFailedSurvivesAnOperatorRestart` | B given up on; a restarted operator reads only the stored objects; the count changes | template on A, `SwapFailed` for B kept |
 | `TestDeployAtZeroAnEditPastAFailedSwapProceeds` | `SwapFailed` for B at 0, spec edited to C | C builds (`BuildingDataset`); once built the template moves to C at 0, True `UpToDate` |
-| `TestDeployAtZeroAnEditToABuiltDatasetMovesTheTemplate` | `SwapFailed` for B at 0, spec edited to an already-built Z, then scaled to 2 | at 0: no build, template on Z, True `UpToDate` naming Z, `status.swapFailedDataset` empty; at 2: pods start on Z, `RollingOut` |
+| `TestDeployAtZeroAnEditToABuiltDatasetMovesTheTemplate` | `SwapFailed` for B at 0, spec edited to an already-built Z, then scaled to 2 | at 0: no build, template on Z, True `UpToDate` naming Z, `status.failedSwap.dataset` empty; at 2: pods start on Z, `RollingOut` |
 | `TestDeployAtZeroAfterTheServedDatasetWasDeleted` | A deleted by hand, at 0 | as above zero: A is rebuilt, and the Deployment keeps its count until it is built |
 
 Envtest rows (`osrmdeployment_api_test.go`): `replicas: 0` accepted and `-1` rejected; `replicas: 0`
@@ -172,7 +172,7 @@ Each row is a choice and the option it was weighed against.
 | 10 | Which dataset the scale-up starts on | The newest built dataset, already in the template at zero. A bad one means no pods until the spec is changed back: the scale-up is no template change, so the stall revert does not apply to it | Served dataset first, then the swap (see Alternatives) |
 | 11 | A served dataset deleted by hand at zero | As above zero: rebuilt under its name; the Deployment keeps its count until then | A fallback that builds the template from `status.served` |
 | 12 | A failed swap scaled to zero | The verdict holds at zero and through the scale-up: the pods start on the served dataset (amended; first chosen: the scale-up retries the swap, which left the only pods on the failed dataset until the progress deadline, about 45 minutes with no pod serving) | Let the scale's generation re-arm it: the target would move into the template at zero, the verdict would read True, and the scale-up would start every pod on the failed dataset with no revert |
-| 13 | What ends a failed swap | A new target, by an edit or a newer tracked date, or a rebuild of the failed dataset (delete it). Keyed on `status.swapFailedDataset`, never on `metadata.generation` | Any spec edit, keyed on the generation, as before: a replica count written by a person or an autoscaler moves it too, so a scale event retried a known-bad dataset. Also weighed: any edit but the count, keyed on a hash of the spec without it. Rejected: an opaque hash in status, and any unrelated edit at zero would put the failed dataset back in the template, the outage this amendment removes |
+| 13 | What ends a failed swap | A new target, by an edit or a newer tracked date, or a rebuild of the failed dataset (delete it). Keyed on `status.failedSwap.dataset`, never on `metadata.generation` | Any spec edit, keyed on the generation, as before: a replica count written by a person or an autoscaler moves it too, so a scale event retried a known-bad dataset. Also weighed: any edit but the count, keyed on a hash of the spec without it. Rejected: an opaque hash in status, and any unrelated edit at zero would put the failed dataset back in the template, the outage this amendment removes |
 
 ## Verification record
 
@@ -210,7 +210,7 @@ replica count included, so it cannot tell a scale event from a retry (CLAUDE.md,
 says that `.spec` changed, never what or why").
 
 **The fix.** The verdict is about the dataset that failed. The controller records its name in
-`status.swapFailedDataset`, next to the `SwapFailed` reason, through the same single writer. The
+`status.failedSwap.dataset`, next to the `SwapFailed` reason, through the same single writer. The
 verdict holds while that dataset is the target, whatever the replica count. The name outlives the
 condition: a missing prerequisite, such as a deleted StorageClass, shows its own reason meanwhile,
 and `SwapFailed` comes back once it is fixed. The verdict ends only when the target moves to another
@@ -237,7 +237,7 @@ to. A tracking deployment also moves on by itself at the next newer date. The `S
 the condition message and the types doc say so.
 
 **Compatibility.** A CR that already reads `SwapFailed` from an older operator has no
-`swapFailedDataset`. That verdict is read as about the current target, above zero and at zero, and
+`status.failedSwap`. That verdict is read as about the current target, above zero and at zero, and
 the first pass records the name. Nothing needs doing before the upgrade. The older operator released
 the verdict whenever the target moved, so a `SwapFailed` it left is about the current target. The
 one exception is a target that was served or is kept in `status.history`: a failed dataset is in
@@ -247,7 +247,7 @@ neither, so the spec was set back to it while no operator ran, and that rollback
 | --- | --- |
 | Proposal 0005 | The edit-class row and tick rule 8: a spec edit no longer retries a failed swap; a newer date ends it because the target moved |
 | Proposal 0006 | "The one cost" of the scale subresource, rule 20 and P22: a scale write no longer retries a failed swap |
-| Proposal 0007 | `reverted` no longer rises from an autoscaler's write; rule 6 counts a new `status.swapFailedDataset` name, so a held swap is counted once |
+| Proposal 0007 | `reverted` no longer rises from an autoscaler's write; rule 6 counts a new `status.failedSwap.dataset` name, so a held swap is counted once |
 | ADR-0001 | The 2026-09-11 note on `releaseSwapVerdict`: kept and marked superseded; a dated amendment records the change |
 
 | Scenario | Test |
@@ -278,10 +278,10 @@ serving.
 | The tests are pinned | each new or changed test run against the code before the fix | the replica-change, scale-up, serving-edit, restart and new-target-at-zero tests and the new `TestDecideSwap`/`TestPersistedSwapFailure` rows failed on behaviour; the revert, new-target and delete-and-rebuild tests failed only on the new field and message, their swap behaviour held already. All pass now |
 | No RBAC change | `git diff origin/main -- config/rbac` | empty |
 | Gates | `make manifests generate fmt vet lint test`, `make cover-check chart-drift kube-linter trivy-scan` | both exit 0 |
-| A swap that fails is given up on | A = 261221 served at 1 replica; 00:17:47 spec edited to B = 261222 | B built, `RollingOut` from 00:18:21, B's pod in `CrashLoopBackOff`; 01:03:04 `DatasetUpToDate=False/SwapFailed`, `status.swapFailedDataset` = B, template back on A, one `SwapReverted` event. A's pod served throughout (same pod, 0 restarts) |
+| A swap that fails is given up on | A = 261221 served at 1 replica; 00:17:47 spec edited to B = 261222 | B built, `RollingOut` from 00:18:21, B's pod in `CrashLoopBackOff`; 01:03:04 `DatasetUpToDate=False/SwapFailed`, `status.failedSwap.dataset` = B, template back on A, one `SwapReverted` event. A's pod served throughout (same pod, 0 restarts) |
 | A scale to zero keeps it | 01:03:16 `kubectl scale --replicas=0` | 01:03:32: pods gone, `Ready=True/ScaledToZero`, `SwapFailed` kept for B, template on A at 0, both datasets kept |
-| The scale-up starts on A | 01:03:36 `kubectl scale --replicas=1` | 01:03:42 (6 s): `Ready=True/Ready`, the pod on A, `SwapFailed` and `swapFailedDataset` = B kept; `/route` answered `Ok` |
-| A new target ends the verdict | 01:03:54 spec edited to C = 261223 | `BuildingDataset` at once, `swapFailedDataset` empty; 01:04:12 `UpToDate`, `SERVING=261223`, A the history entry, B collected; `/route` `Ok` |
+| The scale-up starts on A | 01:03:36 `kubectl scale --replicas=1` | 01:03:42 (6 s): `Ready=True/Ready`, the pod on A, `SwapFailed` and `failedSwap.dataset` = B kept; `/route` answered `Ok` |
+| A new target ends the verdict | 01:03:54 spec edited to C = 261223 | `BuildingDataset` at once, `failedSwap.dataset` empty; 01:04:12 `UpToDate`, `SERVING=261223`, A the history entry, B collected; `/route` `Ok` |
 | RBAC under real enforcement | `grep -ic forbidden` on the manager log | 0 |
 
 A first run on another cluster was discarded: the host's container runtime restarted mid-run, so
@@ -293,10 +293,10 @@ was served; the swap to C = 261223 stalled the runbook 4c way (nodes tainted, th
 
 | Claim | How it was checked | Result |
 | --- | --- | --- |
-| The swap is given up on | 01:45:09 rollout toward C starts, surge pod `Pending` | 02:30:10 `SwapFailed`, `swapFailedDataset` = C, template on B, one `SwapReverted` event naming the retry "while pods are running" |
-| A missing StorageClass keeps it, above zero | 02:30:31 untaint, delete `csi-hostpath-sc` | `StorageClassNotFound`, `swapFailedDataset` = C, template on B, B's pod untouched |
+| The swap is given up on | 01:45:09 rollout toward C starts, surge pod `Pending` | 02:30:10 `SwapFailed`, `failedSwap.dataset` = C, template on B, one `SwapReverted` event naming the retry "while pods are running" |
+| A missing StorageClass keeps it, above zero | 02:30:31 untaint, delete `csi-hostpath-sc` | `StorageClassNotFound`, `failedSwap.dataset` = C, template on B, B's pod untouched |
 | It returns once the class is back | 02:30:37 recreate the class | `SwapFailed` again, the message saying the swap was given up on earlier, template on B, same pod |
 | The same at zero | 02:30:43 scale to 0, delete and recreate the class | `StorageClassNotFound`, then `SwapFailed` with `ScaledToZero`; template on B at 0 throughout |
 | The scale-up after it starts on B | 02:31 scale to 1 | the pod restores from B, not C. It crash-looped: the snapshot watcher of an earlier, discarded attempt had truncated B's archive after B's first pod restored it, so B itself was broken in this run. The operator's choice is the claim checked |
-| A `SwapFailed` from an older operator, at zero | 02:34:17 manager stopped, scaled to 0, `swapFailedDataset` removed through the status subresource | 02:34:39 manager back: `swapFailedDataset` = C again, `SwapFailed`, template on B at 0; scaled to 1, the new pod on B |
+| A `SwapFailed` from an older operator, at zero | 02:34:17 manager stopped, scaled to 0, `failedSwap.dataset` removed through the status subresource | 02:34:39 manager back: `failedSwap.dataset` = C again, `SwapFailed`, template on B at 0; scaled to 1, the new pod on B |
 | RBAC under real enforcement | `grep -ic forbidden` on the last manager's log | 0 |

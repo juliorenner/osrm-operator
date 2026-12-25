@@ -95,15 +95,15 @@ func withSwapFailed(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDeployme
 		ObservedGeneration: dep.Generation,
 		Message:            "Swap to the target dataset was given up on; serving the previous dataset",
 	})
-	dep.Status.SwapFailedDataset = dataset.GetTargetDatasetName(dep)
+	dep.Status.FailedSwap.Dataset = dataset.GetTargetDatasetName(dep)
 	return dep
 }
 
 // withSwapFailedFromAnOlderOperator seeds the SwapFailed an operator older than
-// status.swapFailedDataset leaves behind: the reason, and no dataset named.
+// status.failedSwap.dataset leaves behind: the reason, and no dataset named.
 func withSwapFailedFromAnOlderOperator(dep *osrmv1alpha1.OSRMDeployment) *osrmv1alpha1.OSRMDeployment {
 	withSwapFailed(dep)
-	dep.Status.SwapFailedDataset = ""
+	dep.Status.FailedSwap.Dataset = ""
 	return dep
 }
 
@@ -138,7 +138,7 @@ func TestDecideSwap(t *testing.T) {
 	failedThenScaledToZero.Generation++
 	failedThenScaledToZero.Spec.Serving.Replicas = ptr.To(int32(0))
 	failedForAnotherDataset := withSwapFailed(newDeployment())
-	failedForAnotherDataset.Status.SwapFailedDataset = "croatia-routing-other"
+	failedForAnotherDataset.Status.FailedSwap.Dataset = "croatia-routing-other"
 	unnamed := withSwapFailedFromAnOlderOperator(newDeployment())
 	unnamedAtZero := withSwapFailedFromAnOlderOperator(newDeployment())
 	unnamedAtZero.Spec.Serving.Replicas = ptr.To(int32(0))
@@ -525,8 +525,8 @@ func TestReconcileReportsTheFailedSwapDataset(t *testing.T) {
 			h := setup(t, objs...)
 
 			outcome := reconcileOutcome(t, h, tc.dep, tc.servable)
-			if outcome.SwapFailedDataset != tc.wantDataset {
-				t.Errorf("SwapFailedDataset = %q, want %q (phase %q)", outcome.SwapFailedDataset, tc.wantDataset, outcome.Phase)
+			if outcome.FailedSwapDataset != tc.wantDataset {
+				t.Errorf("FailedSwapDataset = %q, want %q (phase %q)", outcome.FailedSwapDataset, tc.wantDataset, outcome.Phase)
 			}
 		})
 	}

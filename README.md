@@ -72,7 +72,7 @@ flowchart LR
 ### When a swap fails
 
 If the new pods never become ready, the rollout times out and the pods go back to the old dataset.
-`DATASETUPTODATE` reads `SwapFailed`, and `status.swapFailedDataset` names the failed dataset. It is
+`DATASETUPTODATE` reads `SwapFailed`, and `status.failedSwap.dataset` names the failed dataset. It is
 not tried again while it stays the target, whatever the replica count.
 
 | To move on | Do this |
