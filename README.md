@@ -72,21 +72,21 @@ flowchart LR
 ### When a swap fails
 
 If the new pods never become ready, the rollout times out and the pods go back to the old dataset.
-`status.datasetSwap` names the failed dataset and counts the tries. The operator then retries the
+`status.datasetSwap` names the failed dataset and counts the failed attempts. The operator then retries the
 same built dataset, with no rebuild:
 
 ```yaml
 spec:
   swapRetry:
-    limit: 3      # retries after the first try; 0 turns retries off (default 3, at most 10)
-    interval: 6h  # wait after each failed try (default 6h, from 1m to 168h)
+    limit: 3      # retries after the first attempt; 0 turns retries off (default 3, at most 10)
+    interval: 6h  # wait after each failed attempt (default 6h, from 1m to 168h)
 ```
 
 | State | `DATASETUPTODATE` reason | Message |
 | --- | --- | --- |
 | Waiting for a retry | `SwapRetryPending` | `… Retry 2 of 3 at 2026-12-25T18:00:00Z.` |
 | A retry rolls out | `RollingOut` | `Retrying the swap to dataset "…" (retry 2 of 3)` |
-| No retry left | `SwapFailed` | `… given up on after all 4 tries (…)` |
+| No retry left | `SwapFailed` | `… given up on after 4 attempts (…)` |
 
 - **A retry starts only while pods serve the old dataset and are all available.** At zero replicas a
   due retry waits for the scale-up and starts after it; the timer does not restart.
@@ -106,7 +106,7 @@ spec:
 
 **What to alert on:** `osrm_deployment_condition{type="DatasetUpToDate",reason="SwapFailed"} == 1`,
 a swap with no retry left. `SwapRetryPending` heals on its own; graph
-`increase(osrm_deployment_swaps_total{result="reverted"}[1d])` to see each failed try.
+`increase(osrm_deployment_swaps_total{result="reverted"}[1d])` to see each failed attempt.
 
 See [proposal 0010](./docs/proposals/0010-swap-retry.md) and [runbook 4j](./docs/local-testing.md).
 

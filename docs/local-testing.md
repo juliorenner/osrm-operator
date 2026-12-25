@@ -819,14 +819,14 @@ and a new `sourceDate`; check the pod's snapshot and a `/route` call after each 
 | Case | Do | Expect |
 | --- | --- | --- |
 | a. Retry succeeds | Stall; on `SwapRetryPending`, remove the taint | `Retry 1 of 2 at <T>`; at T `RollingOut` "retry 1 of 2", then `UpToDate`, `datasetSwap` empty. No new Job |
-| b. Every try fails | Stall; keep the taint | `attempts` 1, 2, then 3 and `SwapFailed` "given up on after all 3 tries"; no `nextRetryTime`. One `SwapReverted` event and one `reverted` per try |
+| b. Every attempt fails | Stall; keep the taint | `attempts` 1, 2, then 3 and `SwapFailed` "given up on after 3 attempts"; no `nextRetryTime`. One `SwapReverted` event and one `reverted` per attempt |
 | c. Scale to 0 in the wait | Stall; on `SwapRetryPending`, scale to 0; wait past T; remove the taint; scale to 1 | At 0 after T: template on the old dataset, "Retry 1 of 2 is due and starts once every serving pod runs dataset …". After the scale-up the pod starts on the old dataset, then the retry starts and succeeds |
 | d. New target in the wait | Stall; on `SwapRetryPending`, set another `sourceDate` | `datasetSwap` empty while the new target builds; its own failure starts again at `attempts` 1 |
 | e. Replica change and restart in the wait | On `SwapRetryPending`, scale to 2, then `kubectl -n osrm-operator-system rollout restart deployment/osrm-operator-controller-manager` | `attempts`, `lastFailureTime` and `nextRetryTime` unchanged; the retry starts at T, not before |
 | f. Retries off | `spec.swapRetry.limit: 0`; stall | `SwapFailed` on the first failure, no `nextRetryTime`, no retry |
 
 Scrape the metrics (section 4f): `osrm_deployment_swaps_total{result="reverted"}` rises by one per
-failed try. Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
+failed attempt. Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
 
 ## 5. Check for RBAC gaps
 

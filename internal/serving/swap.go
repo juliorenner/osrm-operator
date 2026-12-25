@@ -63,6 +63,9 @@ type ServingOutcome struct {
 	// budget of the generated name exists that this OSRMDeployment does not
 	// control, so this pass wrote none.
 	DisruptionBudgetConflict bool
+	// FailedAttempt is true when an attempt of the target failed this pass, or was
+	// found failed with its record lost; status.datasetSwap counts it.
+	FailedAttempt bool
 	// DatasetSwap is status.datasetSwap once this pass is done; empty when there is
 	// no failed swap.
 	DatasetSwap osrmv1alpha1.DatasetSwapStatus
@@ -81,25 +84,54 @@ type ServingOutcome struct {
 //  2. A failed swap recorded for the target (see recordedFailedSwapDataset): retry it
 //     or keep serving, as decideFailedSwap says.
 //  3. The live template already restores from the target and the Deployment
-//     controller gave up on that rollout: go back to the served dataset, once, and
-//     relay why. A scale-up from zero onto a template already on the target is no
+//     controller gave up on that rollout: the first failed attempt. Go back to the
+//     served dataset, once, and relay why. A scale-up from zero onto a template already on the target is no
 //     template change, so the Deployment reports no deadline and this never fires.
 //  4. Otherwise apply the target.
 func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.OSRMDataset,
-	live *appsv1.Deployment, now time.Time) (payload *osrmv1alpha1.OSRMDataset, phase SwapPhase, detail string) {
+	live *appsv1.Deployment, now time.Time) swapDecision {
 	if target == nil {
-		return served, SwapBlocked, ""
+		return swapDecision{payload: served, phase: SwapBlocked}
 	}
 	if served == nil {
-		return target, SwapProceeding, ""
+		return swapDecision{payload: target, phase: SwapProceeding}
 	}
 	if recordedFailedSwapDataset(dep) == target.Name {
 		return decideFailedSwap(dep, served, target, live, now)
 	}
 	if templateRestoresFrom(live, target) && RolloutStalled(live) {
-		return served, failurePhase(dep, 1), revertDetail(live)
+		return failedAttempt(dep, served, 1, revertDetail(live))
 	}
-	return target, SwapProceeding, ""
+	return swapDecision{payload: target, phase: SwapProceeding}
+}
+
+// swapDecision is what decideSwap picked for this pass.
+type swapDecision struct {
+	// payload is the dataset the serving apply is fed; nil applies nothing.
+	payload *osrmv1alpha1.OSRMDataset
+	phase   SwapPhase
+	// attempts is the target's count of failed attempts after this pass, for a
+	// failed swap; status.datasetSwap.attempts takes it as is.
+	attempts int32
+	// failedAttempt is true when this pass counts a failed attempt.
+	failedAttempt bool
+	// detail is why that attempt failed, when the live Deployment still says.
+	detail string
+}
+
+// failedAttempt is the decision for a failed attempt, the attempts-th: go back to
+// the served dataset, and retry if a retry is left.
+func failedAttempt(dep *osrmv1alpha1.OSRMDeployment, served *osrmv1alpha1.OSRMDataset,
+	attempts int32, detail string) swapDecision {
+	return swapDecision{payload: served, phase: failurePhase(dep, attempts), attempts: attempts,
+		failedAttempt: true, detail: detail}
+}
+
+// heldOnServed is the decision that keeps a failed swap on the served dataset with
+// its count unchanged: waiting for a retry, given up on, or a retry cut short.
+func heldOnServed(dep *osrmv1alpha1.OSRMDeployment, served *osrmv1alpha1.OSRMDataset) swapDecision {
+	attempts := dep.Status.DatasetSwap.Attempts
+	return swapDecision{payload: served, phase: failurePhase(dep, attempts), attempts: attempts}
 }
 
 // recordedFailedSwapDataset is the dataset a recorded failed swap is about, or "" when

@@ -29,9 +29,10 @@ type ServingHandler struct {
 	clock clock.PassiveClock
 }
 
-// New builds a ServingHandler over the manager's cached client.
-func New(c client.Client, clk clock.PassiveClock) *ServingHandler {
-	return &ServingHandler{k8s: newK8sHandler(c), clock: clk}
+// New builds a ServingHandler over the manager's cached client, with an uncached
+// reader for the reads a stale cache would get wrong.
+func New(c client.Client, uncached client.Reader, clk clock.PassiveClock) *ServingHandler {
+	return &ServingHandler{k8s: newK8sHandler(c, uncached), clock: clk}
 }
 
 // Reconcile runs the Deployment-side pass for an OSRMDeployment: read the live
@@ -59,17 +60,24 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 		return ServingOutcome{}, fmt.Errorf("resolving served dataset: %w", err)
 	}
 
+	if live, err = h.confirmRetryTemplate(ctx, dep, target, live); err != nil {
+		return ServingOutcome{}, fmt.Errorf("re-reading serving deployment: %w", err)
+	}
+
 	now := h.clock.Now()
-	payload, phase, detail := decideSwap(dep, served, target, live, now)
-	outcome := ServingOutcome{Phase: phase, FailureDetail: detail, Served: served, Applied: payload}
-	if outcome.DatasetSwap, err = h.datasetSwapAfter(ctx, dep, phase, detail); err != nil {
+	decision := decideSwap(dep, served, target, live, now)
+	outcome := ServingOutcome{Phase: decision.phase, FailedAttempt: decision.failedAttempt,
+		FailureDetail: decision.detail, Served: served, Applied: decision.payload}
+	keep, err := h.failedSwapOutlivesBlock(ctx, dep, decision.phase)
+	if err != nil {
 		return ServingOutcome{}, fmt.Errorf("resolving the failed swap: %w", err)
 	}
+	outcome.DatasetSwap = nextDatasetSwapStatus(dep, decision, keep, now)
 	outcome.RetryAfter = retryAfter(dep, outcome.DatasetSwap, now)
-	if payload == nil {
+	if decision.payload == nil {
 		return outcome, nil
 	}
-	if outcome.Deploy, err = h.apply(ctx, dep, payload, live); err != nil {
+	if outcome.Deploy, err = h.apply(ctx, dep, decision.payload, live); err != nil {
 		return ServingOutcome{}, err
 	}
 	// Last, and after the serving path is reconciled, so a contended autoscaler or

@@ -137,7 +137,7 @@ Four things a reader of these queries should know:
    nothing.
 5. A swap is `completed` when the served dataset name changes from one name to another. The first
    dataset a deployment ever serves is not a swap.
-6. A swap is `reverted` when `status.datasetSwap.lastFailureTime` moves forward: each failed try,
+6. A swap is `reverted` when `status.datasetSwap.lastFailureTime` moves forward: each failed attempt,
    the first and each failed retry, counts once (amended with proposal 0010; before it, a new name in
    `status.datasetSwap.failedDataset` counted, and before proposal 0009 the `SwapFailed` reason).
 7. An upstream check ran when `status.upgrade.lastCheckTime` is set after the pass and is later

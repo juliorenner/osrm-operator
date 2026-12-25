@@ -187,7 +187,8 @@ func TestDecideSwap(t *testing.T) {
 			dep, target, target, liveDeployment(t, dep, target, completeRollout), target, SwapProceeding, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			payload, phase, detail := decideSwap(tc.dep, tc.served, tc.target, tc.live, retryNow)
+			d := decideSwap(tc.dep, tc.served, tc.target, tc.live, testNow)
+			payload, phase, detail := d.payload, d.phase, d.detail
 			if payload != tc.wantPayload {
 				t.Errorf("payload = %v, want %v", nameOf(payload), nameOf(tc.wantPayload))
 			}

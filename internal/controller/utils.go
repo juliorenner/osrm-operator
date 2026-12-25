@@ -37,13 +37,13 @@ func triggerWarningEvent(rec events.EventRecorder, obj runtime.Object, reason, m
 	rec.Eventf(obj, nil, corev1.EventTypeWarning, reason, "Syncing", "%s", msg)
 }
 
-// earliest is the smaller non-zero duration; zero means "no requeue" on both sides.
-func earliest(a, b time.Duration) time.Duration {
-	switch {
-	case a == 0:
-		return b
-	case b == 0:
-		return a
+// earliest is the smallest non-zero duration; zero means "no requeue", alone or for each.
+func earliest(durations ...time.Duration) time.Duration {
+	var first time.Duration
+	for _, d := range durations {
+		if d != 0 && (first == 0 || d < first) {
+			first = d
+		}
 	}
-	return min(a, b)
+	return first
 }

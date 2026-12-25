@@ -165,9 +165,12 @@ amendment carry over:
   interval is the next retry; the serving handler returns the time until it, and the controller
   returns the earliest of that, the schedule wake and the blocker poll. A restart loses nothing.
 - **The clock is injected** into the serving handler, as into the upgrade handler.
+- **One uncached read guards the count.** When a retry is under way and the cached serving
+  Deployment is not on the target, the handler re-reads it past the cache before deciding: a stale
+  cache would otherwise count a failed attempt that did not happen.
 
 `recordDatasetSwap` replaces `recordFailedSwapDataset` and writes the whole `status.datasetSwap`
-(the failed dataset, the try count and the times) in the same status step. It is that object's only
+(the failed dataset, the attempts count and the times) in the same status step. It is that object's only
 writer. `setDatasetUpToDate` stays the only writer of `DatasetUpToDate`.
 
 ## References

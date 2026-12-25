@@ -82,9 +82,9 @@ const (
 	// pass that first sees it.
 	EventInvalidUpgradeSchedule OSRMDeploymentEvent = "InvalidUpgradeSchedule"
 
-	// EventSwapReverted reports the one-time revert of a stalled swap. Only the pass
-	// that reverts carries it, so a single action is not re-announced on every
-	// terminal poll.
+	// EventSwapReverted reports each failed attempt of a swap, once: on the pass
+	// that reverts it, or that finds it reverted when that pass's record was lost. A
+	// held failed swap is not re-announced on every poll.
 	EventSwapReverted OSRMDeploymentEvent = "SwapReverted"
 )
 
@@ -253,7 +253,7 @@ func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.Ta
 	case target.Phase != dataset.TargetReady:
 		return deployCondition{metav1.ConditionFalse, upToDateReason(target.Phase), targetMessage(dep, target)}
 	case outcome.Phase == serving.SwapFailed:
-		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed, swapFailedMessage(dep, outcome)}
+		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed, swapGivenUpMessage(dep, outcome)}
 	case outcome.Phase == serving.SwapRetryPending:
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapRetryPending,
 			retryPendingMessage(dep, outcome)}
@@ -382,45 +382,53 @@ func failedTargetMessage(name string, ready *metav1.Condition) string {
 	return msg
 }
 
-// failedSwapMessage is the message of a failed swap, retried or given up on.
-func failedSwapMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
+// failedAttemptMessage is the message for a failed attempt of a swap: a retry
+// pending, or the swap given up on.
+func failedAttemptMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
 	if outcome.Phase == serving.SwapRetryPending {
 		return retryPendingMessage(dep, outcome)
 	}
-	return swapFailedMessage(dep, outcome)
+	return swapGivenUpMessage(dep, outcome)
 }
 
-// swapFailedMessage explains why the swap was abandoned. The pass that abandons it
-// builds the message from outcome.FailureDetail; later passes reuse the saved
-// message as is, since recomputing it would describe the successful revert as the
-// reason for the failure. When another reason showed in between, that message is
-// gone, so the swap is reported as given up on in an earlier pass.
-func swapFailedMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
-	if outcome.FailureDetail != "" {
-		return revertMessage(dep, outcome, givenUpWhen(outcome))
-	}
-	if persisted := serving.PersistedSwapFailure(dep); persisted != nil {
+// swapGivenUpMessage explains why the swap was given up on, and how to move on. The
+// pass that gives it up builds the message; later passes reuse the saved message as
+// is, since recomputing it would describe the successful revert as the reason for the
+// failure. When another reason showed in between, that message is gone, so the swap
+// is reported as given up on in an earlier pass.
+func swapGivenUpMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
+	if persisted := serving.PersistedSwapFailure(dep); persisted != nil && !outcome.FailedAttempt {
 		return persisted.Message
 	}
-	return revertMessage(dep, outcome, "in an earlier pass")
-}
-
-// givenUpWhen is why the pass gave the swap up, and after how many tries once
-// retries were used up.
-func givenUpWhen(outcome serving.ServingOutcome) string {
-	if tries := outcome.DatasetSwap.Attempts; tries > 1 {
-		return fmt.Sprintf("after all %d tries (%s)", tries, outcome.FailureDetail)
+	verdict := "was given up on " + failureWhen(outcome)
+	if attempts := outcome.DatasetSwap.Attempts; attempts > 1 {
+		verdict = fmt.Sprintf("was given up on after %d attempts %s", attempts, failureWhen(outcome))
 	}
-	return fmt.Sprintf("(%s)", outcome.FailureDetail)
+	targetName := dataset.GetTargetDatasetName(dep)
+	return failedSwapSentence(dep, outcome, verdict) + " " + swapRetryAdvice(targetName)
 }
 
-// revertMessage explains a failed swap and how to retry it; when says when or why it
-// failed. The serving pass only gives a swap up while something is served, so
-// outcome.Served is set.
-func revertMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome, when string) string {
-	targetName := dataset.GetTargetDatasetName(dep)
-	return fmt.Sprintf("Swap to dataset %q was given up on %s; serving dataset %q instead. %s",
-		targetName, when, outcome.Served.Name, swapRetryAdvice(targetName))
+// retryPendingMessage explains a failed swap that will be retried, and when. The
+// plan is restated on every pass, because an interval edit or a scale to zero
+// changes it.
+func retryPendingMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
+	return failedSwapSentence(dep, outcome, "failed "+failureWhen(outcome)) + " " + nextRetryText(dep, outcome)
+}
+
+// failedSwapSentence is the sentence every failed-swap message opens with. The
+// serving pass only fails a swap while something is served, so outcome.Served is set.
+func failedSwapSentence(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome, verdict string) string {
+	return fmt.Sprintf("Swap to dataset %q %s; serving dataset %q instead.",
+		dataset.GetTargetDatasetName(dep), verdict, outcome.Served.Name)
+}
+
+// failureWhen is the cause of the attempt that failed this pass, or, once the live
+// Deployment no longer says, that it failed earlier.
+func failureWhen(outcome serving.ServingOutcome) string {
+	if outcome.FailureDetail != "" {
+		return fmt.Sprintf("(%s)", outcome.FailureDetail)
+	}
+	return "in an earlier pass"
 }
 
 func swapRetryAdvice(targetName string) string {
@@ -431,35 +439,27 @@ func swapRetryAdvice(targetName string) string {
 		"so it names another dataset.", targetName)
 }
 
-// retryPendingMessage explains a failed swap that will be retried, and when. The
-// cause is relayed on the pass that saw the failure; the plan is restated on every
-// pass, because an interval edit or a scale to zero changes it.
-func retryPendingMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
-	why := "in an earlier pass"
-	if outcome.FailureDetail != "" {
-		why = fmt.Sprintf("(%s)", outcome.FailureDetail)
-	}
-	return fmt.Sprintf("Swap to dataset %q failed %s; serving dataset %q instead. %s",
-		dataset.GetTargetDatasetName(dep), why, outcome.Served.Name, nextRetryText(dep, outcome))
-}
-
 // nextRetryText says when the next retry starts: at its time, or, once due, as soon
-// as the pods serve the served dataset again. The n-th retry follows the n-th failed
-// try.
+// as the pods serve the served dataset again.
 func nextRetryText(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
-	retry, limit := outcome.DatasetSwap.Attempts, dep.Spec.SwapRetry.LimitOrDefault()
 	if outcome.RetryAfter == 0 {
-		return fmt.Sprintf("Retry %d of %d is due and starts once every serving pod runs dataset %q and is available.",
-			retry, limit, outcome.Served.Name)
+		return fmt.Sprintf("Retry %s is due and starts once every serving pod runs dataset %q and is available.",
+			retryNumber(dep, outcome.DatasetSwap), outcome.Served.Name)
 	}
-	return fmt.Sprintf("Retry %d of %d at %s.", retry, limit,
+	return fmt.Sprintf("Retry %s at %s.", retryNumber(dep, outcome.DatasetSwap),
 		outcome.DatasetSwap.NextRetryTime.UTC().Format(time.RFC3339))
 }
 
 // retryingMessage names the retry whose rollout is under way.
 func retryingMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
-	return fmt.Sprintf("Retrying the swap to dataset %q (retry %d of %d)", dataset.GetTargetDatasetName(dep),
-		outcome.DatasetSwap.Attempts, dep.Spec.SwapRetry.LimitOrDefault())
+	return fmt.Sprintf("Retrying the swap to dataset %q (retry %s)", dataset.GetTargetDatasetName(dep),
+		retryNumber(dep, outcome.DatasetSwap))
+}
+
+// retryNumber is "n of limit": the n-th retry follows the n-th failed attempt, so n
+// is the attempts count.
+func retryNumber(dep *osrmv1alpha1.OSRMDeployment, swap osrmv1alpha1.DatasetSwapStatus) string {
+	return fmt.Sprintf("%d of %d", swap.Attempts, dep.Spec.SwapRetry.LimitOrDefault())
 }
 
 func initialDeployMessage(deploy *appsv1.Deployment) string {
@@ -548,10 +548,11 @@ func disruptionBudgetConflictMessage(dep *osrmv1alpha1.OSRMDeployment) string {
 }
 
 // warningFor is the warning event of this pass and its message, or "" when there is
-// none: an object the operator cannot own, a target the user must fix, or a swap
-// that failed in this very pass, whether a retry follows or not. A target that is
-// not ready always blocks the swap, so the last two never happen together. The conflicts lead, in classifyReady's order, so
-// the event names the same failure the Ready condition does.
+// none: an object the operator cannot own, a target the user must fix, or a failed
+// attempt of a swap counted this pass, whether a retry follows or not. A target that
+// is not ready always blocks the swap, so the last two never happen together. The
+// conflicts lead, in classifyReady's order, so the event names the same failure the
+// Ready condition does.
 func warningFor(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
 	outcome serving.ServingOutcome) (OSRMDeploymentEvent, string) {
 	if outcome.AutoscalerConflict {
@@ -563,8 +564,8 @@ func warningFor(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
 	if event := targetEvent(target.Phase); event != "" {
 		return event, targetMessage(dep, target)
 	}
-	if outcome.FailureDetail != "" {
-		return EventSwapReverted, failedSwapMessage(dep, outcome)
+	if outcome.FailedAttempt {
+		return EventSwapReverted, failedAttemptMessage(dep, outcome)
 	}
 	return "", ""
 }
@@ -586,11 +587,12 @@ func targetEvent(phase dataset.TargetPhase) OSRMDeploymentEvent {
 }
 
 // requeueFor polls for the states no watch recovers from — a storage prerequisite, a
-// conflict, a failed build, a failed swap — and relies on the Owns watches for
-// build and rollout progress otherwise. A failed swap's retry wakes the pass when it
-// is due: nothing else would.
+// conflict, a failed build, a swap given up on — and relies on the Owns watches for
+// build and rollout progress otherwise. A pending retry needs no poll: RetryAfter
+// wakes the pass when it is due, and once due the rollout onto the served dataset
+// that it waits for, or the scale-up, is a watched change.
 func requeueFor(target dataset.TargetOutcome, outcome serving.ServingOutcome, wake time.Duration) ctrl.Result {
-	return ctrl.Result{RequeueAfter: earliest(earliest(blockerPoll(target, outcome), wake), outcome.RetryAfter)}
+	return ctrl.Result{RequeueAfter: earliest(blockerPoll(target, outcome), wake, outcome.RetryAfter)}
 }
 
 // blockerPoll is the terminal poll for the states no watch recovers from, or zero.
@@ -606,7 +608,7 @@ func blockerPoll(target dataset.TargetOutcome, outcome serving.ServingOutcome) t
 	case dataset.TargetBuilding:
 		return 0
 	case dataset.TargetReady:
-		if outcome.Phase == serving.SwapFailed || outcome.Phase == serving.SwapRetryPending {
+		if outcome.Phase == serving.SwapFailed {
 			return blockedPollInterval
 		}
 		return 0

@@ -373,14 +373,16 @@ func (h HistorySpec) LimitOrDefault() int {
 type SwapRetrySpec struct {
 	// Limit is how many times a failed swap is retried. 0 turns retries off:
 	// the first failure is final. After the last retry fails, the swap is not
-	// tried again while its dataset stays the target. Defaults to 3; at most 10.
+	// tried again while its dataset stays the target. Lowering it does not stop a
+	// retry already rolling out; the new limit applies once that retry ends.
+	// Defaults to 3; at most 10.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=10
 	// +kubebuilder:default=3
 	// +optional
 	Limit *int32 `json:"limit,omitempty"`
 
-	// Interval is the wait after each failed try before the next retry, such as
+	// Interval is the wait after each failed attempt before the next retry, such as
 	// "6h" or "30m". A retry that comes due while no pod serves, or while the
 	// pods are not all available, starts as soon as they are. Defaults to 6h; at
 	// least 1m, at most 168h.
@@ -552,13 +554,13 @@ type DatasetSwapStatus struct {
 	// +optional
 	FailedDataset string `json:"failedDataset,omitempty"`
 
-	// Attempts counts the failed tries of FailedDataset: 1 after the first
+	// Attempts counts the failed attempts of FailedDataset: 1 after the first
 	// failure, one more for each failed retry. 0 when a swap that failed under an
 	// older operator version is recorded without a count; that swap is not retried.
 	// +optional
 	Attempts int32 `json:"attempts,omitempty"`
 
-	// LastFailureTime is when the last try of FailedDataset failed.
+	// LastFailureTime is when the last attempt of FailedDataset failed.
 	// +optional
 	LastFailureTime *metav1.Time `json:"lastFailureTime,omitempty"`
 

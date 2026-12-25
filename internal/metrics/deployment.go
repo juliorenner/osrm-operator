@@ -144,8 +144,8 @@ func servedDatasetReplaced(before, after *osrmv1alpha1.OSRMDeployment) bool {
 	return previous != "" && current != "" && previous != current
 }
 
-// swapFailedThisPass is true when this pass saw a try of a swap fail: every failed
-// try, the first and each failed retry, stamps status.datasetSwap.lastFailureTime. A
+// swapFailedThisPass is true when this pass saw an attempt of a swap fail: every failed
+// attempt, the first and each failed retry, stamps status.datasetSwap.lastFailureTime. A
 // held failed swap, a retry that starts or is cut short, a scale event or a restart
 // keep that time, and a failed swap recorded before the time existed has none, so
 // none of them counts.

@@ -8,39 +8,54 @@ import (
 	"github.com/juliorenner/osrm-operator/internal/dataset"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // decideFailedSwap is decideSwap for a target whose swap already failed. The order
 // is the contract:
 //
-//  1. A retry under way whose rollout stalled failed too: go back to the served
-//     dataset and relay why. Only a retry under way counts, so a stall still in view
-//     right after a revert is not counted twice.
+//  1. A retry under way whose rollout stalled is one more failed attempt: go back
+//     to the served dataset and relay why. Only a retry under way counts, so a stall
+//     still in view right after a revert is not counted twice.
 //  2. A retry under way whose rollout completed ended the failed swap.
-//  3. A retry under way keeps the target while pods are asked for. At zero it is cut
-//     short: the scale-up must start the pods on the served dataset, never on one
-//     that already failed.
-//  4. A due retry starts once the pods serve the served dataset and are available,
+//  3. A retry under way with no serving Deployment, or at zero, is cut short and not
+//     counted: the pods must start on the served dataset, never on one that already
+//     failed.
+//  4. A retry under way keeps the target while its template is on it.
+//  5. A retry under way whose template is back on the served dataset failed, and the
+//     pass that reverted it lost its status write. Count that attempt now, so the
+//     target is never applied again behind the record's back. The caller confirms
+//     the template with an uncached read, so a cache that lags the retry's own apply
+//     does not land here.
+//  6. A due retry starts once the pods serve the served dataset and are available,
 //     so a retry that fails again costs no serving pod.
-//  5. Otherwise keep serving, silently.
+//  7. Otherwise keep serving, silently.
+//
+// The limit is read only when an attempt fails or a retry is due, so a retry
+// already under way finishes even when the limit is lowered meanwhile.
 func decideFailedSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.OSRMDataset,
-	live *appsv1.Deployment, now time.Time) (payload *osrmv1alpha1.OSRMDataset, phase SwapPhase, detail string) {
+	live *appsv1.Deployment, now time.Time) swapDecision {
 	attempts := dep.Status.DatasetSwap.Attempts
-	retrying := retryUnderWay(dep) && templateRestoresFrom(live, target)
+	underWay := retryUnderWay(dep)
+	onTarget := templateRestoresFrom(live, target)
 	switch {
-	case retrying && RolloutStalled(live):
-		return served, failurePhase(dep, attempts+1), revertDetail(live)
-	case retrying && RolloutComplete(live):
-		return target, SwapProceeding, ""
-	case retryUnderWay(dep) && !dep.Spec.Serving.WantsZeroReplicas():
-		return target, SwapRetrying, ""
+	case underWay && onTarget && RolloutStalled(live):
+		return failedAttempt(dep, served, attempts+1, revertDetail(live))
+	case underWay && onTarget && RolloutComplete(live):
+		return swapDecision{payload: target, phase: SwapProceeding}
+	case underWay && (live == nil || dep.Spec.Serving.WantsZeroReplicas()):
+		return heldOnServed(dep, served)
+	case underWay && onTarget:
+		return swapDecision{payload: target, phase: SwapRetrying, attempts: attempts}
+	case underWay:
+		return failedAttempt(dep, served, attempts+1, "")
 	case retryDue(dep, now) && servingSettled(dep, served, live):
-		return target, SwapRetrying, ""
+		return swapDecision{payload: target, phase: SwapRetrying, attempts: attempts}
 	}
-	return served, failurePhase(dep, attempts), ""
+	return heldOnServed(dep, served)
 }
 
-// failurePhase is the phase of a failed swap after attempts failed tries: a retry is
+// failurePhase is the phase of a failed swap after attempts failed attempts: a retry is
 // pending while 1 <= attempts <= spec.swapRetry.limit. A count of 0 is a failed swap
 // recorded by an operator version that kept no count; its failure time is unknown,
 // so it is never retried.
@@ -86,51 +101,71 @@ func servingSettled(dep *osrmv1alpha1.OSRMDeployment, served *osrmv1alpha1.OSRMD
 	return !dep.Spec.Serving.WantsZeroReplicas() && templateRestoresFrom(live, served) && RolloutComplete(live)
 }
 
-// datasetSwapAfter is status.datasetSwap once this pass is done. A failure this pass
-// (detail set) counts one more try of the same dataset, or a first try of another.
-// A held failed swap keeps its count and failure time; a retry that starts stamps
-// its start. While no target is servable, a recorded failed swap is kept as long as
-// its dataset is still the target and still built: a missing prerequisite does not
-// end it, but deleting the dataset does, since its rebuild is a fresh start. A
-// swap under way, or a retry that completed, ends it. Only a retry keeps its start;
-// any other phase ends the retry.
-func (h *ServingHandler) datasetSwapAfter(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
-	phase SwapPhase, detail string) (osrmv1alpha1.DatasetSwapStatus, error) {
-	now := metav1.NewTime(h.clock.Now())
+// confirmRetryTemplate re-reads the serving Deployment past the cache when a retry
+// is under way and the cached template is not on the target: the cache may lag the
+// retry's own apply. decideFailedSwap counts an attempt from what this returns, so the
+// count must not rest on a stale read.
+func (h *ServingHandler) confirmRetryTemplate(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	target *osrmv1alpha1.OSRMDataset, live *appsv1.Deployment) (*appsv1.Deployment, error) {
+	if target == nil || recordedFailedSwapDataset(dep) != target.Name || !retryUnderWay(dep) ||
+		templateRestoresFrom(live, target) {
+		return live, nil
+	}
+	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
+	fresh, _, err := h.k8s.getDeploymentUncached(ctx, key)
+	return fresh, err
+}
+
+// failedSwapOutlivesBlock reports whether a recorded failed swap is kept while no
+// target is servable: as long as its dataset is still the target and still built. A
+// missing prerequisite does not end it; deleting the dataset does, since its rebuild
+// is a fresh start.
+func (h *ServingHandler) failedSwapOutlivesBlock(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
+	phase SwapPhase) (bool, error) {
 	targetName := dataset.GetTargetDatasetName(dep)
-	recorded := recordedFailedSwapDataset(dep) == targetName
+	if phase != SwapBlocked || recordedFailedSwapDataset(dep) != targetName {
+		return false, nil
+	}
+	built, err := h.getBuiltDataset(ctx, dep, targetName)
+	return built != nil, err
+}
+
+// nextDatasetSwapStatus is status.datasetSwap once this pass is done. A failed swap
+// takes the decision's count, and its failure time when an attempt failed this pass.
+// A retry that starts stamps its start and has no next retry. A blocked pass keeps
+// the record only when keepWhileBlocked; any other phase ends it.
+func nextDatasetSwapStatus(dep *osrmv1alpha1.OSRMDeployment, d swapDecision, keepWhileBlocked bool,
+	now time.Time) osrmv1alpha1.DatasetSwapStatus {
+	targetName := dataset.GetTargetDatasetName(dep)
 	swap := osrmv1alpha1.DatasetSwapStatus{}
-	if recorded {
+	if recordedFailedSwapDataset(dep) == targetName {
 		swap = dep.Status.DatasetSwap
 	}
 	swap.FailedDataset = targetName
+	stamp := metav1.NewTime(now)
 
-	switch phase {
+	switch d.phase {
 	case SwapFailed, SwapRetryPending:
-		if detail != "" {
-			swap.Attempts++
-			swap.LastFailureTime = &now
+		swap.Attempts = d.attempts
+		if d.failedAttempt {
+			swap.LastFailureTime = &stamp
 		}
 	case SwapRetrying:
 		if swap.RetryStartTime == nil {
-			swap.RetryStartTime = &now
+			swap.RetryStartTime = &stamp
 		}
 		swap.NextRetryTime = nil
-		return swap, nil
+		return swap
 	case SwapBlocked:
-		if !recorded {
-			return osrmv1alpha1.DatasetSwapStatus{}, nil
-		}
-		built, err := h.getBuiltDataset(ctx, dep, targetName)
-		if err != nil || built == nil {
-			return osrmv1alpha1.DatasetSwapStatus{}, err
+		if !keepWhileBlocked {
+			return osrmv1alpha1.DatasetSwapStatus{}
 		}
 	default:
-		return osrmv1alpha1.DatasetSwapStatus{}, nil
+		return osrmv1alpha1.DatasetSwapStatus{}
 	}
 	swap.RetryStartTime = nil
 	swap.NextRetryTime = nextRetryTime(dep, swap)
-	return swap, nil
+	return swap
 }
 
 // retryAfter is how long until swap's next retry is due; zero when none is pending
