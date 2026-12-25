@@ -236,7 +236,9 @@ new target, so the verdict ends by itself.
 | B deleted by the user | rebuilt, then swapped | same |
 | Operator restart | held only at the same generation | held: status is the memory |
 
-**The retry gesture** for the same dataset is now one: delete it. It is rebuilt and swapped to like
+**The retry gesture** for the same dataset is now one: delete it. (Superseded in part by
+[proposal 0010](./0010-swap-retry.md): the same built dataset is now retried with no rebuild, and
+raising `spec.swapRetry.limit` retries it by hand. Deleting it stays the way to rebuild.) It is rebuilt and swapped to like
 any new target. This costs a full recompile. Retry while pods are running: at zero the rebuilt
 dataset goes into the template, and the scale-up starts every pod on it with nothing to fall back
 to. A tracking deployment also moves on by itself at the next newer date. The `SwapReverted` event,

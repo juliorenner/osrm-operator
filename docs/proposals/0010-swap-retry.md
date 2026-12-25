@@ -22,7 +22,7 @@
 - **A retry starts only while every pod serves the old dataset and is available.** Never from zero
   replicas. A failed retry costs nothing: the old pods keep serving.
 - **Bounded.** After `limit` retries the state is today's `SwapFailed`, held until the target
-  moves on or the dataset is deleted.
+  moves on, the dataset is deleted, or `limit` is raised (rule 10).
 - **All state is in `status.datasetSwap`**, next to `failedDataset`: `attempts`,
   `lastFailureTime`, `nextRetryTime`, `retryStartTime`. A restart, a replica change, an
   autoscaler write or a serving edit changes none of them.
@@ -126,7 +126,7 @@ be told from one still running (rule 4).
 | 6 | A retry whose rollout stalls is a failed try (rule 1), but only while `retryStartTime` is set. A stall seen with no retry under way is the failure already counted | `serving.decideFailedSwap` | `TestDeployStaleStallAfterARevertIsNotCountedAgain` |
 | 7 | After the last retry fails (`attempts > limit`) the state is `SwapFailed`, held as today | `serving.failurePhase` | `TestDeployLastRetryFailsGivesUp` |
 | 8 | A new target ends it all: an edit of `spec.dataset` or a newer tracked date clears `status.datasetSwap`, as a new target ends a failed swap today | unchanged from 0009 | `TestDeployNewTargetDropsThePendingRetry`, `TestDeployNewerDateDropsThePendingRetry` |
-| 9 | A replica change, an autoscaler write, a serving edit or an operator restart changes no field of `status.datasetSwap`. Nothing reads `metadata.generation` | status only | `TestDeployReplicaChangeKeepsTheRetryPlan`, `TestDeployRetryPlanSurvivesAnOperatorRestart` |
+| 9 | A replica change, an autoscaler write, a serving edit or an operator restart changes no field of `status.datasetSwap`, except a scale to zero during a retry under way, which cuts it short (rule 4). Nothing reads `metadata.generation` | status only | `TestDeployReplicaChangeKeepsTheRetryPlan`, `TestDeployRetryPlanSurvivesAnOperatorRestart` |
 | 10 | `spec.swapRetry` is read on every pass. A new `interval` moves `nextRetryTime` at once. A lower `limit` can turn a pending retry into `SwapFailed`; a higher one can turn `SwapFailed` back into a pending retry | `serving.failurePhase`, `serving.nextRetryTime` | `TestDeployLimitRaisedAfterGivingUpRetries`, `TestDeployIntervalEditMovesTheNextRetry` |
 | 11 | `limit: 0` is today's behaviour: the first failed try is `SwapFailed` | `serving.failurePhase` | `TestDeployRetriesOffGivesUpAtOnce` |
 | 12 | A failed swap recorded by an older operator has `attempts` 0. It is `SwapFailed`, never retried: its failure time is unknown | `serving.failurePhase` | `TestDeployKeepsASwapFailedThatNamesNoDataset` |
@@ -250,9 +250,10 @@ Envtest rows (`osrmdeployment_api_test.go`): `spec.swapRetry` defaults to limit 
 - **A failed swap recorded before the upgrade** is never retried (rule 12). `status.datasetSwap`
   is not in a release yet (v0.3.1 is the latest, checked 2026-12-25), so such a record only comes
   from an operator that wrote no `datasetSwap` at all: a `SwapFailed` reason with no dataset.
-- **Alerts.** An alert on `reason="SwapFailed"` now fires only once the retries are used up, up to
-  `limit × interval` later (18 hours with the defaults). Alert on `SwapRetryPending` too to hear of
-  the first failure.
+- **Alerts.** An alert on `reason="SwapFailed"` now fires only once the retries are used up: at
+  the earliest `limit × (interval + progress deadline)` after the first failure (about 20 hours
+  with the defaults), later if a retry waits for the pods to settle. Alert on `SwapRetryPending`
+  too to hear of the first failure.
 - No new RBAC: the retry is the same server-side apply as any swap.
 
 ## Alternatives considered
@@ -271,7 +272,7 @@ Envtest rows (`osrmdeployment_api_test.go`): `spec.swapRetry` defaults to limit 
 
 | Document | Change |
 | --- | --- |
-| Proposal 0009 (amendment of 2026-12-24) | "Not tried again while it stays the target" holds only once the retries are used up. Its scenario rows that pin `SwapFailed` on the first failure now set `limit: 0`. A note points here |
+| Proposal 0009 (amendment of 2026-12-24) | "Not tried again while it stays the target" holds only once the retries are used up. The tests behind its scenario rows that pin `SwapFailed` on the first failure now set `limit: 0`; the rows read with that setting. A note points here |
 | Proposal 0007 | Rule 6: `reverted` counts each failed try, derived from `lastFailureTime` |
 | ADR-0001 | Amendment: `recordDatasetSwap` replaces `recordFailedSwapDataset` as the single writer of the whole `status.datasetSwap`; `setDatasetUpToDate` stays the single writer of `DatasetUpToDate`; the retry wake is a third time-based requeue, derived from status |
 
@@ -292,7 +293,7 @@ served dataset through every failed try.
 | Case | What happened (UTC) | Result |
 | --- | --- | --- |
 | a. Retry succeeds | 17:04:47 first try fails, `Retry 1 of 2 at 17:06:47`; 17:04:56 taint removed; 17:06:47 retry starts (`RollingOut` "retry 1 of 2"); 17:06:56 `UpToDate` | `datasetSwap` empty; 2 Jobs before and after: no rebuild |
-| b. Every try fails | failures at 17:08:52, 17:12:23, 17:15:54; each retry started exactly at `nextRetryTime` | `attempts` 1, 2, 3; then `SwapFailed` "given up on after all 3 tries", no `nextRetryTime`; four `SwapReverted` events, one per try. A retry's rollout got a fresh deadline: it failed 91 s after it started |
+| b. Every try fails | failures at 17:08:52, 17:12:23, 17:15:54; each retry started exactly at `nextRetryTime` | `attempts` 1, 2, 3; then `SwapFailed` "given up on after all 3 tries", no `nextRetryTime`; three `SwapReverted` events, one per try. A retry's rollout got a fresh deadline: it failed 91 s after it started |
 | c. Scale to 0 in the wait | 17:17:52 fails (`at 17:19:52`); scaled to 0; 17:20:14 at 0: template on the served dataset, "Retry 1 of 2 is due and starts once every serving pod runs dataset … and is available"; 17:20:24 taint removed, scaled to 1 | the pod started on the served dataset; 17:20:31 the retry started, 17:20:41 `UpToDate` |
 | d. New target in the wait | 17:22:38 E fails; 17:23:26 `sourceDate` moved to F | 17:23:31 `datasetSwap` empty, `BuildingDataset`; 17:25:10 F fails at `attempts` 1 |
 | e. Replica change and restarts in the wait | 17:22:53 scaled to 2; 17:23:15 after a manager restart; 17:25:36 another restart while F waits for 17:29:10 | `attempts`, `lastFailureTime` and `nextRetryTime` unchanged by each; F's retry started at 17:29:10, not before |

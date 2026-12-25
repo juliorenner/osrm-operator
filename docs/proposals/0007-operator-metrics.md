@@ -116,11 +116,13 @@ Four things a reader of these queries should know:
 - **One bad slot is many failed checks.** A failed check retries every five minutes for an hour.
   Alert on the condition gauge, and use the counter for graphs.
 - **`reverted` counts real reverts only.** A scale write retries no failed swap early (proposal 0009
-  amendment, proposal 0010), so it never adds a revert. A retry that fails adds one. Nor does a failed swap held through a missing
-  prerequisite, or one an upgraded operator names for the first time.
+  amendment, proposal 0010), so it never adds a revert. Nor does a failed swap held through a
+  missing prerequisite, or one an upgraded operator names for the first time. A retry that fails
+  adds one.
 - **Pair every counter alert with the condition gauge.** A counter can miss an event that comes
   before a scrape saw its series at `0` (rule 13). The gauge is a level and has no such gap:
-  `osrm_deployment_condition{reason="SwapFailed"}` for a revert,
+  `osrm_deployment_condition{reason=~"SwapRetryPending|SwapFailed"}` for a revert (`SwapFailed`
+  alone once no retry is left),
   `osrm_deployment_condition{reason="TargetDatasetFailed"}` for a failed build of a deployment's
   target. A standalone `OSRMDataset` has no gauge, so its failed builds keep the gap.
 
@@ -176,7 +178,7 @@ says.
 | --- | --- |
 | `Ready`, `DatasetUpToDate`, `UpstreamTracking` conditions | `osrm_deployment_condition` |
 | `status.served.dataset` | `osrm_deployment_swaps_total{result="completed"}` |
-| `status.datasetSwap.failedDataset` names a new dataset (rule 6) | `osrm_deployment_swaps_total{result="reverted"}` |
+| `status.datasetSwap.lastFailureTime` moves forward (rule 6) | `osrm_deployment_swaps_total{result="reverted"}` |
 | `status.upgrade.lastCheckTime`, `lastSuccessfulCheckTime` | `osrm_deployment_upstream_checks_total` |
 | `status.served.sourceDate` | `osrm_deployment_served_source_timestamp_seconds` |
 | `OSRMDataset` `Finished` and `Ready` conditions | `osrm_dataset_builds_total`, `osrm_dataset_build_duration_seconds` |

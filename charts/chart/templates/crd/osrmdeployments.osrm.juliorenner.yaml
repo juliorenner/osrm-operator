@@ -1714,8 +1714,9 @@ spec:
                     pointed back at the dataset they were already serving, and a retry is
                     planned (status.datasetSwap.nextRetryTime). "SwapFailed" means the same,
                     with no retry left: it persists, whatever the replica count, until the
-                    target moves to another dataset, spec.swapRetry.limit is raised, or the
-                    failed one is deleted to be rebuilt. status.datasetSwap.failedDataset names
+                    target moves to another dataset, spec.swapRetry.limit is raised (not for a
+                    swap recorded by an older operator version, with no attempts count), or
+                    the failed one is deleted to be rebuilt. status.datasetSwap.failedDataset names
                     that dataset; a missing prerequisite may show its own reason meanwhile.
                     While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
                     template is on the built target, whose pods start once the count rises;

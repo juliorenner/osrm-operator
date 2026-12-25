@@ -368,7 +368,8 @@ func (h HistorySpec) LimitOrDefault() int {
 // then pointed back at the dataset they already served. A retry applies the same
 // built dataset again, with no rebuild. It starts only while every serving pod
 // runs the old dataset and is available, never at zero replicas, so a failed
-// retry costs no serving pod. Editing this group never rebuilds or swaps.
+// retry costs no serving pod. Editing this group never rebuilds; raising the
+// limit or shortening the interval can make a retry due at once.
 type SwapRetrySpec struct {
 	// Limit is how many times a failed swap is retried. 0 turns retries off:
 	// the first failure is final. After the last retry fails, the swap is not
@@ -600,8 +601,9 @@ type OSRMDeploymentStatus struct {
 	//   pointed back at the dataset they were already serving, and a retry is
 	//   planned (status.datasetSwap.nextRetryTime). "SwapFailed" means the same,
 	//   with no retry left: it persists, whatever the replica count, until the
-	//   target moves to another dataset, spec.swapRetry.limit is raised, or the
-	//   failed one is deleted to be rebuilt. status.datasetSwap.failedDataset names
+	//   target moves to another dataset, spec.swapRetry.limit is raised (not for a
+	//   swap recorded by an older operator version, with no attempts count), or
+	//   the failed one is deleted to be rebuilt. status.datasetSwap.failedDataset names
 	//   that dataset; a missing prerequisite may show its own reason meanwhile.
 	//   While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
 	//   template is on the built target, whose pods start once the count rises;

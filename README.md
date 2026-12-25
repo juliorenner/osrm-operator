@@ -94,7 +94,8 @@ spec:
   serving edit or an operator restart. Everything the retry needs is in `status.datasetSwap`.
 - **A new target drops the retries:** a `spec.dataset` edit, or a newer date on a tracking
   deployment. Its own failure starts the count again.
-- **`SwapFailed` holds** while the dataset stays the target.
+- **The failed swap is held** while the dataset stays the target: `status.datasetSwap` keeps it,
+  and `DATASETUPTODATE` reads `SwapFailed`, or a missing prerequisite's own reason meanwhile.
 
 | To do this | Do this |
 | --- | --- |
