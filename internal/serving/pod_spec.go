@@ -58,11 +58,24 @@ const (
 	// needs tens of minutes for the load alone. The period is short because the kubelet notices a
 	// started server only on the next tick, and a tick costs one refused
 	// connection while the server is still loading. Liveness and readiness only
-	// run after startup passes and use modest defaults.
+	// run after startup passes.
 	startupProbePeriodSeconds    int32 = 2
 	startupProbeFailureThreshold int32 = 1200
 	probePeriodSeconds           int32 = 10
-	probeFailureThreshold        int32 = 3
+
+	// osrm-routed answers probes on its request threads, so a busy or cold pod
+	// answers late. Readiness takes such a pod out of the Service after ~30s,
+	// which sheds its load; 2s rather than 1s keeps a briefly busy pod in rotation.
+	readinessProbeTimeoutSeconds   int32 = 2
+	readinessProbeFailureThreshold int32 = 3
+
+	// Liveness kills only a pod silent for ~5 minutes (30 x 10s, 5s each to answer).
+	// The old shared 1s x 3 probe killed healthy pods on a GKE cluster: cold mmap
+	// pods at normal load and heap pods at their CPU limit, each kill a full reload.
+	// A pod failing readiness is already out of the Service, so waiting costs
+	// capacity, not errors, and a cold mmap pod was seen silent for minutes.
+	livenessProbeTimeoutSeconds   int32 = 5
+	livenessProbeFailureThreshold int32 = 30
 )
 
 const (
@@ -218,8 +231,10 @@ func servingContainer(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.Serving
 			WithReadOnly(true)).
 		// See startupProbePeriodSeconds for why the startup window is this wide.
 		WithStartupProbe(probe(startupProbePeriodSeconds, startupProbeFailureThreshold)).
-		WithLivenessProbe(probe(probePeriodSeconds, probeFailureThreshold)).
-		WithReadinessProbe(probe(probePeriodSeconds, probeFailureThreshold))
+		WithLivenessProbe(probe(probePeriodSeconds, livenessProbeFailureThreshold).
+			WithTimeoutSeconds(livenessProbeTimeoutSeconds)).
+		WithReadinessProbe(probe(probePeriodSeconds, readinessProbeFailureThreshold).
+			WithTimeoutSeconds(readinessProbeTimeoutSeconds))
 }
 
 // servingCommand is the osrm-routed command line. The algorithm comes from the

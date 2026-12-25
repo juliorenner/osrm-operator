@@ -164,6 +164,37 @@ func TestBuildServingDeploymentProbes(t *testing.T) {
 	checkHTTPGet(t, "liveness", c.LivenessProbe)
 }
 
+// Readiness and liveness hit the same endpoint but do different jobs: readiness takes a
+// slow pod out of the Service quickly, liveness kills only a pod that stays silent for
+// about five minutes, so a busy or cold pod is drained instead of restarted.
+func TestBuildServingDeploymentProbeTimings(t *testing.T) {
+	c := servingContainerOf(t, buildDeployment(t, newDeployment(), newBuiltDataset()))
+
+	for _, tc := range []struct {
+		name                                            string
+		probe                                           *corev1.Probe
+		periodSeconds, timeoutSeconds, failureThreshold int32
+	}{
+		{name: "readiness", probe: c.ReadinessProbe, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3},
+		{name: "liveness", probe: c.LivenessProbe, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.probe == nil {
+				t.Fatalf("%s probe must be set", tc.name)
+			}
+			if tc.probe.PeriodSeconds != tc.periodSeconds {
+				t.Errorf("periodSeconds = %d, want %d", tc.probe.PeriodSeconds, tc.periodSeconds)
+			}
+			if tc.probe.TimeoutSeconds != tc.timeoutSeconds {
+				t.Errorf("timeoutSeconds = %d, want %d", tc.probe.TimeoutSeconds, tc.timeoutSeconds)
+			}
+			if tc.probe.FailureThreshold != tc.failureThreshold {
+				t.Errorf("failureThreshold = %d, want %d", tc.probe.FailureThreshold, tc.failureThreshold)
+			}
+		})
+	}
+}
+
 // The serve command takes --algorithm from the DATASET (the effective value, never
 // spec.dataset.algorithm: a swap must keep the old pods on the old dataset's flag)
 // and --mmap from spec.serving.loadMode, with unset fields reading as ch and heap.
