@@ -77,13 +77,13 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 	if decision.payload == nil {
 		return outcome, nil
 	}
+	// From here on an error comes back with the outcome: once the Deployment apply
+	// went out, the caller must record the swap it acted on.
 	if outcome.Deploy, err = h.apply(ctx, dep, decision.payload, live); err != nil {
-		return ServingOutcome{}, err
+		return outcome, err
 	}
 	// Last, and after the serving path is reconciled, so a contended autoscaler or
-	// disruption budget cannot hold up a dataset swap or a pod-template fix. Their
-	// errors come back with the outcome: the Deployment apply already went out, and
-	// the caller must record the failed swap it acted on.
+	// disruption budget cannot hold up a dataset swap or a pod-template fix.
 	if outcome.AutoscalerConflict, err = h.reconcileAutoscaler(ctx, dep); err != nil {
 		return outcome, err
 	}
@@ -157,7 +157,8 @@ func (h *ServingHandler) getBuiltDataset(ctx context.Context, dep *osrmv1alpha1.
 
 // apply reconciles the serving Deployment and Service toward the spec built from ds
 // and returns the applied Deployment — the server's merged view, carrying the live
-// rollout counters, so the caller needs no second, possibly stale, read. live is the
+// rollout counters, so the caller needs no second, possibly stale, read. A Service
+// error comes back with the applied Deployment, since its apply already went out. live is the
 // serving Deployment as read at the start of the pass, so the ownership guard judges
 // the same object every other step saw.
 func (h *ServingHandler) apply(ctx context.Context, dep *osrmv1alpha1.OSRMDeployment,
@@ -178,14 +179,14 @@ func (h *ServingHandler) apply(ctx context.Context, dep *osrmv1alpha1.OSRMDeploy
 	svcKey := client.ObjectKey{Name: GetServiceName(dep), Namespace: dep.Namespace}
 	svc, exists, err := h.k8s.getService(ctx, svcKey)
 	if err != nil {
-		return nil, fmt.Errorf("retrieving service: %w", err)
+		return deploy, fmt.Errorf("retrieving service: %w", err)
 	}
 	svcOwned := exists && metav1.IsControlledBy(svc, dep)
 	if exists && !svcOwned {
-		return nil, ErrServiceConflict
+		return deploy, ErrServiceConflict
 	}
 	if err := h.k8s.applyService(ctx, dep, svcOwned); err != nil {
-		return nil, fmt.Errorf("applying service: %w", err)
+		return deploy, fmt.Errorf("applying service: %w", err)
 	}
 
 	return deploy, nil

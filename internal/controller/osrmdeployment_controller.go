@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -191,6 +192,9 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// is ready, the apply. A conflict means ownership of the serving resources is
 	// unclear, so the pass records it, deletes nothing, and polls.
 	outcome, err := r.ServingHandler.Reconcile(ctx, dep, target.Servable())
+	if err != nil {
+		r.recordAppliedDatasetSwap(dep, outcome)
+	}
 	switch {
 	case errors.Is(err, serving.ErrDeploymentConflict):
 		r.failBlocked(dep, osrmv1alpha1.DeployReasonDeploymentConflict, EventDeploymentConflict, err.Error())
@@ -199,7 +203,6 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		r.failBlocked(dep, osrmv1alpha1.DeployReasonServiceConflict, EventServiceConflict, err.Error())
 		return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
 	case err != nil:
-		r.recordAppliedDatasetSwap(dep, outcome)
 		return ctrl.Result{}, fmt.Errorf("syncing serving resources: %w", err)
 	}
 
@@ -458,9 +461,14 @@ func retryingMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOu
 }
 
 // retryNumber is "n of limit": the n-th retry follows the n-th failed attempt, so n
-// is the attempts count.
+// is the attempts count. A retry under way finishes after the limit is lowered below
+// n; then it is "n" alone.
 func retryNumber(dep *osrmv1alpha1.OSRMDeployment, swap osrmv1alpha1.DatasetSwapStatus) string {
-	return fmt.Sprintf("%d of %d", swap.Attempts, dep.Spec.SwapRetry.LimitOrDefault())
+	limit := dep.Spec.SwapRetry.LimitOrDefault()
+	if swap.Attempts > limit {
+		return strconv.Itoa(int(swap.Attempts))
+	}
+	return fmt.Sprintf("%d of %d", swap.Attempts, limit)
 }
 
 func initialDeployMessage(deploy *appsv1.Deployment) string {
@@ -520,8 +528,8 @@ func (r *OSRMDeploymentReconciler) recordDatasetSwap(dep *osrmv1alpha1.OSRMDeplo
 	dep.Status.DatasetSwap = swap
 }
 
-// recordAppliedDatasetSwap records the failed swap of a pass that errored after its
-// Deployment apply went out (outcome.Deploy is set only then). That apply may have
+// recordAppliedDatasetSwap records the failed swap of a pass that errored, or hit a
+// conflict, after its Deployment apply went out (outcome.Deploy is set only then). That apply may have
 // reverted a failed attempt or started a retry; unrecorded, the next pass would
 // read a plan the cluster no longer matches.
 func (r *OSRMDeploymentReconciler) recordAppliedDatasetSwap(dep *osrmv1alpha1.OSRMDeployment,

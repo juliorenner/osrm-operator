@@ -45,6 +45,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
+	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	policyv1ac "k8s.io/client-go/applyconfigurations/policy/v1"
 	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -5841,6 +5842,9 @@ type retryFaults struct {
 	// budgetApplyFails rejects the disruption budget's apply, the last write of the
 	// serving pass.
 	budgetApplyFails bool
+	// serviceApplyFails rejects the Service's apply, the write right after the
+	// Deployment's.
+	serviceApplyFails bool
 	// statusPatchFails rejects the OSRMDeployment's status patch, the last write of
 	// the whole pass.
 	statusPatchFails bool
@@ -5849,6 +5853,11 @@ type retryFaults struct {
 var errStatusPatchRejected = errors.New("status patch rejected")
 
 var errBudgetRejected = errors.New("admission webhook rejected the PodDisruptionBudget")
+
+var errServiceRejected = errors.New("admission webhook rejected the Service")
+
+// stillFailingLater names a later pass in a test whose fault stays on.
+const stillFailingLater = "a later pass, still failing"
 
 // retryInterceptor makes the fake client move a Deployment's metadata.generation
 // when an apply changes its pod template, as the API server does, and injects
@@ -5865,6 +5874,9 @@ func retryInterceptor(faults *retryFaults) interceptor.Funcs {
 		opts ...client.ApplyOption) error {
 		if _, isBudget := obj.(*policyv1ac.PodDisruptionBudgetApplyConfiguration); isBudget && faults.budgetApplyFails {
 			return errBudgetRejected
+		}
+		if _, isService := obj.(*corev1ac.ServiceApplyConfiguration); isService && faults.serviceApplyFails {
+			return errServiceRejected
 		}
 		ac, ok := obj.(*appsv1ac.DeploymentApplyConfiguration)
 		if !ok {
@@ -5938,6 +5950,19 @@ func failedSwapCluster(t *testing.T, limit int32) retryCluster {
 // failedSwapClusterWith is failedSwapCluster with spec changes on top.
 func failedSwapClusterWith(t *testing.T, limit int32, edit func(*osrmv1alpha1.OSRMDeployment)) retryCluster {
 	t.Helper()
+	k := stalledSwapCluster(t, limit, edit)
+	mustReconcile(t, k.r, k.dep, "pass that gives the swap up")
+	assertTemplateRestoresFrom(t, k.c, k.dep, k.servedDS)
+	settleServing(t, k.c, k.dep)
+	drainEvent(k.rec)
+	return k
+}
+
+// stalledSwapCluster is a cluster whose first swap, from servedDS to failedDS, has
+// stalled and no pass has seen it yet. extra objects are added to the cluster.
+func stalledSwapCluster(t *testing.T, limit int32, edit func(*osrmv1alpha1.OSRMDeployment),
+	extra ...client.Object) retryCluster {
+	t.Helper()
 	dep, servedDS, _ := swapFixture()
 	dep.Spec.SwapRetry = osrmv1alpha1.SwapRetrySpec{Limit: ptr.To(limit),
 		Interval: &metav1.Duration{Duration: retryInterval}}
@@ -5945,15 +5970,11 @@ func failedSwapClusterWith(t *testing.T, limit int32, edit func(*osrmv1alpha1.OS
 	failedDS := builtDataset(dep)
 	stalledOnFailed := liveServingDeployment(dep, failedDS, 2, stalledStatus(1))
 	faults := &retryFaults{}
-	c, s, rec := retryFakeCluster(t, dep, faults, servedDS, failedDS, stalledOnFailed)
+	objs := append([]client.Object{servedDS, failedDS, stalledOnFailed}, extra...)
+	c, s, rec := retryFakeCluster(t, dep, faults, objs...)
 	r := newDeployReconciler(c, s, rec)
 	reg := prometheus.NewRegistry()
 	r.Metrics = metrics.New(reg)
-
-	mustReconcile(t, r, dep, "pass that gives the swap up")
-	assertTemplateRestoresFrom(t, c, dep, servedDS)
-	settleServing(t, c, dep)
-	drainEvent(rec)
 	return retryCluster{c: c, r: r, rec: rec, reg: reg, dep: dep, servedDS: servedDS, failedDS: failedDS,
 		faults: faults}
 }
@@ -6471,9 +6492,71 @@ func TestDeployRetryStartRecordedWhenTheBudgetApplyFails(t *testing.T) {
 	started := trackingNow.Add(retryInterval)
 
 	k.faults.budgetApplyFails = true
-	for _, pass := range []string{"pass that starts the retry", "a later pass, still failing"} {
+	for _, pass := range []string{"pass that starts the retry", stillFailingLater} {
 		if _, err := reconcileDeploy(t, r, dep); !errors.Is(err, errBudgetRejected) {
 			t.Fatalf("%s: err = %v, want the budget rejection", pass, err)
+		}
+		assertTemplateRestoresFrom(t, c, dep, k.failedDS)
+		assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: k.failedDS.Name, Attempts: 1,
+			LastFailureTime: metaTime(trackingNow), RetryStartTime: metaTime(started)})
+	}
+}
+
+// The first swap stalls and the pass reverts it, then the Service's apply fails. The
+// revert went out, so the pass records the failed attempt, and later passes keep the
+// served dataset instead of applying the failed one again.
+func TestDeployFirstFailedSwapRecordedWhenTheServiceApplyFails(t *testing.T) {
+	k := stalledSwapCluster(t, 3, func(*osrmv1alpha1.OSRMDeployment) {})
+	k.faults.serviceApplyFails = true
+	for _, pass := range []string{"pass that reverts the swap", stillFailingLater} {
+		if _, err := reconcileDeploy(t, k.r, k.dep); !errors.Is(err, errServiceRejected) {
+			t.Fatalf("%s: err = %v, want the Service rejection", pass, err)
+		}
+		assertFirstFailedSwapRecordedOnce(t, k, pass)
+		settleServing(t, k.c, k.dep)
+	}
+}
+
+// The same with a same-named Service the deployment does not own: the conflict ends
+// the pass after the revert went out, and the failed attempt is still recorded.
+func TestDeployFirstFailedSwapRecordedOnAServiceConflict(t *testing.T) {
+	dep, _, _ := swapFixture()
+	foreign := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: serving.GetServiceName(dep), Namespace: dep.Namespace}}
+	k := stalledSwapCluster(t, 3, func(*osrmv1alpha1.OSRMDeployment) {}, foreign)
+	for _, pass := range []string{"pass that reverts the swap", "a later pass, still in conflict"} {
+		if _, err := reconcileDeploy(t, k.r, k.dep); err != nil {
+			t.Fatalf("%s: unexpected error: %v", pass, err)
+		}
+		assertDeployReadyFalse(t, k.c, k.dep, osrmv1alpha1.DeployReasonServiceConflict)
+		assertFirstFailedSwapRecordedOnce(t, k, pass)
+		settleServing(t, k.c, k.dep)
+	}
+}
+
+// assertFirstFailedSwapRecordedOnce checks that the first stalled swap is reverted,
+// recorded as attempt 1 at trackingNow, and counted once.
+func assertFirstFailedSwapRecordedOnce(t *testing.T, k retryCluster, pass string) {
+	t.Helper()
+	assertTemplateRestoresFrom(t, k.c, k.dep, k.servedDS)
+	assertRetryPlan(t, k.c, k.dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: k.failedDS.Name, Attempts: 1,
+		LastFailureTime: metaTime(trackingNow), NextRetryTime: metaTime(trackingNow.Add(retryInterval))})
+	if got := revertedSwaps(t, k.reg); got != 1 {
+		t.Errorf("%s: reverted swaps = %v, want 1", pass, got)
+	}
+}
+
+// With the Service's apply rejected on every pass, a retry that starts still records
+// its start, so the next pass keeps it rolling out instead of reverting it uncounted.
+func TestDeployRetryStartRecordedWhenTheServiceApplyFails(t *testing.T) {
+	k := failedSwapCluster(t, 3)
+	c, r, dep := k.c, k.r, k.dep
+	stepClock(t, r, retryInterval)
+	started := trackingNow.Add(retryInterval)
+
+	k.faults.serviceApplyFails = true
+	for _, pass := range []string{"pass that starts the retry", stillFailingLater} {
+		if _, err := reconcileDeploy(t, r, dep); !errors.Is(err, errServiceRejected) {
+			t.Fatalf("%s: err = %v, want the Service rejection", pass, err)
 		}
 		assertTemplateRestoresFrom(t, c, dep, k.failedDS)
 		assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: k.failedDS.Name, Attempts: 1,
@@ -6543,5 +6626,31 @@ func deleteServingDeployment(t *testing.T, c client.Client, dep *osrmv1alpha1.OS
 	live := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: serving.GetServingName(dep), Namespace: dep.Namespace}}
 	if err := c.Delete(context.Background(), live); err != nil {
 		t.Fatalf("deleting the serving Deployment: %v", err)
+	}
+}
+
+// A retry under way finishes after its limit is lowered, so the count can pass the
+// limit; the message then gives no total smaller than the retry number.
+func TestRetryNumber(t *testing.T) {
+	cases := []struct {
+		name     string
+		limit    int32
+		attempts int32
+		want     string
+	}{
+		{"first retry", 3, 1, "1 of 3"},
+		{"last retry", 3, 3, "3 of 3"},
+		{"limit lowered under a retry", 1, 2, "2"},
+		{"retries turned off under a retry", 0, 1, "1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dep := unitOSRMDeployment()
+			dep.Spec.SwapRetry.Limit = ptr.To(tc.limit)
+			got := retryNumber(dep, osrmv1alpha1.DatasetSwapStatus{Attempts: tc.attempts})
+			if got != tc.want {
+				t.Errorf("retryNumber = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
