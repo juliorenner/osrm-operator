@@ -379,29 +379,33 @@ func failedTargetMessage(name string, ready *metav1.Condition) string {
 // builds the message from outcome.FailureDetail; later passes reuse the saved
 // message as is, since recomputing it would describe the successful revert as the
 // reason for the failure. When another reason showed in between, that message is
-// gone, so the swap is reported as given up on earlier.
+// gone, so the swap is reported as given up on in an earlier pass.
 func swapFailedMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
 	if outcome.FailureDetail != "" {
-		return revertMessage(dep, outcome, outcome.FailureDetail)
+		return revertMessage(dep, outcome)
 	}
 	if persisted := serving.PersistedSwapFailure(dep); persisted != nil {
 		return persisted.Message
 	}
-	return revertMessage(dep, outcome, "earlier")
+	targetName := dataset.GetTargetDatasetName(dep)
+	return fmt.Sprintf("Swap to dataset %q was given up on in an earlier pass; serving dataset %q instead. %s",
+		targetName, outcome.Served.Name, swapRetryAdvice(targetName))
 }
 
-// revertMessage explains a swap given up on and how to retry it. The serving pass
-// only gives a swap up while something is served, so outcome.Served is set.
-func revertMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome, cause string) string {
+// revertMessage explains a swap the pass just gave up on and how to retry it. The
+// serving pass only gives a swap up while something is served, so outcome.Served is set.
+func revertMessage(dep *osrmv1alpha1.OSRMDeployment, outcome serving.ServingOutcome) string {
 	targetName := dataset.GetTargetDatasetName(dep)
-	return fmt.Sprintf(
-		"Swap to dataset %q was given up on (%s); serving dataset %q instead. "+
-			"Inspect the serving Deployment's pods for the cause. The dataset is not "+
-			"tried again while it stays the target: delete dataset %q to rebuild and "+
-			"retry it while pods are running (at zero the rebuilt dataset starts every "+
-			"pod, with nothing to fall back to), or change spec.dataset so it names "+
-			"another dataset.",
-		targetName, cause, outcome.Served.Name, targetName)
+	return fmt.Sprintf("Swap to dataset %q was given up on (%s); serving dataset %q instead. %s",
+		targetName, outcome.FailureDetail, outcome.Served.Name, swapRetryAdvice(targetName))
+}
+
+// swapRetryAdvice says how to move on from a swap given up on.
+func swapRetryAdvice(targetName string) string {
+	return fmt.Sprintf("Inspect the serving Deployment's pods for the cause. The dataset is not "+
+		"tried again while it stays the target: delete dataset %q to rebuild and retry it "+
+		"while pods are running (at zero the rebuilt dataset starts every pod, with nothing "+
+		"to fall back to), or change spec.dataset so it names another dataset.", targetName)
 }
 
 func initialDeployMessage(deploy *appsv1.Deployment) string {
@@ -498,7 +502,7 @@ func warningFor(dep *osrmv1alpha1.OSRMDeployment, target dataset.TargetOutcome,
 		return event, targetMessage(dep, target)
 	}
 	if outcome.Phase == serving.SwapFailed && outcome.FailureDetail != "" {
-		return EventSwapReverted, revertMessage(dep, outcome, outcome.FailureDetail)
+		return EventSwapReverted, revertMessage(dep, outcome)
 	}
 	return "", ""
 }

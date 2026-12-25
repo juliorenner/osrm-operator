@@ -5655,8 +5655,9 @@ func TestDeploySwapFailedOutlivesAMissingStorageClass(t *testing.T) {
 			mustReconcile(t, r, dep, "pass with the StorageClass back")
 			assertTemplateRestoresFrom(t, c, dep, servedDS)
 			cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonSwapFailed)
-			if !strings.Contains(cond.Message, failedDS.Name) || !strings.Contains(cond.Message, servedDS.Name) {
-				t.Errorf("DatasetUpToDate message %q does not name the failed and the served dataset", cond.Message)
+			if !strings.Contains(cond.Message, failedDS.Name) || !strings.Contains(cond.Message, servedDS.Name) ||
+				!strings.Contains(cond.Message, "given up on in an earlier pass") {
+				t.Errorf("DatasetUpToDate message %q does not say which swap was given up on earlier", cond.Message)
 			}
 			assertSwapFailedDataset(t, c, dep, failedDS.Name)
 
@@ -5700,6 +5701,41 @@ func TestDeployKeepsASwapFailedThatNamesNoDataset(t *testing.T) {
 			assertTemplateRestoresFrom(t, c, dep, servedDS)
 		})
 	}
+}
+
+// A SwapFailed from an older operator names no dataset. A target that was served, or
+// is kept in the history, never failed a swap, so a rollback made while no operator
+// ran is not held: the template moves to it and no failed dataset is recorded.
+func TestDeployASwapFailedThatNamesNoDatasetDoesNotHoldARollback(t *testing.T) {
+	t.Run("back to the served dataset", func(t *testing.T) {
+		dep, servedDS, live := servedFixture()
+		markSwapFailed(dep)
+		dep.Status.SwapFailedDataset = ""
+		c, s, rec := fakeClusterWith(t, dep, servedDS, live)
+
+		mustReconcile(t, newDeployReconciler(c, s, rec), dep, "first pass of the upgraded operator")
+		assertTemplateRestoresFrom(t, c, dep, servedDS)
+		assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+		assertSwapFailedDataset(t, c, dep, "")
+	})
+	t.Run("to a dataset kept in the history", func(t *testing.T) {
+		dep := unitOSRMDeployment()
+		keptDS := builtDataset(dep)
+		keptSpec := *dep.Spec.Dataset.DeepCopy()
+		retargetDatasetSpec(dep)
+		servedDS := builtDataset(dep)
+		markServed(dep, servedDS)
+		dep.Status.History = []osrmv1alpha1.PreviousDataset{{Dataset: keptDS.Name}}
+		dep.Spec.Dataset = keptSpec
+		markSwapFailed(dep)
+		dep.Status.SwapFailedDataset = ""
+		live := liveServingDeployment(dep, servedDS, 1, rolledOutStatus())
+		c, s, rec := fakeClusterWith(t, dep, servedDS, keptDS, live)
+
+		mustReconcile(t, newDeployReconciler(c, s, rec), dep, "first pass of the upgraded operator")
+		assertTemplateRestoresFrom(t, c, dep, keptDS)
+		assertSwapFailedDataset(t, c, dep, "")
+	})
 }
 
 // An edit at zero that moves the target is a new target, not the failed one: it

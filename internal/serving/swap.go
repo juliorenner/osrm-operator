@@ -96,15 +96,19 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 // failedSwapDataset is the dataset a recorded failed swap is about, or "" when none
 // is recorded. A SwapFailed written by an operator older than
 // status.swapFailedDataset names no dataset; it is about the current target, since
-// that operator released the verdict whenever the target moved.
+// that operator released the verdict whenever the target moved. A target that was
+// served or is kept in the history never failed a swap: the spec was set back to it
+// while no operator ran, and that rollback goes ahead.
 func failedSwapDataset(dep *osrmv1alpha1.OSRMDeployment) string {
 	if dep.Status.SwapFailedDataset != "" {
 		return dep.Status.SwapFailedDataset
 	}
-	if PersistedSwapFailure(dep) != nil {
-		return dataset.GetTargetDatasetName(dep)
+	target := dataset.GetTargetDatasetName(dep)
+	if PersistedSwapFailure(dep) == nil || target == dep.Status.Served.Dataset ||
+		dataset.InHistory(dep.Status.History, target) {
+		return ""
 	}
-	return ""
+	return target
 }
 
 // PersistedSwapFailure returns the DatasetUpToDate condition while it reads

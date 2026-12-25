@@ -145,8 +145,13 @@ func servedDatasetReplaced(before, after *osrmv1alpha1.OSRMDeployment) bool {
 	return previous != "" && current != "" && previous != current
 }
 
+// swapFailedThisPass is true when this pass gave a swap up: status names a failed dataset
+// it did not name before. A failed swap held through a missing prerequisite keeps its name,
+// and an upgraded operator naming the dataset of a SwapFailed it found already recorded
+// reverted nothing, so neither counts.
 func swapFailedThisPass(before, after *osrmv1alpha1.OSRMDeployment) bool {
-	return datasetUpToDateReason(after) == osrmv1alpha1.DeployReasonSwapFailed &&
+	failed := after.Status.SwapFailedDataset
+	return failed != "" && failed != before.Status.SwapFailedDataset &&
 		datasetUpToDateReason(before) != osrmv1alpha1.DeployReasonSwapFailed
 }
 

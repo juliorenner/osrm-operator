@@ -249,6 +249,11 @@ func TestFailedSwapDataset(t *testing.T) {
 		Reason: string(osrmv1alpha1.DeployReasonStorageClassNotFound),
 	})
 	target := dataset.GetTargetDatasetName(newDeployment())
+	olderOnTheServedDataset := withSwapFailedFromAnOlderOperator(newDeployment())
+	olderOnTheServedDataset.Status.Served.Dataset = target
+	olderOnAKeptDataset := withSwapFailedFromAnOlderOperator(newDeployment())
+	olderOnAKeptDataset.Status.Served.Dataset = servedDatasetName
+	olderOnAKeptDataset.Status.History = []osrmv1alpha1.PreviousDataset{{Dataset: target}}
 
 	for _, tc := range []struct {
 		name string
@@ -261,6 +266,10 @@ func TestFailedSwapDataset(t *testing.T) {
 		{"the recorded dataset while another reason shows", behindAPrerequisite, target},
 		{"a SwapFailed from an older operator is about the target",
 			withSwapFailedFromAnOlderOperator(newDeployment()), target},
+		{"a SwapFailed from an older operator is not about a served target",
+			olderOnTheServedDataset, ""},
+		{"a SwapFailed from an older operator is not about a kept target",
+			olderOnAKeptDataset, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := failedSwapDataset(tc.dep); got != tc.want {
