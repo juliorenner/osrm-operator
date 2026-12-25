@@ -199,6 +199,7 @@ func (r *OSRMDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		r.failBlocked(dep, osrmv1alpha1.DeployReasonServiceConflict, EventServiceConflict, err.Error())
 		return ctrl.Result{RequeueAfter: blockedPollInterval}, nil
 	case err != nil:
+		r.recordAppliedDatasetSwap(dep, outcome)
 		return ctrl.Result{}, fmt.Errorf("syncing serving resources: %w", err)
 	}
 
@@ -517,6 +518,21 @@ func (r *OSRMDeploymentReconciler) recordServed(dep *osrmv1alpha1.OSRMDeployment
 func (r *OSRMDeploymentReconciler) recordDatasetSwap(dep *osrmv1alpha1.OSRMDeployment,
 	swap osrmv1alpha1.DatasetSwapStatus) {
 	dep.Status.DatasetSwap = swap
+}
+
+// recordAppliedDatasetSwap records the failed swap of a pass that errored after its
+// Deployment apply went out (outcome.Deploy is set only then). That apply may have
+// reverted a failed attempt or started a retry; unrecorded, the next pass would
+// read a plan the cluster no longer matches.
+func (r *OSRMDeploymentReconciler) recordAppliedDatasetSwap(dep *osrmv1alpha1.OSRMDeployment,
+	outcome serving.ServingOutcome) {
+	if outcome.Deploy == nil {
+		return
+	}
+	r.recordDatasetSwap(dep, outcome.DatasetSwap)
+	if outcome.FailedAttempt {
+		r.triggerWarningEvent(dep, EventSwapReverted, failedAttemptMessage(dep, outcome))
+	}
 }
 
 // recordScale writes the status half of the scale subresource — its single writer.

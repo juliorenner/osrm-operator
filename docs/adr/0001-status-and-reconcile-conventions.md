@@ -168,6 +168,10 @@ amendment carry over:
 - **One uncached read guards the count.** When a retry is under way and the cached serving
   Deployment is not on the target, the handler re-reads it past the cache before deciding: a stale
   cache would otherwise count a failed attempt that did not happen.
+- **A pass that errored after its Deployment apply still records `status.datasetSwap`.** The
+  serving handler returns its outcome with a late autoscaler or budget error, and the controller
+  records the failed swap before returning: the apply may have reverted an attempt or started a
+  retry, and the deferred status patch carries it.
 
 `recordDatasetSwap` replaces `recordFailedSwapDataset` and writes the whole `status.datasetSwap`
 (the failed dataset, the attempts count and the times) in the same status step. It is that object's only

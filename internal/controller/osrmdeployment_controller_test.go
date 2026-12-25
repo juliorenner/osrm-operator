@@ -5841,7 +5841,12 @@ type retryFaults struct {
 	// budgetApplyFails rejects the disruption budget's apply, the last write of the
 	// serving pass.
 	budgetApplyFails bool
+	// statusPatchFails rejects the OSRMDeployment's status patch, the last write of
+	// the whole pass.
+	statusPatchFails bool
 }
+
+var errStatusPatchRejected = errors.New("status patch rejected")
 
 var errBudgetRejected = errors.New("admission webhook rejected the PodDisruptionBudget")
 
@@ -5850,7 +5855,13 @@ var errBudgetRejected = errors.New("admission webhook rejected the PodDisruption
 // faults. Without the bump a retry's apply would leave the previous rollout's status
 // looking complete for the new template.
 func retryInterceptor(faults *retryFaults) interceptor.Funcs {
-	return interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration,
+	return interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string,
+		obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+		if _, isDeploy := obj.(*osrmv1alpha1.OSRMDeployment); isDeploy && faults.statusPatchFails {
+			return errStatusPatchRejected
+		}
+		return c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+	}, Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration,
 		opts ...client.ApplyOption) error {
 		if _, isBudget := obj.(*policyv1ac.PodDisruptionBudgetApplyConfiguration); isBudget && faults.budgetApplyFails {
 			return errBudgetRejected
@@ -6422,27 +6433,74 @@ func TestDeployIntervalEditMovesTheNextRetry(t *testing.T) {
 	assertTemplateRestoresFrom(t, c, dep, failedDS)
 }
 
-// A retry stalls and the pass reverts it, but a later write of that pass fails, so
-// its record is lost. The next pass finds the template back on the served dataset
-// and counts that attempt then, once, instead of applying the failed dataset again.
-func TestDeployFailedRetryCountedWhenALaterWriteFails(t *testing.T) {
-	k := startedRetryClusterWith(t, 3, func(dep *osrmv1alpha1.OSRMDeployment) {
-		dep.Spec.Serving.DisruptionBudget = &osrmv1alpha1.DisruptionBudgetSpec{MinAvailable: ptr.To(intstr.FromInt32(1))}
-	})
+func withBudget(dep *osrmv1alpha1.OSRMDeployment) {
+	dep.Spec.Serving.DisruptionBudget = &osrmv1alpha1.DisruptionBudgetSpec{MinAvailable: ptr.To(intstr.FromInt32(1))}
+}
+
+// A retry stalls and the pass reverts it, then the disruption budget's apply fails.
+// The revert went out, so the pass still records the failed attempt before it
+// returns the error.
+func TestDeployFailedRetryRecordedWhenTheBudgetApplyFails(t *testing.T) {
+	k := startedRetryClusterWith(t, 3, withBudget)
 	c, r, rec, dep := k.c, k.r, k.rec, k.dep
-	started := trackingNow.Add(retryInterval)
 	setServingStatus(t, c, dep, stalledStatus(1))
 	stepClock(t, r, time.Minute)
+	failedAt := trackingNow.Add(retryInterval + time.Minute)
 
 	k.faults.budgetApplyFails = true
 	if _, err := reconcileDeploy(t, r, dep); !errors.Is(err, errBudgetRejected) {
 		t.Fatalf("pass that reverts the retry: err = %v, want the budget rejection", err)
 	}
 	assertTemplateRestoresFrom(t, c, dep, k.servedDS)
+	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: k.failedDS.Name, Attempts: 2,
+		LastFailureTime: metaTime(failedAt), NextRetryTime: metaTime(failedAt.Add(retryInterval))})
+	if e := drainEvent(rec); !strings.Contains(e, string(EventSwapReverted)) {
+		t.Errorf("expected a %s warning event, got %q", EventSwapReverted, e)
+	}
+	if got := revertedSwaps(t, k.reg); got != 2 {
+		t.Errorf("reverted swaps = %v, want 2: the first attempt and the retry, once each", got)
+	}
+}
+
+// With the budget's apply rejected on every pass, a retry that starts still records
+// its start, so the next pass keeps it rolling out instead of reverting it uncounted.
+func TestDeployRetryStartRecordedWhenTheBudgetApplyFails(t *testing.T) {
+	k := failedSwapClusterWith(t, 3, withBudget)
+	c, r, dep := k.c, k.r, k.dep
+	stepClock(t, r, retryInterval)
+	started := trackingNow.Add(retryInterval)
+
+	k.faults.budgetApplyFails = true
+	for _, pass := range []string{"pass that starts the retry", "a later pass, still failing"} {
+		if _, err := reconcileDeploy(t, r, dep); !errors.Is(err, errBudgetRejected) {
+			t.Fatalf("%s: err = %v, want the budget rejection", pass, err)
+		}
+		assertTemplateRestoresFrom(t, c, dep, k.failedDS)
+		assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: k.failedDS.Name, Attempts: 1,
+			LastFailureTime: metaTime(trackingNow), RetryStartTime: metaTime(started)})
+	}
+}
+
+// A retry stalls and the pass reverts it, but the status patch fails, so its record
+// is lost. The next pass finds the template back on the served dataset and counts
+// that attempt then, once, instead of applying the failed dataset again.
+func TestDeployFailedRetryCountedWhenTheStatusPatchFails(t *testing.T) {
+	k := startedRetryCluster(t, 3)
+	c, r, rec, dep := k.c, k.r, k.rec, k.dep
+	started := trackingNow.Add(retryInterval)
+	setServingStatus(t, c, dep, stalledStatus(1))
+	stepClock(t, r, time.Minute)
+
+	k.faults.statusPatchFails = true
+	if _, err := reconcileDeploy(t, r, dep); !errors.Is(err, errStatusPatchRejected) {
+		t.Fatalf("pass that reverts the retry: err = %v, want the status patch rejection", err)
+	}
+	assertTemplateRestoresFrom(t, c, dep, k.servedDS)
 	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: k.failedDS.Name, Attempts: 1,
 		LastFailureTime: metaTime(trackingNow), RetryStartTime: metaTime(started)})
+	drainEvent(rec)
 
-	k.faults.budgetApplyFails = false
+	k.faults.statusPatchFails = false
 	settleServing(t, c, dep)
 	stepClock(t, r, 10*time.Second)
 	mustReconcile(t, r, dep, "pass that finds the retry reverted")
@@ -6459,9 +6517,6 @@ func TestDeployFailedRetryCountedWhenALaterWriteFails(t *testing.T) {
 	assertTemplateRestoresFrom(t, c, dep, k.servedDS)
 	assertRetryPlan(t, c, dep, osrmv1alpha1.DatasetSwapStatus{FailedDataset: k.failedDS.Name, Attempts: 2,
 		LastFailureTime: metaTime(foundAt), NextRetryTime: metaTime(foundAt.Add(retryInterval))})
-	if got := revertedSwaps(t, k.reg); got != 2 {
-		t.Errorf("reverted swaps = %v, want 2: the first attempt and the retry, once each", got)
-	}
 }
 
 // A serving Deployment deleted while a retry rolls out is recreated on the served

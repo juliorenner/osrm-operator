@@ -81,12 +81,14 @@ func (h *ServingHandler) Reconcile(ctx context.Context, dep *osrmv1alpha1.OSRMDe
 		return ServingOutcome{}, err
 	}
 	// Last, and after the serving path is reconciled, so a contended autoscaler or
-	// disruption budget cannot hold up a dataset swap or a pod-template fix.
+	// disruption budget cannot hold up a dataset swap or a pod-template fix. Their
+	// errors come back with the outcome: the Deployment apply already went out, and
+	// the caller must record the failed swap it acted on.
 	if outcome.AutoscalerConflict, err = h.reconcileAutoscaler(ctx, dep); err != nil {
-		return ServingOutcome{}, err
+		return outcome, err
 	}
 	if outcome.DisruptionBudgetConflict, err = h.reconcileDisruptionBudget(ctx, dep); err != nil {
-		return ServingOutcome{}, err
+		return outcome, err
 	}
 	return outcome, nil
 }

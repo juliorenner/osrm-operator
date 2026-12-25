@@ -124,7 +124,8 @@ be told from one still running (rule 4).
 | 4 | A started retry applies the target again and sets `retryStartTime`. It keeps the target while `replicas` is above 0 and the serving Deployment exists. At 0, or with the Deployment deleted, it is cut short: the served dataset is applied, `retryStartTime` is cleared, `attempts` is unchanged, and the retry is due again once pods serve | `serving.decideFailedSwap` | `TestDeployRetryStartsWhenDue`, `TestDeployRetryCutShortAtZero`, `TestDeployDeletedDeploymentCutsARetryShort` |
 | 5 | A retry whose rollout completes ends the failed swap in the same pass: `status.datasetSwap` is cleared and the target is served | `serving.decideFailedSwap` | `TestDeployRetrySucceeds` |
 | 6 | A retry whose rollout stalls is a failed attempt (rule 1), but only while `retryStartTime` is set. A stall seen with no retry under way is the failure already counted | `serving.decideFailedSwap` | `TestDeployStaleStallAfterARevertIsNotCountedAgain` |
-| 6a | A retry under way whose template is back on the served dataset failed, and the pass that reverted it lost its status write (a later write of that pass failed, or the status patch did). It is counted then, once (rule 1, with no cause to relay), and the target is not applied again. The template is confirmed with an uncached read, so a cache that lags the retry's own apply is not counted | `serving.decideFailedSwap`, `serving.confirmRetryTemplate` | `TestDeployFailedRetryCountedWhenALaterWriteFails`, `TestReconcileConfirmsARetryTemplateUncached` |
+| 6a | A pass whose Deployment apply went out records `status.datasetSwap` even when a later write of that pass fails (the autoscaler or the budget), so a revert or a retry start is never lost to it | `ServingHandler.Reconcile`, `recordAppliedDatasetSwap` | `TestDeployFailedRetryRecordedWhenTheBudgetApplyFails`, `TestDeployRetryStartRecordedWhenTheBudgetApplyFails` |
+| 6b | If the status patch itself fails, a retry under way whose template is back on the served dataset is that lost failed attempt: it is counted on the next pass, once (rule 1, with no cause to relay), and the target is not applied again. The template is confirmed with an uncached read, so a cache that lags the retry's own apply is not counted | `serving.decideFailedSwap`, `serving.confirmRetryTemplate` | `TestDeployFailedRetryCountedWhenTheStatusPatchFails`, `TestReconcileConfirmsARetryTemplateUncached` |
 | 7 | After the last retry fails (`attempts > limit`) the state is `SwapFailed`, held as today | `serving.failurePhase` | `TestDeployLastRetryFailsGivesUp` |
 | 8 | A new target ends it all: an edit of `spec.dataset` or a newer tracked date clears `status.datasetSwap`, as a new target ends a failed swap today | unchanged from 0009 | `TestDeployNewTargetDropsThePendingRetry`, `TestDeployNewerDateDropsThePendingRetry` |
 | 9 | A replica change, an autoscaler write, a serving edit or an operator restart changes no field of `status.datasetSwap`, except a scale to zero during a retry under way, which cuts it short (rule 4). Nothing reads `metadata.generation` | status only | `TestDeployReplicaChangeKeepsTheRetryPlan`, `TestDeployRetryPlanSurvivesAnOperatorRestart` |
@@ -204,7 +205,7 @@ New invariants, numbered after proposal 0009's amendment:
 | # | Invariant |
 | --- | --- |
 | I-R1 | A retry never starts while `spec.serving.replicas` is 0 or the serving Deployment is not complete on the served dataset |
-| I-R2 | `attempts` grows only on a pass that reverts a stalled rollout of the failed dataset, or that finds such a revert unrecorded; nothing else moves it up |
+| I-R2 | `attempts` grows only on a pass that reverts a stalled rollout of the failed dataset, or that finds such a revert unrecorded after a failed status patch; nothing else moves it up |
 | I-R3 | `reverted` rises exactly when `lastFailureTime` moves forward |
 | I-R4 | Everything a retry decision reads is in the CR's spec and status, or in the live serving Deployment |
 
@@ -232,7 +233,9 @@ dataset the serving Deployment's template is applied with.
 | `TestDeployRetriesOffGivesUpAtOnce` | `limit: 0`, swap to B stalls | A | True | False `SwapFailed` | B, attempts 1, next empty | `SwapReverted` | 5m poll |
 | `TestDeployLimitRaisedAfterGivingUpRetries` | `SwapFailed` with attempts 1 at limit 0, limit raised to 1, interval passed | B | True | False `RollingOut` | retryStartTime set | none | watch |
 | `TestDeployIntervalEditMovesTheNextRetry` | pending, interval 6h → 1m | A, then B when due | True | `SwapRetryPending` | next = last + 1m | none | until due |
-| `TestDeployFailedRetryCountedWhenALaterWriteFails` | retry under way stalls; the pass reverts it, then the budget apply fails; next pass | A | True | False `SwapRetryPending` | first pass: unchanged; next: attempts 2, last = that pass | `SwapReverted` on the next pass | until due |
+| `TestDeployFailedRetryRecordedWhenTheBudgetApplyFails` | retry under way stalls; the pass reverts it, then the budget apply fails | A | | (pass errors) | attempts 2, last now | `SwapReverted` | backoff |
+| `TestDeployRetryStartRecordedWhenTheBudgetApplyFails` | due; the budget apply fails on every pass | B, kept on later passes | | (passes error) | retryStartTime set | none | backoff |
+| `TestDeployFailedRetryCountedWhenTheStatusPatchFails` | retry under way stalls; the pass reverts it, then its status patch fails; next pass | A | True | False `SwapRetryPending` | first pass: unchanged; next: attempts 2, last = that pass | `SwapReverted` on the next pass | until due |
 | `TestDeployDeletedDeploymentCutsARetryShort` | retry under way, serving Deployment deleted | A (recreated) | | False `SwapRetryPending` (due) | retryStartTime cleared, attempts unchanged | none | watch |
 | `TestDeployKeepsASwapFailedThatNamesNoDataset` | `SwapFailed` from an older operator, no `datasetSwap` | A | True | False `SwapFailed` | B, attempts 0, next empty | none | 5m poll |
 
