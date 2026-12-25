@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -361,6 +363,56 @@ func (h HistorySpec) LimitOrDefault() int {
 	return int(*h.Limit)
 }
 
+// SwapRetrySpec sets how a swap to a new dataset is tried again after it failed.
+// A swap fails when the new pods do not become available in time; the pods are
+// then pointed back at the dataset they already served. A retry applies the same
+// built dataset again, with no rebuild. It starts only while every serving pod
+// runs the old dataset and is available, never at zero replicas, so a failed
+// retry costs no serving pod. Editing this group never rebuilds or swaps.
+type SwapRetrySpec struct {
+	// Limit is how many times a failed swap is retried. 0 turns retries off:
+	// the first failure is final. After the last retry fails, the swap is not
+	// tried again while its dataset stays the target. Defaults to 3; at most 10.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=10
+	// +kubebuilder:default=3
+	// +optional
+	Limit *int32 `json:"limit,omitempty"`
+
+	// Interval is the wait after each failed try before the next retry, such as
+	// "6h" or "30m". A retry that comes due while no pod serves, or while the
+	// pods are not all available, starts as soon as they are. Defaults to 6h; at
+	// least 1m, at most 168h.
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('168h')",message="spec.swapRetry.interval must be between 1m and 168h"
+	// +kubebuilder:default="6h"
+	// +optional
+	Interval *metav1.Duration `json:"interval,omitempty"`
+}
+
+// DefaultSwapRetryLimit and DefaultSwapRetryInterval apply when spec.swapRetry's
+// fields are unset.
+const (
+	DefaultSwapRetryLimit    = 3
+	DefaultSwapRetryInterval = 6 * time.Hour
+)
+
+// LimitOrDefault is spec.swapRetry.limit, reading an unset field as its default for
+// a reader that skips API-server defaulting (a stale cache, a fake client).
+func (r SwapRetrySpec) LimitOrDefault() int32 {
+	if r.Limit == nil {
+		return DefaultSwapRetryLimit
+	}
+	return *r.Limit
+}
+
+// IntervalOrDefault is spec.swapRetry.interval, reading an unset field as its default.
+func (r SwapRetrySpec) IntervalOrDefault() time.Duration {
+	if r.Interval == nil {
+		return DefaultSwapRetryInterval
+	}
+	return r.Interval.Duration
+}
+
 // WantsZeroReplicas reports whether spec.serving.replicas asks for no pod. An unset
 // count reads as its default of 1.
 func (s ServingSpec) WantsZeroReplicas() bool {
@@ -397,6 +449,15 @@ type OSRMDeploymentSpec struct {
 	// +kubebuilder:default={}
 	// +optional
 	History HistorySpec `json:"history,omitempty"`
+
+	// Defaults to an empty object so the fields inside it always have their
+	// default values.
+
+	// SwapRetry sets how a failed swap to a new dataset is retried. Defaults to
+	// three retries, six hours apart.
+	// +kubebuilder:default={}
+	// +optional
+	SwapRetry SwapRetrySpec `json:"swapRetry,omitempty"`
 
 	// Storage defines the storage configuration used for both the dataset build
 	// and the per-pod serving volumes.
@@ -479,15 +540,37 @@ type UpgradeStatus struct {
 }
 
 // DatasetSwapStatus is what the controller remembers about swapping the serving
-// pods from one dataset to another. It is absent while no swap was given up on.
+// pods from one dataset to another. It is absent while no swap has failed.
 type DatasetSwapStatus struct {
-	// FailedDataset names the dataset whose swap rollout was given up on. It is
-	// not tried again while it stays the target, whatever the replica count.
-	// DatasetUpToDate reads "SwapFailed" meanwhile, unless a missing prerequisite
-	// shows its own reason. To retry it while pods are running, delete that
-	// dataset so it is rebuilt; or change spec.dataset so it names another one.
+	// FailedDataset names the dataset whose swap failed: its new pods did not
+	// become available in time, and the pods were pointed back at the dataset
+	// they already served. It is retried as spec.swapRetry says. Once the retries
+	// are used up it is not tried again while it stays the target, whatever the
+	// replica count. To move on, change spec.dataset so it names another dataset,
+	// raise spec.swapRetry.limit, or delete that dataset so it is rebuilt.
 	// +optional
 	FailedDataset string `json:"failedDataset,omitempty"`
+
+	// Attempts counts the failed tries of FailedDataset: 1 after the first
+	// failure, one more for each failed retry. 0 when a swap that failed under an
+	// older operator version is recorded without a count; that swap is not retried.
+	// +optional
+	Attempts int32 `json:"attempts,omitempty"`
+
+	// LastFailureTime is when the last try of FailedDataset failed.
+	// +optional
+	LastFailureTime *metav1.Time `json:"lastFailureTime,omitempty"`
+
+	// NextRetryTime is when the next retry is due: LastFailureTime plus
+	// spec.swapRetry.interval. Empty when no retry is left or one is under way. A
+	// retry that is due waits until every serving pod runs the old dataset and is
+	// available.
+	// +optional
+	NextRetryTime *metav1.Time `json:"nextRetryTime,omitempty"`
+
+	// RetryStartTime is when the retry under way started; empty when none is.
+	// +optional
+	RetryStartTime *metav1.Time `json:"retryStartTime,omitempty"`
 }
 
 // OSRMDeploymentStatus defines the observed state of OSRMDeployment.
@@ -513,11 +596,13 @@ type OSRMDeploymentStatus struct {
 	//   build before anything is served as well as during a later dataset swap —
 	//   with a reason naming the phase (e.g. "BuildingDataset", "RollingOut") or
 	//   the blocking failure (e.g. "TargetDatasetFailed", "DatasetConflict").
-	//   "SwapFailed" means a swap rollout was given up on and the serving pods were
-	//   pointed back at the dataset they were already serving. The failed swap persists,
-	//   whatever the replica count, until the target moves to another dataset or the
-	//   failed one is deleted to be rebuilt. status.datasetSwap.failedDataset names that
-	//   dataset; a missing prerequisite may show its own reason meanwhile.
+	//   "SwapRetryPending" means a swap rollout failed, the serving pods were
+	//   pointed back at the dataset they were already serving, and a retry is
+	//   planned (status.datasetSwap.nextRetryTime). "SwapFailed" means the same,
+	//   with no retry left: it persists, whatever the replica count, until the
+	//   target moves to another dataset, spec.swapRetry.limit is raised, or the
+	//   failed one is deleted to be rebuilt. status.datasetSwap.failedDataset names
+	//   that dataset; a missing prerequisite may show its own reason meanwhile.
 	//   While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
 	//   template is on the built target, whose pods start once the count rises;
 	//   status.served keeps the last dataset pods ran.
@@ -535,8 +620,8 @@ type OSRMDeploymentStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// DatasetSwap records a swap to a new dataset that was given up on. Absent
-	// when no swap was given up on.
+	// DatasetSwap records a swap to a new dataset that failed, and its retries.
+	// Absent when no swap has failed.
 	// +optional
 	DatasetSwap DatasetSwapStatus `json:"datasetSwap,omitzero"`
 
