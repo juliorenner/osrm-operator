@@ -239,26 +239,32 @@ kubectl --context kind-<name> get osrmdeployments   # SWAPREASON=SwapFailed
 ```
 
 4. No retry: further reconciles leave the template on the old snapshot and emit no further event.
-
-Then prove the re-arm. Fix the cause and make any spec edit — the swap retries the dataset that is
-already built, with no recompile:
+   `status.datasetSwap.failedDataset` names the failed dataset. A new replica count is not a retry either:
 
 ```bash
+kubectl --context kind-<name> get osrmdeployment osrmdeployment-sample -o jsonpath='{.status.datasetSwap.failedDataset}{"\n"}'
 kubectl --context kind-<name> taint nodes --all osrm-stall=yes:NoSchedule-
-kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
-  -p '{"spec":{"serving":{"replicas":2}}}'
+kubectl --context kind-<name> scale osrmdeployment osrmdeployment-sample --replicas=2
+# SWAPREASON stays SwapFailed; the second pod starts on the old snapshot
+```
+
+Then prove the retry. Fix the cause, then delete the failed dataset: it is rebuilt and swapped to
+like any new target. This pays a full recompile; it is the reliable way to retry the same dataset.
+Moving the target to another dataset (an edit, or a newer date on a tracking deployment) also ends
+the verdict.
+
+```bash
+kubectl --context kind-<name> delete osrmdataset "$TGT"
 kubectl --context kind-<name> get osrmdeployments -w
 ```
 
-`SWAPREASON` moves off `SwapFailed` to `RollingOut` and then `UpToDate`, and the dataset list drops
-from two to one as the superseded generation is collected — with no new compile Job at any point.
-Deleting the failed dataset instead also re-arms the swap, but pays a full recompile; the rebuild may
-transiently show a Job or snapshot conflict while the deleted dataset's children finish cascading,
-which self-heals and is not a defect.
+`SWAPREASON` moves off `SwapFailed` to `BuildingDataset`, then `RollingOut` and `UpToDate`. The
+rebuild may transiently show a Job or snapshot conflict while the deleted dataset's children finish
+cascading, which self-heals and is not a defect.
 
-> **A cluster-side fix alone does not re-arm the swap.** Restoring capacity or uncordoning changes
-> neither the spec nor the dataset, so the suppression holds until you touch the spec (any field) or
-> delete the dataset. Editing the spec is the cheap path — it reuses the dataset already built.
+> **A cluster-side fix alone does not retry the swap.** Restoring capacity or uncordoning changes
+> neither the target nor the dataset, and neither does a spec edit that keeps the target, so the
+> verdict holds until the target moves or the dataset is deleted.
 
 ## 4d. Exercise it — scheduled upgrade (opt-in tracking)
 
@@ -363,8 +369,8 @@ kubectl -n <ns> get osrmdeployment <name> \
 ```
 
 `kubectl scale` writes the CR, not the Deployment, and the write moves `metadata.generation`. That
-bump is expected: it is the accepted cost of putting the autoscaler on the custom resource, and it
-can re-arm an abandoned swap. `--replicas=0` is accepted and scales the deployment to zero; section 4i
+bump is expected, and it retries no abandoned swap: that verdict follows its dataset, not the
+generation. `--replicas=0` is accepted and scales the deployment to zero; section 4i
 exercises it.
 
 ### The admission rules
@@ -540,8 +546,8 @@ Scrape at these points. Each assumes the manager did not restart since the secti
 | --- | --- |
 | Section 4, right after `baddate` finished, before section 4b | `osrm_dataset_builds_total{...reason="SourceNotFound"} 1` |
 | Section 4b, after step 3 of the swap, before its failure path and the variant | `osrm_deployment_condition{...type="Ready"...} 1` and `osrm_deployment_swaps_total{...result="completed"} 1` |
-| Section 4c, after the revert (step 3), before the re-arm | `osrm_deployment_swaps_total{...result="reverted"} 1` and `osrm_deployment_swaps_total{...result="completed"} 0` |
-| Section 4c, after the re-arm reaches `UpToDate` | `osrm_deployment_swaps_total{...result="reverted"} 1` and `osrm_deployment_swaps_total{...result="completed"} 1` |
+| Section 4c, after the revert (step 3), before the retry | `osrm_deployment_swaps_total{...result="reverted"} 1` and `osrm_deployment_swaps_total{...result="completed"} 0` |
+| Section 4c, after the retry reaches `UpToDate` | `osrm_deployment_swaps_total{...result="reverted"} 1` and `osrm_deployment_swaps_total{...result="completed"} 1` |
 
 Also check:
 
@@ -549,7 +555,7 @@ Also check:
   and `Succeeded` plus the four failure reasons per region and profile.
 - Counters restart at `0` when the manager restarts. Section 4c runs on its own cluster and scales
   the manager to zero mid-swap, so its counts start from the restart: `completed` is `0` until the
-  re-arm completes a swap.
+  retry completes a swap.
 - Later steps add to the same series. 4b's failure path adds a second `SourceNotFound`, and its
   variant adds a second `completed`.
 - `kubectl delete osrmdeployment <name>` removes every `osrm_deployment_*` series with that name.
@@ -560,8 +566,8 @@ Notes for a real Prometheus:
   arrives as `exported_namespace`, unless the scrape config sets `honorLabels: true`.
 - **Alert on `max without(reason) (...)`.** A condition that changes reason is a new series, which
   restarts the alert's `for:` timer.
-- **`reverted` can rise with no human involved.** An autoscaler's scale write re-arms a failed
-  swap, which can fail again. Each count is a real revert.
+- **`reverted` counts real reverts only.** A scale write, by a person or an autoscaler, retries
+  no failed swap.
 
 Clean up:
 

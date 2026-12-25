@@ -71,8 +71,8 @@ func KeptHistory(history []osrmv1alpha1.PreviousDataset, owned []osrmv1alpha1.OS
 	return firstN(kept, limit)
 }
 
-// inHistory reports whether history has an entry for the dataset named name.
-func inHistory(history []osrmv1alpha1.PreviousDataset, name string) bool {
+// InHistory reports whether history has an entry for the dataset named name.
+func InHistory(history []osrmv1alpha1.PreviousDataset, name string) bool {
 	return slices.ContainsFunc(history, func(entry osrmv1alpha1.PreviousDataset) bool {
 		return entry.Dataset == name
 	})

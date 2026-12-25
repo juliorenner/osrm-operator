@@ -227,7 +227,7 @@ func SupersededDatasets(owned []osrmv1alpha1.OSRMDataset, inUse []string, builtD
 	var superseded []*osrmv1alpha1.OSRMDataset
 	for i := range owned {
 		ds := &owned[i]
-		if slices.Contains(inUse, ds.Name) || inHistory(kept, ds.Name) {
+		if slices.Contains(inUse, ds.Name) || InHistory(kept, ds.Name) {
 			continue
 		}
 		if BuildPhaseOf(ds) == BuildSucceeded && !builtDatasetsReleasable {

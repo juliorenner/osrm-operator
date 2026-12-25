@@ -21,7 +21,7 @@ const (
 	SwapBlocked SwapPhase = "Blocked"
 	// SwapFailed means a rollout toward the target was given up on, this pass or an
 	// earlier one. The served dataset was applied, and the swap is not retried
-	// until the spec changes.
+	// while that dataset stays the target.
 	SwapFailed SwapPhase = "Failed"
 	// SwapProceeding means the target was applied. Its rollout is under way or
 	// complete.
@@ -56,6 +56,9 @@ type ServingOutcome struct {
 	// budget of the generated name exists that this OSRMDeployment does not
 	// control, so this pass wrote none.
 	DisruptionBudgetConflict bool
+	// FailedSwapDataset is the dataset a failed swap is about after this pass, for
+	// status.datasetSwap.failedDataset; empty when there is no failed swap.
+	FailedSwapDataset string
 }
 
 // decideSwap picks the dataset the serving apply is fed and the swap phase that
@@ -65,8 +68,8 @@ type ServingOutcome struct {
 //  1. Nothing served: apply the target. There is nothing to revert to, so a stalled
 //     first rollout is not reverted, and a persisted failure from an earlier life of
 //     the deployment does not block the first deploy.
-//  2. A persisted SwapFailed (see PersistedSwapFailure): keep serving, silently.
-//     Retrying would restart a rollout that was already given up on.
+//  2. A failed swap recorded for the target (see recordedFailedSwapDataset): keep serving,
+//     silently. Retrying would restart a rollout that was already given up on.
 //  3. The live template already restores from the target and the Deployment
 //     controller gave up on that rollout: go back to the served dataset, once, and
 //     relay why. A scale-up from zero onto a template already on the target is no
@@ -80,7 +83,7 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 	if served == nil {
 		return target, SwapProceeding, ""
 	}
-	if PersistedSwapFailure(dep) != nil {
+	if recordedFailedSwapDataset(dep) == target.Name {
 		return served, SwapFailed, ""
 	}
 	if templateRestoresFrom(live, target) && RolloutStalled(live) {
@@ -89,34 +92,33 @@ func decideSwap(dep *osrmv1alpha1.OSRMDeployment, served, target *osrmv1alpha1.O
 	return target, SwapProceeding, ""
 }
 
-// PersistedSwapFailure returns the DatasetUpToDate condition when it records a swap
-// a previous pass gave up on and still holds, and nil otherwise. Above zero it holds
-// for the generation it was recorded at. The generation clause re-arms the swap on any spec edit, which is what makes a stall
-// the user can fix recoverable without paying a full recompile; a scheduled upgrade
-// bumps no generation, so the controller forgets the verdict itself
-// (releaseSwapVerdict) when a tick moves the tracked date.
-//
-// A replica count written through the scale subresource moves the generation too, so
-// an autoscaler re-arms an abandoned swap with no human behind it. That is an accepted
-// cost of putting the autoscaler on the CR rather than on the Deployment
-// (Proposal 0006): the retried swap stalls and reverts once per progress deadline,
-// and traffic stays up throughout. A scale to zero re-arms nothing: only pods prove
-// a swap, so at zero a recorded SwapFailed stays until the scale-up retries it, or
-// until a new build replaces the condition. An edit at zero to an already-built
-// dataset builds nothing, so it keeps reading SwapFailed until the scale-up.
-//
-// Single owner of that encoding: the controller writes the condition and reads this
-// for the message it keeps.
+// recordedFailedSwapDataset is the dataset a recorded failed swap is about, or "" when
+// none is recorded. A SwapFailed written by an operator from before
+// status.datasetSwap.failedDataset existed names no dataset; it is about the current
+// target, since that operator ended the failed swap whenever the target moved. A target
+// that was served or is kept in the history never failed a swap: the spec was set back
+// to it while no operator ran, and that rollback goes ahead.
+func recordedFailedSwapDataset(dep *osrmv1alpha1.OSRMDeployment) string {
+	if dep.Status.DatasetSwap.FailedDataset != "" {
+		return dep.Status.DatasetSwap.FailedDataset
+	}
+	target := dataset.GetTargetDatasetName(dep)
+	if PersistedSwapFailure(dep) == nil || target == dep.Status.Served.Dataset ||
+		dataset.InHistory(dep.Status.History, target) {
+		return ""
+	}
+	return target
+}
+
+// PersistedSwapFailure returns the DatasetUpToDate condition while it reads
+// SwapFailed, and nil otherwise. The controller reads it to keep the message the
+// pass that gave the swap up wrote.
 func PersistedSwapFailure(dep *osrmv1alpha1.OSRMDeployment) *metav1.Condition {
 	cond := meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
 	if cond == nil || cond.Reason != string(osrmv1alpha1.DeployReasonSwapFailed) {
 		return nil
 	}
-	// At zero nothing would roll out, so the scale-up would start every pod on the failed dataset.
-	if cond.ObservedGeneration == dep.Generation || dep.Spec.Serving.WantsZeroReplicas() {
-		return cond
-	}
-	return nil
+	return cond
 }
 
 // rolloutTimedOutDetail is the revert detail when the Deployment carries no

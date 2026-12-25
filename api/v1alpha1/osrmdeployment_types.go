@@ -478,6 +478,18 @@ type UpgradeStatus struct {
 	NextCheckTime *metav1.Time `json:"nextCheckTime,omitempty"`
 }
 
+// DatasetSwapStatus is what the controller remembers about swapping the serving
+// pods from one dataset to another. It is absent while no swap was given up on.
+type DatasetSwapStatus struct {
+	// FailedDataset names the dataset whose swap rollout was given up on. It is
+	// not tried again while it stays the target, whatever the replica count.
+	// DatasetUpToDate reads "SwapFailed" meanwhile, unless a missing prerequisite
+	// shows its own reason. To retry it while pods are running, delete that
+	// dataset so it is rebuilt; or change spec.dataset so it names another one.
+	// +optional
+	FailedDataset string `json:"failedDataset,omitempty"`
+}
+
 // OSRMDeploymentStatus defines the observed state of OSRMDeployment.
 type OSRMDeploymentStatus struct {
 	// For Kubernetes API conventions, see:
@@ -502,8 +514,10 @@ type OSRMDeploymentStatus struct {
 	//   with a reason naming the phase (e.g. "BuildingDataset", "RollingOut") or
 	//   the blocking failure (e.g. "TargetDatasetFailed", "DatasetConflict").
 	//   "SwapFailed" means a swap rollout was given up on and the serving pods were
-	//   pointed back at the dataset they were already serving; it persists until the
-	//   target dataset is rebuilt or spec.dataset names a different one.
+	//   pointed back at the dataset they were already serving. The failed swap persists,
+	//   whatever the replica count, until the target moves to another dataset or the
+	//   failed one is deleted to be rebuilt. status.datasetSwap.failedDataset names that
+	//   dataset; a missing prerequisite may show its own reason meanwhile.
 	//   While spec.serving.replicas is 0 it is True "UpToDate" as soon as the pod
 	//   template is on the built target, whose pods start once the count rises;
 	//   status.served keeps the last dataset pods ran.
@@ -520,6 +534,11 @@ type OSRMDeploymentStatus struct {
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// DatasetSwap records a swap to a new dataset that was given up on. Absent
+	// when no swap was given up on.
+	// +optional
+	DatasetSwap DatasetSwapStatus `json:"datasetSwap,omitzero"`
 
 	// observedGeneration is the .metadata.generation the controller last reconciled.
 	// It lets clients tell whether the current status reflects the latest spec.

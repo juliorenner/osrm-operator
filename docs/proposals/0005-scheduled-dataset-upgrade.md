@@ -155,7 +155,7 @@ Proposal 0003's three edit classes become four:
 | **Dataset-definition** | `spec.dataset.sourceDate`, `spec.dataset.job.*` | Rebuild + safe swap |
 | **Engine version** | `spec.dataset.backendVersion` | Pinned: rebuild the pinned date on the new engine, swap at once. Unpinned: run an upstream check on the same pass and build the newest date on the new engine, because the known date may already be gone upstream and no user-chosen date is being preserved |
 | **Serving-config** | `spec.serving.*` | Rolling update in place; never a check, never a swap |
-| **Upgrade policy** (new) | `spec.upgrade.*` | Applies in place; never a rebuild, never a swap. Like any spec edit it bumps the generation and so re-arms a persisted `SwapFailed` |
+| **Upgrade policy** (new) | `spec.upgrade.*` | Applies in place; never a rebuild, never a swap. It does not retry a persisted `SwapFailed` either: that holds while its dataset is the target ([proposal 0009 amendment](./0009-scale-to-zero.md#amendment-2026-12-24-a-failed-swap-belongs-to-its-dataset)) |
 
 **Pin and unpin.** Setting `sourceDate` on a tracking deployment clears `status.upgrade`, reports
 `Pinned`, and rebuilds only if the pin differs from the served date. Removing `sourceDate` seeds
@@ -178,8 +178,7 @@ One persisted field, `status.upgrade.nextCheckTime`, is the only control anchor.
 7. On success: both check timestamps are now, `status.upgrade.sourceDate` becomes the later of
    the known and resolved dates, and `nextCheckTime` is the next slot after now.
 8. A newer date is the effective date on that same pass, so the normal build-and-swap path runs.
-   On that pass the controller also forgets a persisted `SwapFailed`, because the target moved
-   without a generation change.
+   A persisted `SwapFailed` names the old target, so it no longer holds.
 9. A transport error or an unexpected status is retried every `terminalRequeueAfter` (5 min) for
    up to one hour after the slot it belongs to, then at the next slot. `nextCheckTime` keeps the
    slot during the window. A first attempt that runs more than an hour after its slot, after a

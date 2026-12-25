@@ -69,6 +69,17 @@ flowchart LR
     swap --> clean[Old OSRMDataset is kept<br/>for rollback; older ones<br/>are deleted]
 ```
 
+### When a swap fails
+
+If the new pods never become ready, the rollout times out and the pods go back to the old dataset.
+`DATASETUPTODATE` reads `SwapFailed`, and `status.datasetSwap.failedDataset` names the failed dataset. It is
+not tried again while it stays the target, whatever the replica count.
+
+| To move on | Do this |
+| --- | --- |
+| Retry the same dataset | Fix the cause, then delete that OSRMDataset while pods are running. It is rebuilt (a full compile) and swapped to. At zero the rebuilt dataset would start every pod with nothing to fall back to |
+| Go to another dataset | Change `spec.dataset`, or wait for a newer date on a tracking deployment |
+
 ## Rollback
 
 The operator keeps the last served dataset, with its snapshot, after every swap. Rolling back is a
@@ -123,7 +134,7 @@ kubectl scale osrmdeployment monaco --replicas=2   # serves the kept dataset aga
 | Status at zero | `READY=True`, `REASON=ScaledToZero`, `REPLICAS=0`, as soon as the serving Deployment is at 0 (the last pods may still be stopping). A serving Deployment the operator does not own still gives `READY=False DeploymentConflict`. The other conditions are computed as usual |
 | Build already running | Finishes, and the pod template moves to it at zero. The scale-up starts its pods on it |
 | Dataset edit at zero (`sourceDate`, `backendVersion`, `algorithm`) | Builds at once, and the pod template moves to the new dataset at zero. `DATASETUPTODATE` reads `True UpToDate` once it is built, since the template matches the spec. `SERVING` keeps the old date, the last one pods ran, until the scale-up, whose pods start on the new dataset. If the new dataset does not start, no pod serves until you change the spec back. The old served dataset is kept until that rollout completes, then the history limit applies. A second edit at zero deletes the first edit's dataset once the second is built |
-| Scaled to zero after a failed dataset swap | The swap stays given up on: the pod template stays on the served dataset and `DATASETUPTODATE` keeps `SwapFailed`. The scale-up retries the swap as a normal rollout, which goes back to the served dataset if it stalls; no pod serves until one of them is ready |
+| Scaled to zero after a failed dataset swap | The swap stays given up on: the template stays on the served dataset, and the scale-up starts the pods on it. See [When a swap fails](#when-a-swap-fails) |
 | New deployment created at 0 | Builds its first dataset, then waits at 0. It serves once you scale it up |
 | Upstream schedule (`spec.upgrade`, no pinned `sourceDate`) | No check at zero. A slot that came due at zero is checked on the scale-up |
 | Autoscaler, budget, Service | Applied as usual. The autoscaler stops at 0 and resumes once you scale up by hand |

@@ -54,7 +54,11 @@ type counterValues struct{ completed, reverted, succeeded, failed float64 }
 func TestObserveDeployment(t *testing.T) {
 	readyServingA := deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonUpToDate))
 	rollingOut := deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonRollingOut))
-	swapFailed := deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonSwapFailed))
+	swapFailed := withFailedSwap(deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonSwapFailed)), "ds-b")
+	swapFailedOnC := withFailedSwap(deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonSwapFailed)), "ds-c")
+	failedSwapBehindMissingStorageClass := withFailedSwap(deployment("ds-a", "260910", readyCondition(),
+		upToDate(osrmv1alpha1.DeployReasonStorageClassNotFound)), "ds-b")
+	swapFailedFromAnOlderOperator := deployment("ds-a", "260910", readyCondition(), upToDate(osrmv1alpha1.DeployReasonSwapFailed))
 	conflict := metav1.Condition{Type: string(osrmv1alpha1.DeployConditionReady), Status: metav1.ConditionFalse, Reason: string(osrmv1alpha1.DeployReasonAutoscalerConflict)}
 	tracking := metav1.Condition{Type: string(osrmv1alpha1.DeployConditionUpstreamTracking), Status: metav1.ConditionTrue, Reason: string(osrmv1alpha1.DeployReasonTracking)}
 
@@ -95,7 +99,7 @@ func TestObserveDeployment(t *testing.T) {
 			name: "swap reverted while a conflict stands",
 			passes: []deploymentPass{{
 				deployment("ds-a", "260910", conflict, upToDate(osrmv1alpha1.DeployReasonRollingOut)),
-				deployment("ds-a", "260910", conflict, upToDate(osrmv1alpha1.DeployReasonSwapFailed)),
+				withFailedSwap(deployment("ds-a", "260910", conflict, upToDate(osrmv1alpha1.DeployReasonSwapFailed)), "ds-b"),
 			}},
 			wantCounters:   counterValues{reverted: 1},
 			wantConditions: []string{swapFailedSeries, "Ready/False/AutoscalerConflict"},
@@ -190,6 +194,30 @@ func TestObserveDeployment(t *testing.T) {
 			name:           "retried swap fails again",
 			passes:         []deploymentPass{{rollingOut, swapFailed}, {swapFailed, rollingOut}, {rollingOut, swapFailed}},
 			wantCounters:   counterValues{reverted: 2},
+			wantConditions: []string{swapFailedSeries, readySeries},
+			wantTimestamp:  &sep10Unix,
+		},
+		{
+			name:           "another dataset fails later",
+			passes:         []deploymentPass{{rollingOut, swapFailed}, {swapFailed, rollingOut}, {rollingOut, swapFailedOnC}},
+			wantCounters:   counterValues{reverted: 2},
+			wantConditions: []string{swapFailedSeries, readySeries},
+			wantTimestamp:  &sep10Unix,
+		},
+		{
+			name: "a failed swap kept through a missing StorageClass counts once",
+			passes: []deploymentPass{
+				{rollingOut, swapFailed},
+				{swapFailed, failedSwapBehindMissingStorageClass},
+				{failedSwapBehindMissingStorageClass, swapFailed},
+			},
+			wantCounters:   counterValues{reverted: 1},
+			wantConditions: []string{swapFailedSeries, readySeries},
+			wantTimestamp:  &sep10Unix,
+		},
+		{
+			name:           "naming the failed dataset after an upgrade counts nothing",
+			passes:         []deploymentPass{{swapFailedFromAnOlderOperator, swapFailed}},
 			wantConditions: []string{swapFailedSeries, readySeries},
 			wantTimestamp:  &sep10Unix,
 		},
@@ -431,6 +459,12 @@ func withChecks(dep *osrmv1alpha1.OSRMDeployment, lastCheck, lastSuccessfulCheck
 	checked.Status.Upgrade.LastCheckTime = lastCheck
 	checked.Status.Upgrade.LastSuccessfulCheckTime = lastSuccessfulCheck
 	return checked
+}
+
+func withFailedSwap(dep *osrmv1alpha1.OSRMDeployment, failedDataset string) *osrmv1alpha1.OSRMDeployment {
+	failed := dep.DeepCopy()
+	failed.Status.DatasetSwap.FailedDataset = failedDataset
+	return failed
 }
 
 func readyCondition() metav1.Condition {

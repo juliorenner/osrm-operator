@@ -67,6 +67,7 @@ wake on, so the controller requeues for it. Two rules keep this within the ADR:
 it when no schedule is set. `releaseSwapVerdict` is the one named exception to `setDatasetUpToDate`
 being that condition's only writer: a tick moves the target without a spec generation change, so
 the controller forgets a persisted `SwapFailed` on that pass and step 4 rewrites the condition.
+(Superseded by the 2026-12-24 amendment on failed swaps below: the exception is gone.)
 
 ## Amendment (2026-11-11): a terminal dataset still reclaims its compile pods
 
@@ -141,6 +142,16 @@ is defined as **the serving state matches the spec**:
 
 A Kubernetes Deployment at 0 replicas is `Available=True` for the same reason. The rest of this
 ADR stands: the pass at zero is the normal pass, and every condition is computed as on any pass.
+
+## Amendment (2026-12-24): a failed swap names its dataset, so `DatasetUpToDate` has one writer again
+
+A failed swap used to hold for one spec generation, and a replica-count write moved the
+generation and retried the failed dataset. A failed swap now names its dataset in
+`status.datasetSwap.failedDataset` and holds while that dataset is the target (proposal 0009
+amendment of the same date). A new target ends it with no second writer, so `releaseSwapVerdict` is
+removed and `setDatasetUpToDate` is again the only writer of `DatasetUpToDate`.
+`recordFailedSwapDataset`, called in the same status step, is the only writer of
+`status.datasetSwap.failedDataset`.
 
 ## References
 

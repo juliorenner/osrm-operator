@@ -29,12 +29,16 @@ are the two shapes; ADR-0001 covers the `observedGeneration` conventions they si
 Tests alone aren't enough — verify real behavior on a Kind cluster. The runbook is
 [`docs/local-testing.md`](./docs/local-testing.md) (also available as the `verify-osrm-locally` skill).
 
-Two rules when taking a PR to review-ready here, which override the general process:
+Three rules when taking a PR to review-ready here, which override the general process:
 
 - **A PR carries no test-cases section.** The layers in ADR-0007 plus the runbook *are* the test
   cases, and they run; prose scenarios would be a second copy that drifts out of date.
 - **Local validation and exercising the shipped feature go through `verify-osrm-locally`**, which
   owns which cluster each job uses and how far to probe.
+- **A PR that changes the API shows it before and after.** When a spec or status field, a
+  condition or reason, a default or a validation rule changes, the body carries an `## API change`
+  section: a short YAML snippet of the object before and one after, plus one line saying whether
+  users must edit anything. A PR with no API change says so in one clause.
 
 ## Claude-specific reminders
 
