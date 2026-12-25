@@ -813,8 +813,8 @@ Invariants, in addition to PR #47's eight and 0005's 9–14:
     other; see [Compatibility and rollout](#compatibility-and-rollout).
 20. No edit to `spec.serving` reaches the dataset side: no rebuild, no upstream check, no swap. A
     write to `spec.serving.replicas` through the `scale` subresource bumps `generation`, the
-    reason the upgrade-anchor reader is called out as blocking in the ADR-0001 note. It first
-    also re-armed a persisted `SwapFailed`; since the proposal 0009 amendment it does not.
+    reason the upgrade-anchor reader is called out as blocking in the ADR-0001 note. It does not
+    retry a persisted `SwapFailed` (proposal 0009 amendment).
 21. The anti-affinity default is additive and per-section: it is added only when the user declared
     no `podAntiAffinity`, and no other affinity section is ever read or rewritten.
 22. Every anti-affinity term the operator generates is `preferred`, never `required`, and its
@@ -859,7 +859,7 @@ code moves (5m = `terminalRequeueAfter`).
 | P19c | a *required* `podAntiAffinity` through the pass-through that no node satisfies | per prior | – | – | the pod is created and stays Pending, so after ~45 min the stall **is** detected — and with target == served it is reported as a swap given up on, emitting a `SwapReverted` warning naming the same dataset on both sides, every pass | yes, repeatedly | 5m |
 | P20 | any `spec.serving` edit during `RollingOut` | per prior | – | – | T `Ready` (`DatasetUpToDate` stays F `RollingOut`) | – | – |
 | P21 | pre-0006 CR, no spec change | `1` | none | none | T `Ready` | – | – (the two new status fields are written; nothing else diffs) |
-| P22 | autoscale while a persisted `SwapFailed` is held | per the HPA | – | – | T `Ready`; the swap is not retried, `SwapFailed` stays (proposal 0009 amendment; it first read "retried, stalls, and reverts once per ~45 min") | – | 5m |
+| P22 | autoscale while a persisted `SwapFailed` is held | per the HPA | – | – | T `Ready`; the swap is not retried, `SwapFailed` stays (proposal 0009 amendment) | – | 5m |
 | P23 | `status.replicas` / `status.selector` with no `autoscaling` | per prior | none | – | T `Ready`, both status fields still written | – | – |
 | P23b | a pass that aborts on `DeploymentConflict` | per prior | – | – | F `DeploymentConflict`; both status fields keep their previous values | yes | 5m |
 

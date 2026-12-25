@@ -184,6 +184,7 @@ dataset), before the `SwapFailed` hold of rule 9 and the `DatasetUpToDate` wordi
 | --- | --- | --- |
 | The tests are pinned | each zero test written first and run against the code without the rule it pins | they failed, except those that pin behaviour that held already: the Deployment conflict, the kept-dataset scale-up, the deleted served dataset, an edit building at zero and an edit past a failed swap. `TestDeployAtZeroKeepsAFailedSwap` failed until rule 9: the template moved to the failed target at 0 and `DatasetUpToDate` read True. All pass now |
 | Admission rules | the envtest specs, run against the old CRD and then the new one | 4 of 4 failed on the old CRD; all pass on the new one |
+| The review round is pinned | the missing-StorageClass, older-operator and outcome tests run before that fix | all failed on behaviour: B went back into the template and read `UpToDate`. All pass now |
 | No RBAC change | `git diff origin/main -- config/rbac` | empty |
 | Gates | `make manifests generate fmt vet lint test`, `make cover-check chart-drift kube-linter trivy-scan` | all exit 0 |
 | Pods go, data stays | Kind (node v1.37.0), `europe/monaco` 261221, runbook 4i step 2, *final code* | pods gone; `READY=True REASON=ScaledToZero REPLICAS=0`, `DatasetUpToDate` True `UpToDate` "… is in the pod template and serves once … above 0"; template on the served dataset at 0; dataset, VolumeSnapshot and Job list (names, UIDs) unchanged |
@@ -210,46 +211,56 @@ says that `.spec` changed, never what or why").
 
 **The fix.** The verdict is about the dataset that failed. The controller records its name in
 `status.swapFailedDataset`, next to the `SwapFailed` reason, through the same single writer. The
-verdict holds while that dataset is the target, whatever the replica count. The v0.3.0 "hold while
-replicas is 0" clause is gone: it is no longer needed. `releaseSwapVerdict` is gone too: a newer
-tracked date is a new target, so the verdict ends by itself.
+verdict holds while that dataset is the target, whatever the replica count. The name outlives the
+condition: a missing prerequisite, such as a deleted StorageClass, shows its own reason meanwhile,
+and `SwapFailed` comes back once it is fixed. The verdict ends only when the target moves to another
+dataset, or when the failed dataset is gone or being built again. The serving pass decides this and
+reports the name; `setDatasetUpToDate` stays its only writer. The v0.3.0 "hold while replicas is 0"
+clause is gone: it is no longer needed. `releaseSwapVerdict` is gone too: a newer tracked date is a
+new target, so the verdict ends by itself.
 
 | Event while `SwapFailed` for B | Before | Now |
 | --- | --- | --- |
 | Replica count changed by a person or the autoscaler | retried B | B stays given up on; the count reaches A's pods |
 | Scaled to 0, then up | retried B on the scale-up; no pod served until the deadline | the pods start on A |
 | Serving edit (resources, scheduling) | retried B | B stays given up on; the edit reaches A's pods |
+| StorageClass deleted, then recreated | `StorageClassNotFound`, then retried B | `StorageClassNotFound` meanwhile, then `SwapFailed` again; the pods stay on A |
 | Spec or tick moves the target to C, not built | builds C | same |
 | Spec moves the target to C, already built | swapped to C above zero; at zero kept reading `SwapFailed` for B | swaps to C; at zero the template moves to C and reads True `UpToDate` naming C |
 | B deleted by the user | rebuilt, then swapped | same |
 | Operator restart | held only at the same generation | held: status is the memory |
 
 **The retry gesture** for the same dataset is now one: delete it. It is rebuilt and swapped to like
-any new target. This costs a full recompile. A tracking deployment also moves on by itself at the
-next newer date. The `SwapReverted` event, the condition message and the types doc say so.
+any new target. This costs a full recompile. Retry while pods are running: at zero the rebuilt
+dataset goes into the template, and the scale-up starts every pod on it with nothing to fall back
+to. A tracking deployment also moves on by itself at the next newer date. The `SwapReverted` event,
+the condition message and the types doc say so.
 
 **Compatibility.** A CR that already reads `SwapFailed` from an older operator has no
-`swapFailedDataset`. Its verdict is not held: the first pass retries B once, as any spec edit did
-before. Above zero that retry stalls and reverts as usual. At zero it would put B in the template,
-so before upgrading, set `spec.dataset` of such a CR back to the served dataset's values.
+`swapFailedDataset`. That verdict is read as about the current target, above zero and at zero, and
+the first pass records the name. Nothing needs doing before the upgrade. The older operator released
+the verdict whenever the target moved, so a `SwapFailed` it left is about the current target, unless
+the spec was edited while no operator ran; then delete the held dataset, or edit again, to move on.
 
 | Document | Change |
 | --- | --- |
 | Proposal 0005 | The edit-class row and tick rule 8: a spec edit no longer retries a failed swap; a newer date ends it because the target moved |
 | Proposal 0006 | "The one cost" of the scale subresource, rule 20 and P22: a scale write no longer retries a failed swap |
 | Proposal 0007 | `reverted` no longer rises from an autoscaler's write |
-| ADR-0001 | The 2026-09-11 note on `releaseSwapVerdict`: removed |
+| ADR-0001 | The 2026-09-11 note on `releaseSwapVerdict`: kept and marked superseded; a dated amendment records the change |
 
 | Scenario | Test |
 | --- | --- |
 | The bug sequence: stall, revert, scale to 0, scale to 1 | `TestDeployAtZeroKeepsAFailedSwap` |
 | A replica change above zero, by a person and by the autoscaler | `TestDeployReplicaChangeKeepsPersistedSwapFailed` |
 | A serving edit | `TestDeployServingEditKeepsARevertedSwap` |
-| A new target, built | `TestDeploySwapFailedDoesNotSuppressADifferentTarget`, `TestDeployTickToABuiltDatasetReleasesTheVerdict` |
+| A new target, built | `TestDeploySwapFailedDoesNotHoldADifferentTarget`, `TestDeployTickToABuiltDatasetReleasesTheVerdict` |
 | A new target at zero, built | `TestDeployAtZeroAnEditToABuiltDatasetMovesTheTemplate` |
 | Retry by deleting the failed dataset | `TestDeploySwapFailedReleasedByUnbuiltTarget` |
 | Operator restart | `TestDeploySwapFailedSurvivesAnOperatorRestart` |
-| The rule itself | `TestDecideSwap`, `TestPersistedSwapFailure` |
+| A missing StorageClass in between, above zero and at zero | `TestDeploySwapFailedOutlivesAMissingStorageClass` |
+| A `SwapFailed` from an older operator, above zero and at zero | `TestDeployKeepsASwapFailedThatNamesNoDataset` |
+| The rule itself | `TestDecideSwap`, `TestFailedSwapDataset`, `TestReconcileReportsTheFailedSwapDataset` |
 
 ### Verification record (amendment)
 

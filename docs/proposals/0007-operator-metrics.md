@@ -115,8 +115,8 @@ Four things a reader of these queries should know:
   restarts an alert's `for:` timer. `max without(reason)` avoids that.
 - **One bad slot is many failed checks.** A failed check retries every five minutes for an hour.
   Alert on the condition gauge, and use the counter for graphs.
-- **`reverted` counts real reverts only.** It first could rise from an autoscaler's scale write,
-  which re-armed a failed swap. Since the proposal 0009 amendment a scale write retries nothing.
+- **`reverted` counts real reverts only.** A scale write retries no failed swap (proposal 0009
+  amendment), so it never adds a revert.
 - **Pair every counter alert with the condition gauge.** A counter can miss an event that comes
   before a scrape saw its series at `0` (rule 13). The gauge is a level and has no such gap:
   `osrm_deployment_condition{reason="SwapFailed"}` for a revert,
@@ -400,7 +400,7 @@ profile `car`, namespace `default` in every line below.
 | Upstream checks count per check (rule 7, scenario 9) | runbook 4d: unpin and schedule a slot 3 minutes ahead | the check failed (a Geofabrik timeout, not this change); `upstream_checks_total{...result="failed"} 1`, then `2` after the 5-minute retry; condition series moved from `Tracking` to `UpstreamCheckFailed` |
 | A build that finishes across a manager stop counts once | runbook 4c froze the manager mid-compile | `Succeeded 1`, duration `_count 1` (68 s, creation to finish) |
 | Runbook 4f row: section 4c after the revert | real 2100 s progress deadline, no constant changed | `osrm_deployment_swaps_total{...result="reverted"} 1` and `{...result="completed"} 0`; unchanged one minute later, one `SwapReverted` event (rule 4, scenario 4) |
-| Runbook 4f row: section 4c after the re-arm | untaint, `replicas: 2`, wait for `UpToDate` | `reverted 1`, `completed 1`; no new compile Job |
+| Runbook 4f row: section 4c after the re-arm (historical: before the proposal 0009 amendment, an edit retried a failed swap; it is now retried by deleting the dataset, which compiles again) | untaint, `replicas: 2`, wait for `UpToDate` | `reverted 1`, `completed 1`; no new compile Job |
 | Delete removes every series (rule 10, scenario 12) | `kubectl delete osrmdeployment osrmdeployment-sample` | 0 `osrm_deployment_*` lines |
 | Names, types, labels match the table (scenario 16, rule 11) | `# TYPE` lines and the label sets of every scrape | six names with the table's types and label names; no dataset name in any `osrm_` line |
 
