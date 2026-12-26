@@ -179,6 +179,7 @@ func TestLatestSourceDate_StopsOnAnUnexpectedStatus(t *testing.T) {
 		badProbe string
 	}{
 		{"client error on the second probe", []int{http.StatusNotFound, http.StatusForbidden}, yesterday},
+		{"status outside the 5xx range", []int{600}, today},
 		{"redirect to a dateless file on the first probe", []int{http.StatusFound}, today},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

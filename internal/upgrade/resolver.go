@@ -172,11 +172,15 @@ func (r *GeofabrikResolver) probe(ctx context.Context, url string) (bool, error)
 		return false, nil
 	case redirectsToSameFile(resp):
 		return true, nil
-	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError:
+	case transientStatus(resp.StatusCode):
 		return false, &transientProbeError{fmt.Errorf("HEAD %s: unexpected status %s", url, resp.Status)}
 	default:
 		return false, fmt.Errorf("HEAD %s: unexpected status %s", url, resp.Status)
 	}
+}
+
+func transientStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code/100 == 5
 }
 
 // redirectsToSameFile reports whether resp is a redirect whose target still names
