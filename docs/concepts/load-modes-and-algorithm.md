@@ -17,7 +17,7 @@ algorithm.
 | Value | Name | Compile steps | Good for |
 | --- | --- | --- | --- |
 | `ch` | Contraction Hierarchies | `osrm-extract`, `osrm-contract` | Large distance matrices (`/table`): CH answers them fastest. |
-| `mld` | Multi-Level Dijkstra | `osrm-extract`, `osrm-partition`, `osrm-customize` | Faster preprocessing. It is the upstream default for most other workloads. |
+| `mld` | Multi-Level Dijkstra | `osrm-extract`, `osrm-partition`, `osrm-customize` | Faster preprocessing. The OSRM project [recommends it by default](https://github.com/Project-OSRM/osrm-backend#quick-start), except for very large distance matrices. |
 
 The serving pods pass `--algorithm` from the **dataset** they serve, not from the spec. So during a
 swap from `ch` to `mld`, old pods keep `ch` and new pods use `mld`. `status.served.algorithm` shows
@@ -30,7 +30,7 @@ the value the pods run.
 | `heap` | Loads the whole dataset into process memory at start. | About the size of the dataset, per pod. | Read once at start. |
 | `mmap` | Maps the data files (`--mmap=true`) instead of loading them. | Page cache, which the kernel can reclaim under pressure. | Read while serving: pages not in cache come from disk. |
 
-- `mmap` needs osrm-backend `v5.23.0` or newer.
+- `mmap` needs osrm-backend `v5.23.0` or newer, as the `loadMode` field documentation says.
 - `mmap` keeps the disk in the hot path for the life of the pod. Use an SSD-class StorageClass.
   `spec.storage` is immutable, so choose it when you create the `OSRMDeployment`.
 - If an `mmap` pod fails to start, the old pods keep serving and the deployment stays `Ready`. The
@@ -62,9 +62,11 @@ spec:
     extraArgs: ["--max-table-size", "8000"]
 ```
 
-- The API server rejects the flags the operator sets itself: algorithm, `--mmap` and
-  `--memory_file`, shared memory, dataset name, port, IP, `--trial`, help, version, and any
-  argument ending in `.osrm`.
+- The operator sets `--algorithm`, `--mmap` and the dataset path itself. The API server rejects
+  those, and also flags that are not supported or that the Service and probes rely on: `--memory_file`,
+  shared memory, dataset name, port, IP, `--trial`, help and version. Any argument ending in `.osrm`
+  is rejected too.
 - At most 32 arguments, each at most 256 characters.
-- A flag that `osrm-routed` rejects leaves the new pod crash-looping while the old pods keep
-  serving. The cause is in the new pod's logs and events.
+- A flag that `osrm-routed` rejects leaves the new pod crash-looping. On an edit the old pods keep
+  serving. On a first deploy there are no old pods, and `Ready` stays `False` with reason
+  `Deploying`. The cause is in the new pod's logs and events.

@@ -44,7 +44,7 @@ flowchart LR
 
 | Event | Storage effect |
 | --- | --- |
-| A new dataset builds | One build disk exists until the snapshot is ready. The served dataset's snapshot stays. |
+| A new dataset builds | One build disk exists during the build and until the compile pods are deleted, about one hour after it finishes. The served dataset's snapshot stays. |
 | Scale up | Each new pod restores a new disk from the snapshot of the dataset in the pod template. |
 | Scale down | The removed pods' disks are deleted with them. The snapshot stays. |
 | Dataset swap | The Deployment rolls one pod at a time (`maxSurge: 1`, `maxUnavailable: 0`). Each new pod restores a disk from the new snapshot. Each old pod's disk goes with the old pod. During the swap there is one extra pod, so one extra disk. |
@@ -63,8 +63,9 @@ The operator checks these and reports a named reason when one is missing. It doe
 | --- | --- | --- |
 | The StorageClass in `spec.storage.storageClassName` exists | Both controllers | `StorageClassNotFound` |
 | The StorageClass binds `volumeBindingMode: WaitForFirstConsumer` | OSRMDeployment, before it creates a dataset | `StorageClassMisconfigured` |
-| The `snapshot.storage.k8s.io` API is installed (CRDs and snapshot controller) | OSRMDataset | `SnapshotAPIMissing` |
-| The VolumeSnapshotClass in `spec.storage.snapshotClassName` exists, or, when that is empty, the cluster has a default class | OSRMDataset | `SnapshotClassNotFound` |
+| The `snapshot.storage.k8s.io` CRDs are installed | OSRMDataset | `SnapshotAPIMissing` |
+| The snapshot controller runs | Not checked: without it the VolumeSnapshot never becomes ready | Reason stays `CreatingSnapshot` |
+| The VolumeSnapshotClass in `spec.storage.snapshotClassName` exists, or, when the field is not set, the cluster has a default class | OSRMDataset | `SnapshotClassNotFound` |
 | The CSI driver can take a snapshot and restore a disk from it | Not checked: a failure shows on the VolumeSnapshot or the pod | `SnapshotFailed`, or a pod stuck `Pending` |
 
 Why `WaitForFirstConsumer`: each serving disk is restored where its pod lands. With `Immediate`
@@ -73,7 +74,9 @@ need it, because only serving restores disks.
 
 A default VolumeSnapshotClass is one with the annotation
 `snapshot.storage.kubernetes.io/is-default-class: "true"`. The default applies to volumes of the
-class's CSI driver only. If your cluster has no class, the Helm chart can create one
+class's CSI driver only. The operator's check accepts any class with that annotation, whatever its
+driver. So a default class for another driver passes the check, and the snapshot can still fail
+later (`SnapshotFailed`). If your cluster has no class, the Helm chart can create one
 ([Install](../install.md#a-cluster-with-no-volumesnapshotclass)).
 
 All disks use the access mode `ReadWriteOnce`.
@@ -88,14 +91,14 @@ spec:
   storage:
     storageClassName: standard-rwo      # required
     size: 20Gi                          # required: build disk and each serving disk
-    snapshotClassName: osrm-snapshots   # optional: empty means the cluster default
+    snapshotClassName: osrm-snapshots   # optional: leave it out to use the cluster default
 ```
 
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `storageClassName` | yes | StorageClass of the build disk and of every serving disk. |
 | `size` | yes | Size of the build disk and of each serving disk. |
-| `snapshotClassName` | no | VolumeSnapshotClass of the dataset snapshot. Empty means the cluster default. |
+| `snapshotClassName` | no | VolumeSnapshotClass of the dataset snapshot. Leave it out to use the cluster default. An empty string is not the default: it names a class called `""`. |
 
 **`spec.storage` is immutable.** The API server rejects an edit:
 
@@ -113,8 +116,8 @@ reads the disk while it serves, so it needs a fast (SSD-class) disk from the sta
 | --- | --- |
 | Serving disks | One per pod, each of `spec.storage.size`. Cost grows with the pod count. |
 | Extra disk during a swap or a rollout | One, while the surge pod runs. |
-| Build disk | One per build, while the build runs. |
-| Snapshots | One per dataset that still exists: the served one, up to `spec.history.limit` previous ones (default 1), and the target while it builds, rolls out, or waits for a swap retry. |
+| Build disk | One per build, until about one hour after the build finishes (see [The disks](#the-disks)). |
+| Snapshots | One per dataset that still exists: the served one, up to `spec.history.limit` previous ones (default 1), the target while it builds, rolls out, waits for a swap retry or holds a given-up swap, and built datasets the spec moved off, until the rollout completes. |
 
 To keep fewer snapshots, set `spec.history.limit: 0`. Then a rollback needs a full rebuild.
 

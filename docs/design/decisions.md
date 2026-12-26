@@ -7,15 +7,16 @@ This page explains the main choices in plain words. Each one links to the record
 - **Proposals** ([index](../proposals/README.md)) are the designs, reviewed before the code was
   written.
 
-Both are published here as they were written.
+Both are published here unchanged, apart from a few links.
 
 ## Two resources: a long-lived endpoint and one-shot builds
 
 An `OSRMDeployment` is what you manage. An `OSRMDataset` is one build, and its spec never changes.
 A new date or version is always a new dataset, never an edit of an old one.
 
-Why: compiled OSRM data is expensive to build and tied to one engine version. A build you never
-change is easy to reason about. It can be kept, served, rolled back to, or deleted as a whole.
+Why: an edit to a dataset would either be ignored (the build is finished) or leave a status that no
+longer matches its spec (mid-build). Neither is safe. Also, compiled OSRM data is expensive to build
+and tied to one engine version. A build you never change is easy to reason about. It can be kept, served, rolled back to, or deleted as a whole.
 
 Records: [ADR-0003](../adr/0003-immutable-one-shot-dataset.md),
 [proposal 0001](../proposals/0001-osrm-operator.md),
@@ -128,7 +129,8 @@ Records: [ADR-0005](../adr/0005-pod-security-baseline.md),
 ## Metrics from status only
 
 The six metrics are computed from the status before and after each pass, never from the code path.
-So the metrics and the conditions cannot disagree.
+They are recorded once per pass, after the status patch succeeds. So the metrics follow the
+conditions, though a scrape during a pass can briefly see an old and a new series together.
 
 Record: [proposal 0007](../proposals/0007-operator-metrics.md).
 

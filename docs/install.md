@@ -53,10 +53,12 @@ In both modes the metrics auth ClusterRoles stay cluster-wide: token and access 
 namespace. The namespace in `watchNamespace` must exist.
 
 To scope several namespaces, install one release per namespace, each with its own
-`watchNamespace`. Set `crd.enabled=false` on all releases but one.
+`watchNamespace`. Set `crd.enabled=false` on all releases but one. The snapshot class is
+cluster-wide too: set `snapshotClass.create=true` on one release only, or give each release its own
+`snapshotClass.name`.
 
-The manager only gets the verbs its code calls
-([ADR-0006](adr/0006-rbac-least-privilege.md)).
+The manager only gets the permissions it needs: what its code calls, plus what Kubernetes requires
+for owner references and events ([ADR-0006](adr/0006-rbac-least-privilege.md)).
 
 ## Metrics
 
@@ -64,8 +66,9 @@ The chart serves `/metrics` on port 8443 over HTTPS, behind Kubernetes authentic
 authorization.
 
 - Bind the chart's metrics reader ClusterRole to the ServiceAccount of your Prometheus. Its name is
-  `<release>-osrm-operator-metrics-reader`, or `osrm-operator-metrics-reader` for the release name
-  used above (`kubectl get clusterrole | grep metrics-reader`).
+  `<release>-osrm-operator-metrics-reader`. When the release name contains `osrm-operator`, as
+  above, it is `<release>-metrics-reader`. `fullnameOverride` replaces the prefix. To find it:
+  `kubectl get clusterrole | grep metrics-reader`.
 - Set `prometheus.enabled=true` to create a ServiceMonitor. It needs the prometheus-operator CRDs.
 
 The metrics are listed on [Metrics](operations/metrics.md).
@@ -76,6 +79,9 @@ The metrics are listed on [Metrics](operations/metrics.md).
 - `helm uninstall` keeps the CRDs by default (`crd.keep=true`). Your `OSRMDeployment` and
   `OSRMDataset` objects, and the pods they own, keep running, but nothing reconciles them until you
   install again.
+- A snapshot class the chart created also stays when the CRDs are kept or `crd.enabled=false`.
+- The leader-election Lease outlives the release: the manager creates it, not Helm. Delete the
+  release namespace to remove it.
 
 ## All chart values
 

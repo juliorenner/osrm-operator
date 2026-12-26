@@ -1,7 +1,7 @@
 # When a swap fails
 
-A swap fails when the new pods do not become available before the serving Deployment's progress
-deadline (45 minutes). Then the operator:
+A swap fails when the rollout makes no progress for 45 minutes: the serving Deployment's progress
+deadline. In practice that is per new pod, not a limit on the whole swap. Then the operator:
 
 1. points the pods back at the dataset they served before (the **revert**),
 2. records the failure in `status.datasetSwap`,
@@ -50,8 +50,9 @@ Each failed attempt also records a `SwapReverted` warning event and adds one to
   due retry waits for the scale-up, then starts. The timer does not restart. Scaling to zero while a
   retry rolls out cuts it short: the pod template goes back to the served dataset, and the attempt is not
   counted.
-- **Nothing else retries early or resets the count:** not a replica change, an autoscaler, a
-  serving edit, or an operator restart.
+- **Only a `spec.swapRetry` edit can make a retry due sooner:** raising `limit` or shortening
+  `interval`. Nothing else retries early or resets the count: not a replica change, an autoscaler,
+  a serving edit, or an operator restart.
 - **A new target drops the retries:** a `spec.dataset` edit, or a newer date on a tracking
   deployment. If that one fails, its count starts again at 1.
 - **A failed swap is held** while its dataset stays the target: `status.datasetSwap` keeps it. Once no
@@ -65,6 +66,7 @@ Each failed attempt also records a `SwapReverted` warning event and adds one to
 | Turn retries off | Set `spec.swapRetry.limit: 0`. The first failure is final (`SwapFailed`). |
 | Retry now, with no rebuild | Fix the cause. Then raise `spec.swapRetry.limit` to at least `status.datasetSwap.attempts`. The retry is due `interval` after the last failure, so at once if that time has passed. |
 | Retry with a rebuild | Fix the cause. Then delete the failed `OSRMDataset` while pods are running. It is built again and swapped to. Do not do this at zero replicas: there, the rebuilt dataset would start every pod, with nothing to fall back to. |
+| Retry sooner | Shorten `spec.swapRetry.interval`. The next retry is due `interval` after the last failure, so at once if that time has passed. |
 | Go to other data | Change `spec.dataset`, or wait for a newer date on a tracking deployment. |
 
 ## Find the cause
@@ -74,7 +76,8 @@ The revert keeps the cluster healthy but hides the broken pods. Look at:
 - the message of `DatasetUpToDate`: it relays the Deployment's own reason, for example
   `ProgressDeadlineExceeded`,
 - the `SwapReverted` events: `kubectl describe osrmdeployment <name>`,
-- the pods of the new dataset while a retry runs: `kubectl get pods -l osrm.juliorenner/deployment=<name>`.
+- the serving pods while a retry runs, old and new: `kubectl get pods -l osrm.juliorenner/deployment=<name>`.
+  The new ones are the youngest.
 
 Common causes: not enough memory for the new data, no node with room for the surge pod, a disk
 restore that does not finish in time. See [Troubleshooting](../operations/troubleshooting.md).
@@ -86,6 +89,7 @@ restore that does not finish in time. See [Troubleshooting](../operations/troubl
 | A swap with no retry left | `osrm_deployment_condition{type="DatasetUpToDate",reason="SwapFailed"} == 1` |
 | Each failed attempt (graph, not page) | `increase(osrm_deployment_swaps_total{result="reverted"}[1d])` |
 
-`SwapFailed` comes late: with the defaults, at the earliest about 20 hours after the first failure
-(3 × (6 h + up to 45 min of rollout)), longer if a retry waits for the pods. `SwapRetryPending` heals on
+`SwapFailed` comes late. Each failed attempt takes at least 45 minutes, so with the defaults it
+comes at least about 20 hours after the first failure (3 × (6 h + at least 45 min)), longer if a
+retry waits for the pods. `SwapRetryPending` heals on
 its own, so it is usually not worth a page, but alert on it if you need to know sooner.

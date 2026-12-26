@@ -62,14 +62,14 @@ install from a checkout of [`charts/chart`](./charts/chart), and how to cut a re
 
 ## Quickstart (local Kind)
 
-Prerequisites: [kind](https://kind.sigs.k8s.io/), Docker, and `kubectl`.
+Prerequisites: [kind](https://kind.sigs.k8s.io/), Docker, `kubectl`, `make` and Go.
 
 ```bash
 # 1. Create a Kind cluster (skip if you have one).
 kind create cluster --name osrm-dev
 
 # 2. Install the snapshot stack (required).
-make kind-install-snapshot DEV_KIND_CLUSTER=osrm-dev
+make kind-install-snapshot   # installs into the current kube context
 
 # 3. Build the image, load it, install the CRDs and deploy the operator.
 make kind-deploy DEV_KIND_CLUSTER=osrm-dev

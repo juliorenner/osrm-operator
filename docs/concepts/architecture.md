@@ -89,7 +89,7 @@ One pass has five steps.
 | 4. Status | Records the served dataset, the conditions and the swap state. |
 | 5. Clean up | Deletes the datasets it no longer needs, keeping the history for rollback. |
 
-The dataset name is `<deployment>-<hash>`. The hash covers every field that defines the data:
+The dataset name is `<deployment>-<hash>`, with the deployment part cut to 42 characters. The hash covers every field that defines the data:
 region, profile, source date, backend version, algorithm and the build Job settings. The same
 inputs always give the same name, so a repeated pass never starts a second build. On a
 deployment that follows upstream, the source date in the hash is the tracked one.
@@ -132,7 +132,7 @@ flowchart LR
     build --> roll[The Deployment rolls<br/>one new pod at a time]
     roll --> ok{New pods ready<br/>in time?}
     ok -->|yes| done[status.served moves.<br/>The old dataset is kept<br/>for rollback, up to<br/>spec.history.limit.]
-    ok -->|no| revert[Pods go back to the<br/>old dataset. A retry<br/>is planned.]
+    ok -->|no| revert[Pods go back to the<br/>old dataset. A retry is<br/>planned if one is left.]
 ```
 
 Details: [Upgrade a dataset](../tasks/upgrade-a-dataset.md) and

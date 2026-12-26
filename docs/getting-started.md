@@ -17,7 +17,7 @@ and make sure `kubectl` points at it (`kubectl config current-context` shows `ki
 ## 2. Install the snapshot stack
 
 ```bash
-make kind-install-snapshot DEV_KIND_CLUSTER=osrm-dev
+make kind-install-snapshot   # installs into the current kube context
 ```
 
 This step is required. It installs into the current kube context:

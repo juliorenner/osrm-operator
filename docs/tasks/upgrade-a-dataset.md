@@ -20,7 +20,8 @@ kubectl patch osrmdeployment monaco --type merge \
 ```
 
 A deployment that follows upstream starts the same upgrade on its own when its schedule finds a
-newer date. See [Scheduled upgrades](scheduled-upgrades.md).
+newer date. On a deployment with no `sourceDate`, a `backendVersion` edit also runs an upstream
+check at once, so the new build can also take a newer date. See [Scheduled upgrades](scheduled-upgrades.md).
 
 ## What happens
 
@@ -47,7 +48,8 @@ kubectl get osrmdataset                 # the new build appears next to the serv
 
 ## If the new pods do not start
 
-If the rollout does not finish within the Deployment's progress deadline (45 minutes), the operator
+If the rollout makes no progress for 45 minutes (the Deployment's progress deadline, in practice per
+new pod), the operator
 points the pods back at the old dataset. It plans a retry while `spec.swapRetry.limit` allows one. See
 [When a swap fails](failed-swaps.md).
 

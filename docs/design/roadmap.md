@@ -1,6 +1,6 @@
 # Roadmap
 
-There is no committed plan or date. This page lists only what the project's own proposals name as
+There is no committed plan or date. This page lists only what the project's own docs name as
 open or future work. Each item is **being considered**: it may change, or not happen.
 
 The project is alpha. The API may still change between releases.
@@ -11,7 +11,7 @@ The project is alpha. The API may still change between releases.
 | --- | --- |
 | Other storage models next to snapshot per pod: a shared NFS disk for clusters without block snapshots, a node-local cache, or a per-pod build for small regions and tests. | [Proposal 0002](../proposals/0002-storage-strategy.md#future-strategies-post-v1) |
 | Making `spec.storage` editable, for example a separate size for serving disks. | [Proposal 0003](../proposals/0003-osrmdeployment-api.md#open-questions), [proposal 0006](../proposals/0006-production-config-surface.md#open-questions-and-future-work) |
-| Block storage beyond Google Cloud. | [Proposals index](../proposals/README.md) |
+| The shared read-only block storage of proposal 0001 on clouds other than Google Cloud. | [Proposals index](../proposals/README.md) |
 
 ## Data and builds
 
