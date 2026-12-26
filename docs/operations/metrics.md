@@ -1,8 +1,8 @@
 # Metrics
 
 The manager exports six Prometheus metrics on its `/metrics` endpoint, next to the standard
-controller-runtime metrics. Every value comes from the resources' status, so a pass that changes
-nothing counts nothing.
+controller-runtime metrics. Every value comes from the resources' status (the build duration also
+uses the dataset's creation time), so a pass that changes nothing counts nothing.
 
 To scrape them, see [Install: Metrics](../install.md#metrics). The design is in
 [proposal 0007](../proposals/0007-operator-metrics.md).
@@ -36,7 +36,7 @@ Notes:
 | Alert | Expression |
 | --- | --- |
 | A swap with no retry left | `osrm_deployment_condition{type="DatasetUpToDate",reason="SwapFailed"} == 1` |
-| Not ready | `osrm_deployment_condition{type="Ready",status="False"} == 1` for some minutes |
+| Not ready | `max by (namespace, name) (osrm_deployment_condition{type="Ready",status="False"}) == 1` for some minutes (the `max` keeps the alert firing when the reason changes) |
 | A forgotten pin | `osrm_deployment_condition{type="UpstreamTracking",reason="Pinned"} == 1` for longer than a rollback should last |
 | A build failed | `increase(osrm_dataset_builds_total{reason!="Succeeded"}[1h]) > 0` |
 | Old data | see below |

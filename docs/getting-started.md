@@ -11,7 +11,8 @@ You need: a checkout of this repository, Docker, `kind`, `kubectl`, `make` and G
 kind create cluster --name osrm-dev
 ```
 
-Skip this step if you already have a Kind cluster.
+Skip this step if you already have a Kind cluster. Then use its name in place of `osrm-dev` below,
+and make sure `kubectl` points at it (`kubectl config current-context` shows `kind-<name>`).
 
 ## 2. Install the snapshot stack
 
@@ -39,7 +40,7 @@ This builds the operator image, loads it into Kind, installs the CRDs and deploy
 ## 4. Create an OSRMDeployment
 
 `sourceDate` is a Geofabrik extract date (`YYMMDD`). Geofabrik keeps daily extracts for about a
-week and first-of-month extracts for a few months. Pick a recent date from the
+week, first-of-month extracts for a few months, and 1 January extracts for years. Pick a recent date from the
 [Monaco page](https://download.geofabrik.de/europe/monaco.html).
 
 ```yaml
@@ -71,8 +72,8 @@ kubectl apply -f monaco.yaml
 ## 5. Watch it build and serve
 
 ```bash
-kubectl get osrmdeployment monaco -w
-kubectl get osrmdataset        # the build, named monaco-<hash>
+kubectl get osrmdeployment monaco -w   # watches; press Ctrl-C to stop
+kubectl get osrmdataset                # the build, named monaco-<hash>
 ```
 
 The operator first builds an `OSRMDataset`, then starts the pods. `READY` turns `True` when the pods

@@ -1,7 +1,8 @@
 # Roll back
 
-After every swap the operator keeps the dataset it moved away from, with its snapshot. Rolling back
-is a normal swap to data that still exists: no rebuild.
+After a completed swap the operator keeps the dataset it moved away from, with its snapshot, as long
+as `spec.history.limit` is above 0 (it is 1 by default). Rolling back is a normal swap to data that
+still exists: no rebuild.
 
 The design is in [proposal 0008](../proposals/0008-dataset-history-rollback.md).
 
@@ -19,6 +20,8 @@ spec:
 - The oldest kept dataset is deleted only once the rollout to the new dataset is complete: every pod
   on it and available. Until then the new, the served and the kept datasets all exist, with their
   snapshots.
+- Lowering `limit` drops entries from `status.history` at once. Their datasets are deleted once no
+  pod can still restore from them.
 - Each kept dataset costs one VolumeSnapshot. Set `limit: 0` to keep none.
 
 ## Go back
@@ -33,7 +36,8 @@ Set `spec.dataset` back to the values of the entry: `sourceDate`, and `backendVe
 `algorithm` if those changed too. The `job` settings are part of what identifies a dataset, so they
 must also match. The kept `OSRMDataset` named by the entry holds them in its `spec.job`.
 
-The dataset you leave becomes the kept one, so you can go forward again the same way.
+With a `limit` above 0, the dataset you leave becomes the kept one, so you can go forward again the
+same way. With `limit: 0` it is deleted, and going forward again needs a rebuild.
 
 `kubectl get osrmdeployment -o wide` shows the date of the newest kept dataset as `PREVIOUS`.
 

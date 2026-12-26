@@ -90,8 +90,9 @@ One pass has five steps.
 | 5. Clean up | Deletes the datasets it no longer needs, keeping the history for rollback. |
 
 The dataset name is `<deployment>-<hash>`. The hash covers every field that defines the data:
-region, profile, source date, backend version, algorithm and the build Job settings. The same spec
-always gives the same name, so a repeated pass never starts a second build.
+region, profile, source date, backend version, algorithm and the build Job settings. The same
+inputs always give the same name, so a repeated pass never starts a second build. On a
+deployment that follows upstream, the source date in the hash is the tracked one.
 
 ## From a dataset to a serving pod
 
@@ -130,7 +131,7 @@ flowchart LR
     edit[A dataset field changes,<br/>or the schedule finds a newer date] --> build[A new OSRMDataset builds.<br/>The old one keeps serving.]
     build --> roll[The Deployment rolls<br/>one new pod at a time]
     roll --> ok{New pods ready<br/>in time?}
-    ok -->|yes| done[status.served moves.<br/>The old dataset is kept<br/>for rollback.]
+    ok -->|yes| done[status.served moves.<br/>The old dataset is kept<br/>for rollback, up to<br/>spec.history.limit.]
     ok -->|no| revert[Pods go back to the<br/>old dataset. A retry<br/>is planned.]
 ```
 

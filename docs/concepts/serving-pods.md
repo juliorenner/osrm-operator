@@ -48,7 +48,7 @@ dataset ([When a swap fails](../tasks/failed-swaps.md)).
 
 | Setting | Value |
 | --- | --- |
-| `preStop` | `sleep` for 10 s, so the endpoint removal reaches the proxies before the process stops. |
+| `preStop` | `sleep` for 10 s, to give the endpoint removal time to reach the proxies before the process stops. |
 | `terminationGracePeriodSeconds` | 30 |
 
 The `sleep` lifecycle action needs Kubernetes 1.30 or newer.

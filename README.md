@@ -25,8 +25,8 @@ operator then:
 - **Serves it.** It runs `osrm-routed` pods behind a ClusterIP Service. Each pod restores its own
   volume from the snapshot.
 - **Upgrades with no downtime.** Change a dataset field (for example `sourceDate`) and a new dataset
-  builds while the old one keeps serving. Traffic then swaps. The old dataset is kept for
-  rollback (see [Roll back](https://juliorenner.github.io/osrm-operator/tasks/rollback/)).
+  builds while the old one keeps serving. Traffic then swaps. By default the old dataset is kept for
+  rollback (`spec.history.limit`, see [Roll back](https://juliorenner.github.io/osrm-operator/tasks/rollback/)).
 - **Upgrades on a schedule (opt-in).** Leave `sourceDate` unset and set `spec.upgrade.schedule`: the
   operator follows new Geofabrik snapshots. See [proposal 0005](./docs/proposals/0005-scheduled-dataset-upgrade.md).
 - **Lets you pick the serving model.** `spec.dataset.algorithm` (`ch` or `mld`) and

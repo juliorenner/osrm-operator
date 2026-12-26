@@ -37,10 +37,11 @@ The OSRMDataset conditions are on [OSRMDataset](../concepts/osrmdataset.md#condi
 | `True` | `UpToDate` | The pods serve the target dataset. At `replicas: 0`: the pod template is on it. |
 | `False` | `BuildingDataset` | The target dataset is building. |
 | `False` | `RollingOut` | The pods are rolling to the target dataset, or a retry of a failed swap is rolling out. |
-| `False` | `TargetDatasetFailed` | The target dataset failed to build. The served one keeps serving. |
+| `False` | `TargetDatasetFailed` | The target dataset failed to build. If a dataset is already served, it keeps serving. |
 | `False` | `SwapRetryPending` | A swap failed and a retry is planned (`status.datasetSwap.nextRetryTime`). |
 | `False` | `SwapFailed` | A swap failed with no retry left. Alert on this. |
-| `False` | `DatasetConflict`, `StorageClassNotFound`, `StorageClassMisconfigured` | A prerequisite of the target is missing. |
+| `False` | `DatasetConflict` | An `OSRMDataset` with the target's name exists and this deployment does not own it. |
+| `False` | `StorageClassNotFound`, `StorageClassMisconfigured` | The StorageClass of the target is missing or does not bind `WaitForFirstConsumer`. |
 
 ## OSRMDeployment: UpstreamTracking
 

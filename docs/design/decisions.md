@@ -43,7 +43,7 @@ Record: [proposal 0002](../proposals/0002-storage-strategy.md).
 
 An upgrade builds the new dataset while the old one serves. Only a built dataset is rolled out, one
 pod at a time, without lowering capacity. If the new pods do not start in time, the pods go back to
-the old dataset, and the swap is retried later with no rebuild.
+the old dataset, and the swap is retried later with no rebuild, as `spec.swapRetry` allows.
 
 Why: a routing service should not go down because new data is bad or a node is full.
 
@@ -65,7 +65,8 @@ Records: [proposal 0003](../proposals/0003-osrmdeployment-api.md),
 
 Status uses standard conditions. An `OSRMDeployment` splits "is it serving" (`Ready`) from "does it
 serve the right data" (`DatasetUpToDate`), so a pending upgrade never marks a healthy service as not
-ready. An `OSRMDataset` has `Ready` and `Finished`.
+ready. `Ready` means the serving state matches the spec, so it is also `True` at `replicas: 0`. An
+`OSRMDataset` has `Ready` and `Finished`.
 
 Record: [ADR-0001](../adr/0001-status-and-reconcile-conventions.md).
 
@@ -82,7 +83,7 @@ Records: [ADR-0004](../adr/0004-job-failure-semantics.md),
 
 The build disk, Job and snapshot are created once and never updated. A difference is reported, not
 fixed silently. The serving Deployment, Service, autoscaler and budget are kept in line with
-server-side apply on every pass. The operator checks who owns an object before it applies, and
+server-side apply on every pass that has a dataset to serve. The operator checks who owns an object before it applies, and
 reports a foreign object instead of taking it over. One narrow race remains: a foreign object
 created between that check and the apply is claimed. ADR-0011 records it as a known gap.
 
@@ -92,7 +93,8 @@ Records: [ADR-0008](../adr/0008-build-artifacts-write-once.md),
 ## Cleanup through owner references
 
 Every generated object is owned by the resource that made it. Deleting the resource deletes the
-rest. There are no finalizers. The build disk is deleted as soon as the snapshot is ready.
+rest. There are no finalizers. The build disk's deletion is requested as soon as the snapshot is ready;
+the disk is released once the compile pods are gone, about an hour later.
 
 Record: [ADR-0009](../adr/0009-lifecycle-and-cleanup.md).
 
@@ -106,16 +108,18 @@ Record: [ADR-0010](../adr/0010-exposure-stops-at-the-service.md).
 ## Secure and minimal by default
 
 Every pod the operator creates runs as non-root, with no capabilities and a read-only root
-filesystem. The manager gets only the permissions its code uses.
+filesystem. The manager gets only the permissions it needs: what its code calls, plus what Kubernetes
+requires for owner references and events.
 
 Records: [ADR-0005](../adr/0005-pod-security-baseline.md),
 [ADR-0006](../adr/0006-rbac-least-privilege.md).
 
 ## Slow autoscaling, kept data, cheap rollback
 
-- The autoscaler adds and removes at most one pod every 10 minutes, because a new pod restores a
-  disk and loads the data ([proposal 0006](../proposals/0006-production-config-surface.md)).
-- The last served dataset is kept, so a rollback needs no rebuild
+- As CPU load changes, the autoscaler adds and removes at most one pod every 10 minutes, because a
+  new pod restores a disk and loads the data ([proposal 0006](../proposals/0006-production-config-surface.md)).
+- The last served dataset is kept (`spec.history.limit`, 1 by default), so a rollback needs no
+  rebuild
   ([proposal 0008](../proposals/0008-dataset-history-rollback.md)).
 - `replicas: 0` stops the pods and keeps the served dataset and its history, because a rebuild can
   take hours

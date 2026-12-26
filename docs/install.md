@@ -11,7 +11,7 @@ The chart does not install the snapshot stack. The cluster needs these first:
 | --- | --- |
 | The VolumeSnapshot CRDs and the snapshot controller | The operator keeps each build as a VolumeSnapshot. Without the CRDs the manager cannot start. |
 | A CSI StorageClass that can take snapshots | Builds and serving disks use it. It must bind `WaitForFirstConsumer`. |
-| A VolumeSnapshotClass for that CSI driver | Snapshots are taken with it. The chart can create one for you. |
+| A VolumeSnapshotClass for that CSI driver, or `snapshotClass.create=true` | Snapshots are taken with it. If the cluster has none, the chart can create one ([below](#a-cluster-with-no-volumesnapshotclass)). |
 
 [Storage](concepts/storage.md#what-the-cluster-must-provide) explains each requirement.
 
@@ -63,7 +63,9 @@ The manager only gets the verbs its code calls
 The chart serves `/metrics` on port 8443 over HTTPS, behind Kubernetes authentication and
 authorization.
 
-- Bind the `metrics-reader` ClusterRole to the ServiceAccount of your Prometheus.
+- Bind the chart's metrics reader ClusterRole to the ServiceAccount of your Prometheus. Its name is
+  `<release>-osrm-operator-metrics-reader`, or `osrm-operator-metrics-reader` for the release name
+  used above (`kubectl get clusterrole | grep metrics-reader`).
 - Set `prometheus.enabled=true` to create a ServiceMonitor. It needs the prometheus-operator CRDs.
 
 The metrics are listed on [Metrics](operations/metrics.md).

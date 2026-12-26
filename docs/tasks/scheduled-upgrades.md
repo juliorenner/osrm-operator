@@ -54,10 +54,13 @@ The tracked date never goes back. A check that finds an older date changes nothi
 - Serving is not touched. The deployment keeps its current data.
 - `UpstreamTracking` turns `False` with reason `UpstreamCheckFailed`, and a warning event
   `UpstreamCheckFailed` is recorded.
-- The check is retried every 5 minutes, for up to one hour after the slot. Then it waits for the next
+- A network or server error is retried every 5 minutes, for up to one hour after the slot (or after
+  the first attempt, if that ran late). Then the check waits for the next slot.
+- When no dated extract exists in the 10-day window, there is no retry: the check waits for the next
   slot.
 - A new deployment with nothing to serve yet cannot start without a date. Its `Ready` condition is
-  `False UpstreamCheckFailed` until a check succeeds.
+  `False UpstreamCheckFailed` until a check succeeds. After the retries it waits for the next slot,
+  or, with no schedule, for an edit of the spec.
 
 ## Conditions
 
@@ -87,7 +90,8 @@ rollback should last, for example `for: 7d`.
 
 ## Things to know
 
-- At `replicas: 0` no check runs. A slot that came due at zero is checked on the scale-up.
-- A schedule only finds dates Geofabrik still keeps: daily extracts for about a week.
+- At `replicas: 0` no check runs. A slot that came due at zero is checked on the scale-up. The pods
+  start on the current dataset; a newer date then builds and swaps like any upgrade.
+- A check only looks at the last 10 days, and Geofabrik keeps daily extracts for about a week.
 - A daily schedule on a large region means a daily long build. Choose the schedule with the build
   time in mind.

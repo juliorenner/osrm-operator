@@ -29,7 +29,7 @@ newer date. See [Scheduled upgrades](scheduled-upgrades.md).
 | 1. Build | `False BuildingDataset` | A new `OSRMDataset` builds. The old pods serve. `READY` stays `True`. |
 | 2. Roll out | `False RollingOut` | The Deployment starts one new pod on the new snapshot, waits until it is ready, then replaces one old pod. It repeats until every pod is new. |
 | 3. Done | `True UpToDate` | `status.served` names the new dataset. `SERVING` shows the new date. |
-| 4. Clean up | `True UpToDate` | The previous dataset is kept for rollback. Older kept datasets beyond `spec.history.limit` are deleted. |
+| 4. Clean up | `True UpToDate` | The previous dataset is kept for rollback, up to `spec.history.limit` (1 by default; 0 keeps none). Older ones are deleted. |
 
 ```bash
 kubectl get osrmdeployment monaco -w    # SWAPREASON and SERVING change as it goes
@@ -48,7 +48,7 @@ kubectl get osrmdataset                 # the new build appears next to the serv
 ## If the new pods do not start
 
 If the rollout does not finish within the Deployment's progress deadline (45 minutes), the operator
-points the pods back at the old dataset and plans a retry. See
+points the pods back at the old dataset. It plans a retry while `spec.swapRetry.limit` allows one. See
 [When a swap fails](failed-swaps.md).
 
 ## How long it takes

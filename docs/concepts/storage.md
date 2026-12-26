@@ -30,7 +30,7 @@ flowchart LR
 
 | Disk | Created by | Lives until | Size |
 | --- | --- | --- | --- |
-| Build disk `<dataset>-build` | The OSRMDataset controller, before the compile Job | Deleted when the snapshot is ready or the build fails. Kubernetes frees it once the compile pods are gone: the operator deletes them one hour later. | `spec.storage.size` |
+| Build disk `<dataset>-build` | The OSRMDataset controller, before the compile Job | Deletion is requested when the snapshot is ready or the build fails. Kubernetes releases it once the compile pods are gone: the operator deletes them about one hour later, and a pod slow to terminate delays it further. | `spec.storage.size` |
 | VolumeSnapshot `<dataset>` | The OSRMDataset controller, after the compile Job | The `OSRMDataset` is deleted | The compiled data |
 | Serving disk, one per pod | Kubernetes, from the pod template ([generic ephemeral volume](https://kubernetes.io/docs/concepts/storage/ephemeral-volumes/#generic-ephemeral-volumes)) | Its pod is deleted | `spec.storage.size` |
 
@@ -49,7 +49,7 @@ flowchart LR
 | Scale down | The removed pods' disks are deleted with them. The snapshot stays. |
 | Dataset swap | The Deployment rolls one pod at a time (`maxSurge: 1`, `maxUnavailable: 0`). Each new pod restores a disk from the new snapshot. Each old pod's disk goes with the old pod. During the swap there is one extra pod, so one extra disk. |
 | Swap done | The old dataset and its snapshot are kept for rollback, up to `spec.history.limit`. Older ones are deleted. See [Roll back](../tasks/rollback.md). |
-| Scale to zero | All serving disks go. The served dataset and its snapshot stay. See [Scale to zero](../tasks/scale-to-zero.md). |
+| Scale to zero | All serving disks go. The served dataset and its snapshot stay. Datasets no longer needed are still cleaned up, as above zero. See [Scale to zero](../tasks/scale-to-zero.md). |
 | Delete the OSRMDeployment | Its datasets, their snapshots and the pods with their disks are deleted. |
 
 When a VolumeSnapshot is deleted, the copy stored by the cloud follows the `deletionPolicy` of its
@@ -114,7 +114,7 @@ reads the disk while it serves, so it needs a fast (SSD-class) disk from the sta
 | Serving disks | One per pod, each of `spec.storage.size`. Cost grows with the pod count. |
 | Extra disk during a swap or a rollout | One, while the surge pod runs. |
 | Build disk | One per build, while the build runs. |
-| Snapshots | One per kept dataset: the served one, up to `spec.history.limit` previous ones (default 1), and a new one while it builds. |
+| Snapshots | One per dataset that still exists: the served one, up to `spec.history.limit` previous ones (default 1), and the target while it builds, rolls out, or waits for a swap retry. |
 
 To keep fewer snapshots, set `spec.history.limit: 0`. Then a rollback needs a full rebuild.
 

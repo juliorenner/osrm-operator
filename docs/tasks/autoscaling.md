@@ -67,6 +67,9 @@ Without it, a drain may take every pod of the deployment together.
 | `minAvailable` must be below the pod count floor: `autoscaling.minReplicas` when autoscaling is set, otherwise `replicas` | A budget that demands every pod blocks node drains for good. |
 | `maxUnavailable` must not work out to zero pods | Same reason. |
 
+A percentage is rounded up to whole pods first. With a floor of 4 pods, `minAvailable: "80%"` means 4
+pods and is rejected; `"75%"` means 3 and is accepted.
+
 At `replicas: 0` with no autoscaling, any `minAvailable` is accepted until the count rises.
 
 The budget uses `unhealthyPodEvictionPolicy: AlwaysAllow`. A pod that is still loading its data is

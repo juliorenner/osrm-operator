@@ -21,7 +21,7 @@ spec:
     region: europe/monaco     # immutable
     profile: car              # immutable, default car
     backendVersion: v6.0.0    # required, "latest" is rejected
-    sourceDate: "260815"      # optional: unset follows upstream (see spec.upgrade)
+    sourceDate: "260815"      # optional pin; unset takes the newest upstream date (new ones only with spec.upgrade)
     algorithm: ch             # ch (default) or mld
   serving:                    # how to serve it
     replicas: 2               # default 1; 0 scales to zero
@@ -60,8 +60,9 @@ comments. Every field is in the [API reference](../reference/api.md#osrmdeployme
 | --- | --- |
 | `spec.dataset.region`, `spec.dataset.profile` | Rejected. One `OSRMDeployment` serves one region and profile. Create a new one. |
 | `spec.storage` | Rejected. Create a new `OSRMDeployment`. |
-| `spec.dataset.sourceDate`, `backendVersion`, `algorithm`, `job` | A new dataset builds while the old one serves. Then the pods swap to it. See [Upgrade a dataset](../tasks/upgrade-a-dataset.md). |
+| `spec.dataset.sourceDate`, `backendVersion`, `algorithm`, `job` | A new dataset builds while the old one serves. Then the pods swap to it. At `replicas: 0` the pod template moves to it once built, with no swap ([Scale to zero](../tasks/scale-to-zero.md)). See [Upgrade a dataset](../tasks/upgrade-a-dataset.md). |
 | `spec.serving.replicas` | The pod count changes. No rebuild. |
+| `spec.serving.autoscaling`, `disruptionBudget` | Only the autoscaler or the budget changes. No rollout. |
 | Other `spec.serving` fields | The serving Deployment rolls its pods in place. No rebuild and no dataset swap. Each new pod restores its disk again, so the rollout takes as long as a restore. |
 | `spec.upgrade`, `spec.history`, `spec.swapRetry` | No rebuild and no swap by themselves. |
 
@@ -84,7 +85,7 @@ There is no `Finished` condition: the resource reconciles for as long as it exis
 
 | Condition | Question it answers |
 | --- | --- |
-| `Ready` | Does the serving state match the spec? `True` while pods serve, even an older dataset during a swap. Also `True` at `replicas: 0`. |
+| `Ready` | Does the serving state match the spec? `True` while pods serve, even an older dataset during a swap. Also `True` at `replicas: 0` (reason `ScaledToZero`) once the operator's serving Deployment is at zero. |
 | `DatasetUpToDate` | Do the pods serve the dataset the spec asks for? `False` while a new dataset builds or rolls out, and after a failed swap. |
 | `UpstreamTracking` | Only with `spec.upgrade`. Is the scheduled upstream check healthy? |
 

@@ -25,8 +25,8 @@ and the message relays the dataset's reason.
     For `CompileJobFailed` it relays the Job's own reason, for example `BackoffLimitExceeded` or
     `DeadlineExceeded`.
 
-2. Read the compile logs. The Job is `<dataset>-compile`. Its pods are deleted one hour after the
-   dataset finishes, so read the logs soon:
+2. Read the compile logs. The Job is `<dataset>-compile`. The operator deletes its pods about one
+   hour after the dataset finishes, so read the logs soon:
 
     ```bash
     kubectl logs job/<dataset>-compile -c download   # the Geofabrik download
@@ -39,7 +39,7 @@ and the message relays the dataset's reason.
 
 | Reason | Cause | Fix |
 | --- | --- | --- |
-| `SourceNotFound` | Geofabrik has no extract for this region and date (HTTP 404). Daily extracts are kept about a week. | Use a date that exists, or check the region path on [download.geofabrik.de](https://download.geofabrik.de/). |
+| `SourceNotFound` | Geofabrik has no extract for this region and date (HTTP 404). Geofabrik keeps daily extracts about a week, first-of-month extracts a few months, and 1 January extracts for years. | Use a date that exists, or check the region path on [download.geofabrik.de](https://download.geofabrik.de/). |
 | `CompileOOMKilled` | The compile container hit its memory limit. | Raise `spec.dataset.job.resources.limits.memory` on the `OSRMDeployment`. |
 | `CompileJobFailed` | Retries ran out, or the 24-hour limit passed. | Read the logs. Check the node has enough memory and the disk is big enough. |
 | `SnapshotFailed` | The CSI driver could not take the snapshot. | `kubectl describe volumesnapshot <dataset>`. |
@@ -54,7 +54,7 @@ inspect it. A standalone `OSRMDataset` must be deleted and created again.
 | --- | --- |
 | `StorageClassNotFound` | Create the StorageClass, or recreate the resource with an existing one. |
 | `SnapshotAPIMissing` | Install the VolumeSnapshot CRDs and the snapshot controller. |
-| `SnapshotClassNotFound` | Create the VolumeSnapshotClass, set `snapshotClassName`, or mark a class as the default. The Helm chart can create one ([Install](../install.md#a-cluster-with-no-volumesnapshotclass)). |
+| `SnapshotClassNotFound` | Create the VolumeSnapshotClass the spec names, or, when `snapshotClassName` is empty, mark a class as the default. `spec.storage` is immutable, so naming another class means recreating the resource. The Helm chart can create one ([Install](../install.md#a-cluster-with-no-volumesnapshotclass)). |
 | `StorageClassMisconfigured` (on the OSRMDeployment) | Use a StorageClass with `volumeBindingMode: WaitForFirstConsumer`. `spec.storage` is immutable, so recreate the `OSRMDeployment`. |
 
 The operator checks these again every 5 minutes. No edit is needed once the cluster is fixed.
@@ -70,7 +70,8 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
 - **The pod is OOM-killed.** In `heap` mode `limits.memory` must be above the dataset's size in
   memory. Raise `spec.serving.resources.limits.memory`.
 - **The pod crash-loops right away.** A flag in `spec.serving.extraArgs` may be rejected by
-  `osrm-routed`. Read the serving Deployment's `Progressing` condition and the pod logs.
+  `osrm-routed`. Read the new pod's logs and events. The serving Deployment's `Progressing`
+  condition only shows that the rollout stalled.
 
 During a swap the old pods keep serving through all of this. If the new pods are not ready within
 45 minutes, the swap is reverted ([When a swap fails](../tasks/failed-swaps.md)).

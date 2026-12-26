@@ -60,10 +60,12 @@ jobs:
       - name: Check the API reference is up to date
         run: |
           make api-docs
-          git diff --exit-code docs/reference/api.md || {
+          # A deleted page comes back untracked, which git diff does not see.
+          if ! git ls-files --error-unmatch docs/reference/api.md >/dev/null ||
+            ! git diff --exit-code docs/reference/api.md; then
             echo "::error::docs/reference/api.md is out of date. Run 'make api-docs' and commit the result."
             exit 1
-          }
+          fi
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

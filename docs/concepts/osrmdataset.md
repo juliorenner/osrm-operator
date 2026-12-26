@@ -46,7 +46,7 @@ stateDiagram-v2
     [*] --> Compiling
     Compiling --> CreatingSnapshot: Job succeeded
     Compiling --> Failed: SourceNotFound, CompileOOMKilled or CompileJobFailed
-    CreatingSnapshot --> Succeeded: snapshot ready, build disk deleted
+    CreatingSnapshot --> Succeeded: snapshot ready, build disk deletion requested
     CreatingSnapshot --> Failed: SnapshotFailed
     Succeeded --> [*]
     Failed --> [*]
@@ -104,7 +104,7 @@ it is still the deployment's target.
 | No retry | An HTTP 404 on the download. An OOM kill against your own memory limit. |
 | Not counted | A pod evicted by a drain or a preemption does not count as a failure. |
 | Time limit | 24 hours (`activeDeadlineSeconds`). |
-| Kept | The Job stays 7 days after it ends. Its pods are deleted 1 hour after the dataset is finished. |
+| Kept | The Job stays 7 days after it ends. The operator deletes its pods 1 hour after the dataset is finished. The build disk is only released once they are gone, so it is usually billed for about that hour, longer if a pod is slow to terminate. |
 | Eviction | The pod has `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. |
 | Security | Runs as a non-root user, with all capabilities dropped and a read-only root filesystem ([ADR-0005](../adr/0005-pod-security-baseline.md)). |
 
