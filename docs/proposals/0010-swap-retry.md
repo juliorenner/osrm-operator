@@ -242,7 +242,7 @@ dataset the serving Deployment's template is applied with.
 | `TestDeployDeletedDeploymentCutsARetryShort` | retry under way, serving Deployment deleted | A (recreated) | | False `SwapRetryPending` (due) | retryStartTime cleared, attempts unchanged | none | watch |
 | `TestDeployKeepsASwapFailedThatNamesNoDataset` | `SwapFailed` from an older operator, no `datasetSwap` | A | True | False `SwapFailed` | B, attempts 0, next empty | none | 5m poll |
 
-Serving rows (`internal/serving/retry_test.go`): `TestDecideSwapRetries` (each branch of the rule
+Serving rows (`internal/serving/swap_retry_test.go`): `TestDecideSwapRetries` (each branch of the rule
 order, with the count each leaves), `TestNextDatasetSwapStatus` (the record, as a pure function),
 `TestReconcileRecordsTheRetryPlan` (the record and `RetryAfter` each pass leaves) and
 `TestReconcileConfirmsARetryTemplateUncached` (a lagging cache, a lost revert, a deleted Deployment).
