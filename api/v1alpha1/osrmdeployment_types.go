@@ -585,6 +585,7 @@ type OSRMDeploymentStatus struct {
 }
 
 // +kubebuilder:object:root=true
+// +kubebuilder:resource:shortName=osrmdeploy
 // +kubebuilder:subresource:status
 // The scale subresource is what lets an autoscaler — or `kubectl scale` — drive the
 // pod count through this resource instead of reaching past it to the Deployment.
