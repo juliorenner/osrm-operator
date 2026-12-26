@@ -1474,18 +1474,19 @@ spec:
                         type: object
                       startup:
                         description: |-
-                          Startup gives a new pod time to load the dataset. A pod that has not
-                          answered after failureThreshold checks, periodSeconds apart, is
-                          restarted, and a restart begins the load again from the start. So a
-                          window (periodSeconds times failureThreshold, or timeoutSeconds times
-                          failureThreshold when the timeout is longer) shorter than the load
-                          never succeeds: the old pods keep serving while the new pod restarts,
-                          until the rollout gives up. The rollout gives up the window plus 5
-                          minutes after it stops making progress, and a pod restart does not reset
-                          that time; the 5 minutes also cover the wait for a node and for the
-                          disk before the container starts. The window must be at most 24 hours.
-                          Defaults: periodSeconds 2, timeoutSeconds 1, failureThreshold 450, a
-                          15-minute window.
+                          Startup gives a new pod time to load the dataset. While it loads, each
+                          check fails at once, so the pod is restarted after periodSeconds times
+                          failureThreshold: the startup window. A longer timeoutSeconds only
+                          stretches checks that hang. A restart begins the load again, so a
+                          window shorter than the load never succeeds: the old pods keep serving
+                          while the new pod restarts, until the rollout gives up. The rollout
+                          gives up after the longer of periodSeconds and timeoutSeconds, times
+                          failureThreshold, plus 5 minutes without progress. Each pod that
+                          becomes available starts that time again; a pod restart does not. The
+                          5 minutes also cover the wait for a node and for the disk before the
+                          container starts. The longer of periodSeconds and timeoutSeconds, times
+                          failureThreshold, must be at most 24 hours. Defaults: periodSeconds 2,
+                          timeoutSeconds 1, failureThreshold 450, a 15-minute window.
                         properties:
                           failureThreshold:
                             description: |-
@@ -1510,17 +1511,14 @@ spec:
                             minimum: 1
                             type: integer
                         type: object
+                        x-kubernetes-validations:
+                        - message: the longer of periodSeconds and timeoutSeconds,
+                            times failureThreshold, must be at most 86400 (24 hours)
+                          rule: '[has(self.periodSeconds) ? self.periodSeconds : 2,
+                            has(self.timeoutSeconds) ? self.timeoutSeconds : 1].max()
+                            * (has(self.failureThreshold) ? self.failureThreshold
+                            : 450) <= 86400'
                     type: object
-                    x-kubernetes-validations:
-                    - message: 'spec.serving.probes.startup: the longer of periodSeconds
-                        and timeoutSeconds, times failureThreshold, must be at most
-                        86400 (24 hours)'
-                      rule: '!has(self.startup) || ((has(self.startup.periodSeconds)
-                        ? self.startup.periodSeconds : 2) > (has(self.startup.timeoutSeconds)
-                        ? self.startup.timeoutSeconds : 1) ? (has(self.startup.periodSeconds)
-                        ? self.startup.periodSeconds : 2) : (has(self.startup.timeoutSeconds)
-                        ? self.startup.timeoutSeconds : 1)) * (has(self.startup.failureThreshold)
-                        ? self.startup.failureThreshold : 450) <= 86400'
                   replicas:
                     default: 1
                     description: |-

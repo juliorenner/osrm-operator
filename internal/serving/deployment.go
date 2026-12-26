@@ -23,9 +23,15 @@ const (
 	// below the startup window, so every healthy dataset swap would be stamped
 	// ProgressDeadlineExceeded mid-rollout. The margin absorbs pod scheduling,
 	// snapshot-restore provisioning, and image pull: the time before the startup
-	// probe even begins counting. See servingProgressDeadlineSeconds.
+	// probe even begins counting.
 	servingProgressDeadlineMarginSeconds int32 = 300
 )
+
+// servingProgressDeadlineSeconds takes the longest the startup checks can run, so a
+// slow but healthy load is never cut short by the deadline.
+func servingProgressDeadlineSeconds(probes osrmv1alpha1.ServingProbesSpec) int32 {
+	return longestStartupWindowSeconds(startupProbeTiming(probes)) + servingProgressDeadlineMarginSeconds
+}
 
 func (k *k8sHandler) getDeployment(ctx context.Context, key client.ObjectKey) (*appsv1.Deployment, bool, error) {
 	return getDeploymentFrom(ctx, k.client, key)

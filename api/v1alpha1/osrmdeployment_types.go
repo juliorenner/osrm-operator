@@ -311,26 +311,23 @@ type ServingSpec struct {
 // dataset is loaded; only their timing can be set. An edit that changes a
 // resulting value rolls every serving pod, and each new pod loads the dataset
 // again; it never rebuilds or swaps the dataset.
-//
-// The rule's numbers are the startup defaults (period 2, timeout 1, threshold
-// 450): a rule on this type cannot read the operator's defaults, and the product
-// it bounds is the startup window, which also sets the rollout deadline. A check
-// that times out takes its timeout, not its period, so the longer of the two
-// counts.
-// +kubebuilder:validation:XValidation:rule="!has(self.startup) || ((has(self.startup.periodSeconds) ? self.startup.periodSeconds : 2) > (has(self.startup.timeoutSeconds) ? self.startup.timeoutSeconds : 1) ? (has(self.startup.periodSeconds) ? self.startup.periodSeconds : 2) : (has(self.startup.timeoutSeconds) ? self.startup.timeoutSeconds : 1)) * (has(self.startup.failureThreshold) ? self.startup.failureThreshold : 450) <= 86400",message="spec.serving.probes.startup: the longer of periodSeconds and timeoutSeconds, times failureThreshold, must be at most 86400 (24 hours)"
 type ServingProbesSpec struct {
-	// Startup gives a new pod time to load the dataset. A pod that has not
-	// answered after failureThreshold checks, periodSeconds apart, is
-	// restarted, and a restart begins the load again from the start. So a
-	// window (periodSeconds times failureThreshold, or timeoutSeconds times
-	// failureThreshold when the timeout is longer) shorter than the load
-	// never succeeds: the old pods keep serving while the new pod restarts,
-	// until the rollout gives up. The rollout gives up the window plus 5
-	// minutes after it stops making progress, and a pod restart does not reset
-	// that time; the 5 minutes also cover the wait for a node and for the
-	// disk before the container starts. The window must be at most 24 hours.
-	// Defaults: periodSeconds 2, timeoutSeconds 1, failureThreshold 450, a
-	// 15-minute window.
+	// The rule repeats the startup defaults: a CEL rule cannot read the operator's.
+	// +kubebuilder:validation:XValidation:rule="[has(self.periodSeconds) ? self.periodSeconds : 2, has(self.timeoutSeconds) ? self.timeoutSeconds : 1].max() * (has(self.failureThreshold) ? self.failureThreshold : 450) <= 86400",message="the longer of periodSeconds and timeoutSeconds, times failureThreshold, must be at most 86400 (24 hours)"
+
+	// Startup gives a new pod time to load the dataset. While it loads, each
+	// check fails at once, so the pod is restarted after periodSeconds times
+	// failureThreshold: the startup window. A longer timeoutSeconds only
+	// stretches checks that hang. A restart begins the load again, so a
+	// window shorter than the load never succeeds: the old pods keep serving
+	// while the new pod restarts, until the rollout gives up. The rollout
+	// gives up after the longer of periodSeconds and timeoutSeconds, times
+	// failureThreshold, plus 5 minutes without progress. Each pod that
+	// becomes available starts that time again; a pod restart does not. The
+	// 5 minutes also cover the wait for a node and for the disk before the
+	// container starts. The longer of periodSeconds and timeoutSeconds, times
+	// failureThreshold, must be at most 24 hours. Defaults: periodSeconds 2,
+	// timeoutSeconds 1, failureThreshold 450, a 15-minute window.
 	// +optional
 	Startup *ServingProbeSpec `json:"startup,omitempty"`
 

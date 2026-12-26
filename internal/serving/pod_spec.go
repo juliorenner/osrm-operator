@@ -204,9 +204,9 @@ func servingContainer(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.Serving
 			WithName(dataVolumeName).
 			WithMountPath(dataMountPath).
 			WithReadOnly(true)).
-		WithStartupProbe(probe(startupProbeTimings(serving.Probes))).
-		WithLivenessProbe(probe(livenessProbeTimings(serving.Probes))).
-		WithReadinessProbe(probe(readinessProbeTimings(serving.Probes)))
+		WithStartupProbe(probe(startupProbeTiming(serving.Probes))).
+		WithLivenessProbe(probe(livenessProbeTiming(serving.Probes))).
+		WithReadinessProbe(probe(readinessProbeTiming(serving.Probes)))
 }
 
 // servingCommand is the osrm-routed command line. The algorithm comes from the
@@ -235,14 +235,14 @@ func servingCommand(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.ServingSp
 
 // probe returns an HTTP probe against osrm-routed's health endpoint: a trivial
 // nearest query that only answers once the dataset is loaded.
-func probe(timings probeTimings) *corev1ac.ProbeApplyConfiguration {
+func probe(timing probeTiming) *corev1ac.ProbeApplyConfiguration {
 	return corev1ac.Probe().
 		WithHTTPGet(corev1ac.HTTPGetAction().
 			WithPath(healthzPath).
 			WithPort(intstr.FromInt32(servingPort))).
-		WithPeriodSeconds(timings.periodSeconds).
-		WithTimeoutSeconds(timings.timeoutSeconds).
-		WithFailureThreshold(timings.failureThreshold)
+		WithPeriodSeconds(timing.periodSeconds).
+		WithTimeoutSeconds(timing.timeoutSeconds).
+		WithFailureThreshold(timing.failureThreshold)
 }
 
 // podSecurityContext runs the serving pods as a fixed non-root identity (the
