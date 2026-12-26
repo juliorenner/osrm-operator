@@ -208,15 +208,19 @@ There is no dated index: `index-v1.json` carries no dates, `-latest.osm.pbf` red
 mirror host with no date for large regions, and `state.txt` trails the filename date.
 
 The resolver sends `HEAD` requests for the dated file from today in UTC back ten days and takes
-the first `200`. A `404` continues. Any other status, a redirect, or a transport error fails the
-check. Ten probes always cover the one-week daily window. Requests carry a descriptive
+the first `200`. A `404` continues. A transport error, a timeout, a `5xx` or a `429` is asked
+again for the same day, up to three attempts two seconds apart, inside the check's budget; if the
+day still fails, the check fails. Any other status, or a redirect to another file, fails the check
+at once. Ten probes always cover the one-week daily window. Requests carry a descriptive
 `User-Agent`, a ten-second timeout each, and a two-minute budget per check.
 
 Geofabrik's `robots.txt` disallows crawlers on `*.osm.pbf`. Bounded `HEAD` requests with an
-identifying `User-Agent` are the documented divergence. A check sends at most ten; a failed check
-retries every five minutes for one hour, so a day with an outage can reach 130 requests per
-deployment. A missing file waits for the next slot, and a schedule cannot fire more than once a
-day, not even on a day whose daylight-saving change repeats an hour.
+identifying `User-Agent` are the documented divergence. A check sends at most thirty: ten
+probes, each tried at most three times. A failed check retries every five minutes for one hour,
+so a day with an outage can reach 390 requests per deployment; an upstream that is simply down
+fails the first day three times per check, 39 requests. A missing file waits for the next
+slot, and a schedule cannot fire more than once a day, not even on a day whose daylight-saving
+change repeats an hour.
 
 The manager makes its first outbound HTTPS call with this proposal. On clusters with default-deny
 egress the operator namespace needs TCP 443 to `download.geofabrik.de` plus DNS, or tracking
