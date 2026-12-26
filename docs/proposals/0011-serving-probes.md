@@ -112,7 +112,8 @@ Why these bounds:
   period (checked on the API server), so the operator does not invent a rule. Instead the window
   counts the longer of the two: the kubelet runs the next check only once the last one ended, so a
   check that times out takes its timeout. With a timeout above the period, the deadline grows with
-  it, and the rollout is not given up on before the threshold can be reached.
+  it. The deadline still counts from the rollout's start, so the fixed 5-minute margin is all the
+  time it leaves for the wait for a node, the disk and the image.
 
 Why defaults in code and not in the schema: one struct type serves three probes with three default
 sets, and a schema default on a nested optional object does not apply when its parent is absent.
