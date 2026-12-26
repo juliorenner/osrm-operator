@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -145,22 +144,13 @@ func servedDatasetReplaced(before, after *osrmv1alpha1.OSRMDeployment) bool {
 	return previous != "" && current != "" && previous != current
 }
 
-// swapFailedThisPass is true when this pass gave a swap up: status names a failed dataset
-// it did not name before. A failed swap that outlives a missing prerequisite keeps its name,
-// and an upgraded operator naming the dataset of a SwapFailed it found already recorded
-// reverted nothing, so neither counts.
+// swapFailedThisPass is true when this pass saw an attempt of a swap fail: every failed
+// attempt, the first and each failed retry, stamps status.datasetSwap.lastFailureTime. A
+// held failed swap, a retry that starts or is cut short, a scale event or a restart
+// keep that time, and a failed swap recorded before the time existed has none, so
+// none of them counts.
 func swapFailedThisPass(before, after *osrmv1alpha1.OSRMDeployment) bool {
-	failed := after.Status.DatasetSwap.FailedDataset
-	return failed != "" && failed != before.Status.DatasetSwap.FailedDataset &&
-		datasetUpToDateReason(before) != osrmv1alpha1.DeployReasonSwapFailed
-}
-
-func datasetUpToDateReason(dep *osrmv1alpha1.OSRMDeployment) osrmv1alpha1.OSRMDeploymentConditionReason {
-	condition := meta.FindStatusCondition(dep.Status.Conditions, string(osrmv1alpha1.DeployConditionDatasetUpToDate))
-	if condition == nil {
-		return ""
-	}
-	return osrmv1alpha1.OSRMDeploymentConditionReason(condition.Reason)
+	return timeMovedForward(before.Status.DatasetSwap.LastFailureTime, after.Status.DatasetSwap.LastFailureTime)
 }
 
 // timeMovedForward is true when after is set and later than before, or before was unset.

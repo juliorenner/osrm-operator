@@ -28,10 +28,13 @@ const (
 
 type k8sHandler struct {
 	client client.Client
+	// uncached reads past the informer cache, for the one read a stale answer would
+	// miscount: whether a retry's template is really off the target.
+	uncached client.Reader
 }
 
-func newK8sHandler(c client.Client) *k8sHandler {
-	return &k8sHandler{client: c}
+func newK8sHandler(c client.Client, uncached client.Reader) *k8sHandler {
+	return &k8sHandler{client: c, uncached: uncached}
 }
 
 // getIfExists reads the object at key into obj and reports whether it is there, a

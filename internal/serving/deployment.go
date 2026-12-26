@@ -34,6 +34,11 @@ func (k *k8sHandler) getDeployment(ctx context.Context, key client.ObjectKey) (*
 	return getDeploymentFrom(ctx, k.client, key)
 }
 
+func (k *k8sHandler) getDeploymentUncached(ctx context.Context,
+	key client.ObjectKey) (*appsv1.Deployment, bool, error) {
+	return getDeploymentFrom(ctx, k.uncached, key)
+}
+
 func getDeploymentFrom(ctx context.Context, r client.Reader,
 	key client.ObjectKey) (*appsv1.Deployment, bool, error) {
 	deploy := &appsv1.Deployment{}

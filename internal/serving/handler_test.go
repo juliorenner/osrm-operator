@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	autoscalingv2ac "k8s.io/client-go/applyconfigurations/autoscaling/v2"
 	policyv1ac "k8s.io/client-go/applyconfigurations/policy/v1"
+	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -29,14 +30,14 @@ import (
 func setup(t *testing.T, objs ...client.Object) *ServingHandler {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).Build()
-	return New(c)
+	return New(c, c, clocktesting.NewFakeClock(testNow))
 }
 
 func setupWithInterceptor(t *testing.T, fns interceptor.Funcs, objs ...client.Object) *ServingHandler {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(objs...).
 		WithInterceptorFuncs(fns).Build()
-	return New(c)
+	return New(c, c, clocktesting.NewFakeClock(testNow))
 }
 
 // reconcileServing runs the apply step the way Reconcile does: read the live serving
@@ -288,7 +289,7 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 	// objects unless WithReturnManagedFields is set.
 	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(dep, ds).
 		WithReturnManagedFields().Build()
-	h := New(c)
+	h := New(c, c, clocktesting.NewFakeClock(testNow))
 
 	key := client.ObjectKey{Name: GetServingName(dep), Namespace: dep.Namespace}
 	get := func() *appsv1.Deployment {
@@ -548,7 +549,7 @@ func TestReconcileRacedForeignDeploymentNotAdopted(t *testing.T) {
 		t.Fatalf("seeding foreign deployment: %v", err)
 	}
 
-	h := New(c)
+	h := New(c, c, clocktesting.NewFakeClock(testNow))
 	if _, err := reconcileServing(ctx, t, h, dep, ds); err == nil {
 		t.Fatal("reconcile must fail when a foreign object raced in; unforced apply should conflict, not adopt")
 	}

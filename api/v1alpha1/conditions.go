@@ -135,10 +135,15 @@ const (
 	DeployReasonTargetDatasetFailed OSRMDeploymentConditionReason = "TargetDatasetFailed"
 
 	// DeployReasonSwapFailed marks a swap rollout the Deployment controller gave up
-	// on: the serving pods were pointed back at the dataset they were already
-	// serving. The failed swap it reports outlives the condition: while
-	// status.datasetSwap.failedDataset names the current target, the swap is not attempted again.
+	// on, with no retry left (spec.swapRetry): the serving pods were pointed back at
+	// the dataset they were already serving. The failed swap it reports outlives the
+	// condition: while status.datasetSwap.failedDataset names the current target, the
+	// swap is not tried again. Alert on this reason.
 	DeployReasonSwapFailed OSRMDeploymentConditionReason = "SwapFailed"
+
+	// DeployReasonSwapRetryPending is SwapFailed with a retry still planned:
+	// status.datasetSwap.nextRetryTime says when.
+	DeployReasonSwapRetryPending OSRMDeploymentConditionReason = "SwapRetryPending"
 
 	// DeployReasonScaledToZero is the Ready reason once spec.serving.replicas is 0
 	// and the serving Deployment is applied at 0: True, since no pod serves, as

@@ -3,6 +3,7 @@ package serving
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -13,6 +14,9 @@ import (
 	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 )
+
+// testNow is the fixed time every serving test's clock reads.
+var testNow = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 
 // testRegion carries a Geofabrik continent prefix so tests exercise the leaf strip.
 const testRegion = "europe/croatia"

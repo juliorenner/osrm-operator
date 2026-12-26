@@ -72,13 +72,43 @@ flowchart LR
 ### When a swap fails
 
 If the new pods never become ready, the rollout times out and the pods go back to the old dataset.
-`DATASETUPTODATE` reads `SwapFailed`, and `status.datasetSwap.failedDataset` names the failed dataset. It is
-not tried again while it stays the target, whatever the replica count.
+`status.datasetSwap` names the failed dataset and counts the failed attempts. The operator then retries the
+same built dataset, with no rebuild:
 
-| To move on | Do this |
+```yaml
+spec:
+  swapRetry:
+    limit: 3      # retries after the first attempt; 0 turns retries off (default 3, at most 10)
+    interval: 6h  # wait after each failed attempt (default 6h, from 1m to 168h)
+```
+
+| State | `DATASETUPTODATE` reason | Message |
+| --- | --- | --- |
+| Waiting for a retry | `SwapRetryPending` | `… Retry 2 of 3 at 2026-12-25T18:00:00Z.` |
+| A retry rolls out | `RollingOut` | `Retrying the swap to dataset "…" (retry 2 of 3)` |
+| No retry left | `SwapFailed` | `… given up on after 4 attempts (…)` |
+
+- **A retry starts only while pods serve the old dataset and are all available.** At zero replicas a
+  due retry waits for the scale-up and starts after it; the timer does not restart.
+- **Nothing else retries early or resets the count:** not a replica change, an autoscaler write, a
+  serving edit or an operator restart. Everything the retry needs is in `status.datasetSwap`.
+- **A new target drops the retries:** a `spec.dataset` edit, or a newer date on a tracking
+  deployment. Its own failure starts the count again.
+- **The failed swap is held** while the dataset stays the target: `status.datasetSwap` keeps it,
+  and `DATASETUPTODATE` reads `SwapFailed`, or a missing prerequisite's own reason meanwhile.
+
+| To do this | Do this |
 | --- | --- |
-| Retry the same dataset | Fix the cause, then delete that OSRMDataset while pods are running. It is rebuilt (a full compile) and swapped to. At zero the rebuilt dataset would start every pod with nothing to fall back to |
+| Turn retries off | `spec.swapRetry.limit: 0`. The first failure is `SwapFailed` |
+| Retry by hand, no rebuild | Fix the cause, then raise `spec.swapRetry.limit` to at least `status.datasetSwap.attempts`. The retry is due `interval` after the last failure, so at once if that time has passed |
+| Retry with a rebuild | Fix the cause, then delete that OSRMDataset while pods are running. It is rebuilt (a full compile) and swapped to. At zero the rebuilt dataset would start every pod with nothing to fall back to |
 | Go to another dataset | Change `spec.dataset`, or wait for a newer date on a tracking deployment |
+
+**What to alert on:** `osrm_deployment_condition{type="DatasetUpToDate",reason="SwapFailed"} == 1`,
+a swap with no retry left. `SwapRetryPending` heals on its own; graph
+`increase(osrm_deployment_swaps_total{result="reverted"}[1d])` to see each failed attempt.
+
+See [proposal 0010](./docs/proposals/0010-swap-retry.md) and [runbook 4j](./docs/local-testing.md).
 
 ## Rollback
 
@@ -134,7 +164,7 @@ kubectl scale osrmdeployment monaco --replicas=2   # serves the kept dataset aga
 | Status at zero | `READY=True`, `REASON=ScaledToZero`, `REPLICAS=0`, as soon as the serving Deployment is at 0 (the last pods may still be stopping). A serving Deployment the operator does not own still gives `READY=False DeploymentConflict`. The other conditions are computed as usual |
 | Build already running | Finishes, and the pod template moves to it at zero. The scale-up starts its pods on it |
 | Dataset edit at zero (`sourceDate`, `backendVersion`, `algorithm`) | Builds at once, and the pod template moves to the new dataset at zero. `DATASETUPTODATE` reads `True UpToDate` once it is built, since the template matches the spec. `SERVING` keeps the old date, the last one pods ran, until the scale-up, whose pods start on the new dataset. If the new dataset does not start, no pod serves until you change the spec back. The old served dataset is kept until that rollout completes, then the history limit applies. A second edit at zero deletes the first edit's dataset once the second is built |
-| Scaled to zero after a failed dataset swap | The swap stays given up on: the template stays on the served dataset, and the scale-up starts the pods on it. See [When a swap fails](#when-a-swap-fails) |
+| Scaled to zero after a failed dataset swap | The template stays on the served dataset, and the scale-up starts the pods on it. A pending retry waits for the scale-up; a retry under way is cut short and not counted. See [When a swap fails](#when-a-swap-fails) |
 | New deployment created at 0 | Builds its first dataset, then waits at 0. It serves once you scale it up |
 | Upstream schedule (`spec.upgrade`, no pinned `sourceDate`) | No check at zero. A slot that came due at zero is checked on the scale-up |
 | Autoscaler, budget, Service | Applied as usual. The autoscaler stops at 0 and resumes once you scale up by hand |
