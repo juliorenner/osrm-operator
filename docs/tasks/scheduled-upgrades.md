@@ -38,6 +38,8 @@ spec:
 1. It asks Geofabrik for dated extracts of the region, newest first: 10 dates, today (UTC) and the
    9 days before. The first date whose extract exists wins.
    - An HTTP 404 means that date has no extract. The check moves on to the day before.
+   - A redirect (301, 302, 303, 307 or 308) to a file with the same dated name means the extract
+     exists. A redirect to another name fails the check.
    - A timeout, a network error, a 5xx or a 429 is asked again for the same date: up to 3 attempts,
      2 seconds apart. If the date still fails, the check fails. This retry is on `main` and comes
      with the next release. In `v0.4.0` the first such answer fails the check.
