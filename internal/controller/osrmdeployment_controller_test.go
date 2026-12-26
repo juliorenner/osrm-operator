@@ -4232,6 +4232,83 @@ var _ = Describe("OSRMDeployment Controller", func() {
 	})
 })
 
+// An operator from before the probe fields wrote the startup probe as 2 s x 1200 with
+// no timeoutSeconds, which the API server stores as its default of 1. Pinning
+// startup.failureThreshold to 1200 before the upgrade must then leave the serving
+// Deployment's spec as it is, so no serving pod rolls. Only a real API server
+// defaults the missing timeout, so this runs on envtest.
+var _ = Describe("OSRMDeployment Controller", func() {
+	Context("Operator upgrade over a serving Deployment from before the probe fields", func() {
+		// The operator's frozen server-side-apply field manager (ADR-0011).
+		const servingFieldManager = "osrm-operator-serving"
+
+		// applyOldShapeTemplate applies the serving Deployment the way the operator
+		// before the probe fields did: startup threshold 1200 and no timeoutSeconds.
+		applyOldShapeTemplate := func(dep *osrmv1alpha1.OSRMDeployment) {
+			ds := &osrmv1alpha1.OSRMDataset{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(builtDataset(dep)), ds)).To(Succeed())
+			old := dep.DeepCopy()
+			old.Spec.Serving.Probes = osrmv1alpha1.ServingProbesSpec{}
+			payload, err := serving.BuildServingDeployment(old, ds)
+			Expect(err).NotTo(HaveOccurred())
+			startup := payload.Spec.Template.Spec.Containers[0].StartupProbe
+			startup.WithFailureThreshold(1200).TimeoutSeconds = nil
+			payload.Spec.WithProgressDeadlineSeconds(2700)
+			Expect(k8sClient.Apply(ctx, payload, client.FieldOwner(servingFieldManager),
+				client.ForceOwnership)).To(Succeed())
+		}
+
+		servingDeploymentOf := func(dep *osrmv1alpha1.OSRMDeployment) *appsv1.Deployment {
+			live := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{
+				Name: serving.GetServingName(dep), Namespace: dep.Namespace}, live)).To(Succeed())
+			return live
+		}
+
+		for _, row := range []struct {
+			name          string
+			startup       *osrmv1alpha1.ServingProbeSpec
+			wantThreshold int32
+			wantRoll      bool
+		}{
+			{name: "the startup threshold pinned to 1200: the spec does not move",
+				startup:       &osrmv1alpha1.ServingProbeSpec{FailureThreshold: ptr.To[int32](1200)},
+				wantThreshold: 1200},
+			{name: "the startup default: the template changes, so the pods roll",
+				wantThreshold: 450, wantRoll: true},
+		} {
+			It("should reconcile a serving Deployment with "+row.name, func() {
+				name := "upgrade-pinned"
+				if row.startup == nil {
+					name = "upgrade-default"
+				}
+				deployment := newDeployment(name)
+				deployment.Spec.Storage.StorageClassName = name + "-sc"
+				deployment.Spec.Serving.Probes.Startup = row.startup
+				seedServableDeployment(deployment)
+				applyOldShapeTemplate(deployment)
+				before := servingDeploymentOf(deployment)
+				Expect(before.Spec.Template.Spec.Containers[0].StartupProbe.TimeoutSeconds).To(Equal(int32(1)),
+					"the API server defaults the missing timeout")
+
+				_, err := newEnvtestDeployReconciler().Reconcile(ctx, reconcile.Request{
+					NamespacedName: client.ObjectKeyFromObject(deployment),
+				})
+				Expect(err).NotTo(HaveOccurred())
+
+				after := servingDeploymentOf(deployment)
+				if row.wantRoll {
+					Expect(after.Generation).To(BeNumerically(">", before.Generation))
+				} else {
+					Expect(after.Generation).To(Equal(before.Generation))
+				}
+				Expect(after.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold).To(
+					Equal(row.wantThreshold))
+			})
+		}
+	})
+})
+
 // Recovering an owned autoscaler someone deleted is the one behaviour that cannot be
 // tested by calling Reconcile: it is the watch that has to notice, so this spec runs a
 // real manager against the API server. A pinned deployment's steady state requeues

@@ -228,52 +228,82 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				{"timeoutSeconds", func(p *osrmv1alpha1.ServingProbeSpec, v int32) { p.TimeoutSeconds = &v }, 1, 300},
 				{"failureThreshold", func(p *osrmv1alpha1.ServingProbeSpec, v int32) { p.FailureThreshold = &v }, 1, 43200},
 			}
-			for _, f := range fields {
-				for _, value := range []int32{f.min - 1, f.max + 1} {
-					deployment := newDeployment(fmt.Sprintf("bad-probe-%s-%d", strings.ToLower(f.name), value))
-					deployment.Spec.Serving.Probes.Liveness = &osrmv1alpha1.ServingProbeSpec{}
-					f.set(deployment.Spec.Serving.Probes.Liveness, value)
-					err := k8sClient.Create(ctx, deployment)
-					Expect(err).To(HaveOccurred(), "%s %d", f.name, value)
-					Expect(err.Error()).To(ContainSubstring("spec.serving.probes.liveness." + f.name))
-				}
-				for _, value := range []int32{f.min, f.max} {
-					deployment := newDeployment(fmt.Sprintf("probe-%s-%d", strings.ToLower(f.name), value))
-					deployment.Spec.Serving.Probes.Readiness = &osrmv1alpha1.ServingProbeSpec{}
-					f.set(deployment.Spec.Serving.Probes.Readiness, value)
-					Expect(k8sClient.Create(ctx, deployment)).To(Succeed(), "%s %d", f.name, value)
-					Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			// Readiness and liveness: the startup probe has its own 24-hour rule below.
+			probes := []struct {
+				name string
+				of   func(d *osrmv1alpha1.OSRMDeployment) **osrmv1alpha1.ServingProbeSpec
+			}{
+				{"readiness", func(d *osrmv1alpha1.OSRMDeployment) **osrmv1alpha1.ServingProbeSpec {
+					return &d.Spec.Serving.Probes.Readiness
+				}},
+				{"liveness", func(d *osrmv1alpha1.OSRMDeployment) **osrmv1alpha1.ServingProbeSpec {
+					return &d.Spec.Serving.Probes.Liveness
+				}},
+			}
+			for _, probe := range probes {
+				for _, f := range fields {
+					for _, row := range []struct {
+						value    int32
+						accepted bool
+					}{{f.min - 1, false}, {f.min, true}, {f.max, true}, {f.max + 1, false}} {
+						deployment := newDeployment(fmt.Sprintf("probe-%s-%s-%d",
+							probe.name, strings.ToLower(f.name), row.value))
+						spec := &osrmv1alpha1.ServingProbeSpec{}
+						f.set(spec, row.value)
+						*probe.of(deployment) = spec
+						err := k8sClient.Create(ctx, deployment)
+						if row.accepted {
+							Expect(err).NotTo(HaveOccurred(), "%s.%s %d", probe.name, f.name, row.value)
+							Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+							continue
+						}
+						Expect(err).To(HaveOccurred(), "%s.%s %d", probe.name, f.name, row.value)
+						Expect(err.Error()).To(ContainSubstring(
+							"spec.serving.probes." + probe.name + "." + f.name))
+					}
 				}
 			}
 		})
 
-		It("should bound the startup window to 24 hours, counting an unset field as its default", func() {
-			// The rule repeats the startup defaults (period 2, threshold 450); these rows
-			// fail if the rule and the operator's defaults disagree.
-			for i, startup := range []osrmv1alpha1.ServingProbeSpec{
-				{FailureThreshold: ptr.To[int32](43201)},                                  // 2 x 43201
-				{PeriodSeconds: ptr.To[int32](300)},                                       // 300 x 450
-				{PeriodSeconds: ptr.To[int32](60), FailureThreshold: ptr.To[int32](1441)}, // 86460
-				{TimeoutSeconds: ptr.To[int32](200)},                                      // 200 x 450
-			} {
-				deployment := newDeployment(fmt.Sprintf("bad-startup-window-%d", i))
-				deployment.Spec.Serving.Probes.Startup = &startup
-				err := k8sClient.Create(ctx, deployment)
-				Expect(err).To(HaveOccurred(), "startup %+v", startup)
-				Expect(err.Error()).To(ContainSubstring(
-					"spec.serving.probes.startup: the longer of periodSeconds and timeoutSeconds, times failureThreshold, must be at most 86400"))
-			}
-			for i, startup := range []osrmv1alpha1.ServingProbeSpec{
-				{FailureThreshold: ptr.To[int32](43200)},                                  // 2 x 43200
-				{PeriodSeconds: ptr.To[int32](192)},                                       // 192 x 450
-				{PeriodSeconds: ptr.To[int32](60), FailureThreshold: ptr.To[int32](1440)}, // 86400
-				{TimeoutSeconds: ptr.To[int32](192)},                                      // 192 x 450
+		It("should bound the startup checks to 24 hours, counting an unset field as its default", func() {
+			// The defaults counted here are pinned to the operator's by
+			// TestStartupWindowRuleRepeatsTheDefaults in internal/serving.
+			for i, row := range []struct {
+				startup  *osrmv1alpha1.ServingProbeSpec
+				accepted bool
+			}{
+				{&osrmv1alpha1.ServingProbeSpec{FailureThreshold: ptr.To[int32](43200)}, true},  // 2 x 43200
+				{&osrmv1alpha1.ServingProbeSpec{FailureThreshold: ptr.To[int32](43201)}, false}, // 2 x 43201
+				{&osrmv1alpha1.ServingProbeSpec{PeriodSeconds: ptr.To[int32](192)}, true},       // 192 x 450
+				{&osrmv1alpha1.ServingProbeSpec{PeriodSeconds: ptr.To[int32](193)}, false},      // 193 x 450
+				{&osrmv1alpha1.ServingProbeSpec{TimeoutSeconds: ptr.To[int32](192)}, true},      // 192 x 450
+				{&osrmv1alpha1.ServingProbeSpec{TimeoutSeconds: ptr.To[int32](193)}, false},     // 193 x 450
+				{&osrmv1alpha1.ServingProbeSpec{PeriodSeconds: ptr.To[int32](60),
+					FailureThreshold: ptr.To[int32](1440)}, true}, // 86400
+				{&osrmv1alpha1.ServingProbeSpec{PeriodSeconds: ptr.To[int32](60),
+					FailureThreshold: ptr.To[int32](1441)}, false}, // 86460
+				{&osrmv1alpha1.ServingProbeSpec{}, true}, // 2 x 450
 			} {
 				deployment := newDeployment(fmt.Sprintf("startup-window-%d", i))
-				deployment.Spec.Serving.Probes.Startup = &startup
-				Expect(k8sClient.Create(ctx, deployment)).To(Succeed(), "startup %+v", startup)
-				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+				deployment.Spec.Serving.Probes.Startup = row.startup
+				err := k8sClient.Create(ctx, deployment)
+				if row.accepted {
+					Expect(err).NotTo(HaveOccurred(), "startup %+v", *row.startup)
+					Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+					continue
+				}
+				Expect(err).To(HaveOccurred(), "startup %+v", *row.startup)
+				Expect(err.Error()).To(ContainSubstring("spec.serving.probes.startup: Invalid value"))
+				Expect(err.Error()).To(ContainSubstring(
+					"the longer of periodSeconds and timeoutSeconds, times failureThreshold, must be at most 86400"))
 			}
+		})
+
+		It("should accept an empty probes object", func() {
+			// ServingSpec.Probes is a struct, so the client always sends probes: {}.
+			deployment := newDeployment("empty-probes")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
 		})
 
 		It("should accept a probe timeout above its period, as Kubernetes does", func() {
