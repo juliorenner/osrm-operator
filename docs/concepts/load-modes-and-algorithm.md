@@ -33,8 +33,9 @@ the value the pods run.
 - `mmap` needs osrm-backend `v5.23.0` or newer, as the `loadMode` field documentation says.
 - `mmap` keeps the disk in the hot path for the life of the pod. Use an SSD-class StorageClass.
   `spec.storage` is immutable, so choose it when you create the `OSRMDeployment`.
-- If an `mmap` pod fails to start, the old pods keep serving and the deployment stays `Ready`. The
-  cause is in the new pod's logs and events. The serving Deployment's `Progressing` condition shows
+- If an `mmap` pod fails to start after an edit, the old pods keep serving and the deployment stays
+  `Ready`. On a first deploy there are no old pods, and `Ready` stays `False` with reason
+  `Deploying`. The cause is in the new pod's logs and events. The serving Deployment's `Progressing` condition shows
   that the rollout stalled.
 - How much memory to request for an `mmap` pod is not measured yet
   ([proposal 0006](../proposals/0006-production-config-surface.md#open-questions-and-future-work)).

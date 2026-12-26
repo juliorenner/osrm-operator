@@ -24,7 +24,7 @@ The design is in [proposal 0009](../proposals/0009-scale-to-zero.md).
 | A build is running | It finishes. The pod template moves to it at zero. The scale-up starts its pods on it. |
 | A dataset edit at zero | The new dataset builds at once, and the pod template moves to it. `DATASETUPTODATE` reads `True` (and `SWAPREASON` `UpToDate`) once it is built. `SERVING` keeps the old date until the scale-up. If the new dataset does not start then, no pod serves until you change the spec back. |
 | A second dataset edit at zero | The first edit's dataset is deleted once the second one is built. |
-| The served dataset deleted by hand at zero | If it is still the target, it is built again. Scale up after that build is done. |
+| The served dataset deleted by hand at zero | If it is still the target, it is built again, as above zero. Until that build is done, `READY` is `False` (`DatasetNotReady`) and the serving Deployment keeps its pod count. |
 | Scaled to zero after a failed swap | The template stays on the served dataset. A pending retry waits for the scale-up. A retry already rolling out is cut short and not counted. |
 | A new deployment created at 0 | It builds its first dataset, then waits. It serves once you scale it up. |
 | Upstream schedule (tracking, no `sourceDate`) | No scheduled check runs at zero. A new deployment still looks up its first date. A slot that came due at zero is checked on the scale-up. The pods start on the current dataset; a newer date then builds and swaps like any upgrade. |
