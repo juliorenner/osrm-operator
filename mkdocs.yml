@@ -11,9 +11,11 @@ edit_uri: edit/main/docs/
 docs_dir: docs
 site_dir: site
 
-# docs/learning/ holds the maintainer's personal notes: kept in the repo, not published.
+# Not published: docs/learning/ holds the maintainer's personal notes, and docs/plans/ is a
+# gitignored local folder.
 exclude_docs: |
   learning/
+  plans/
 
 # A broken link or a missing page fails the build (strict mode in CI).
 strict: true

@@ -7,12 +7,15 @@ MkDocs would report them as broken.
 
 This hook rewrites only those links, at build time, to the same file on GitHub.
 The Markdown files keep their relative links, so docs/ stays readable on GitHub.
-A link to a path that does not exist is left alone, so the strict build still
-fails on it.
+A link out of docs/ to a path that does not exist is reported as a warning, so the
+strict build fails on it.
 """
 
+import logging
 import os
 import re
+
+log = logging.getLogger("mkdocs.hooks.github_links")
 
 REPO_URL = "https://github.com/juliorenner/osrm-operator"
 BRANCH = "main"
@@ -36,7 +39,10 @@ def on_page_markdown(markdown, page, config, files):
             return match.group(0)
         resolved = os.path.normpath(os.path.join(page_dir, target))
         inside_docs = resolved == docs_dir or resolved.startswith(docs_dir + os.sep)
-        if inside_docs or not os.path.exists(resolved):
+        if inside_docs:
+            return match.group(0)
+        if not os.path.exists(resolved):
+            log.warning("Doc file '%s' links to '%s', which does not exist", page.file.src_path, target)
             return match.group(0)
         kind = "tree" if os.path.isdir(resolved) else "blob"
         path = os.path.relpath(resolved, repo_root).replace(os.sep, "/")
