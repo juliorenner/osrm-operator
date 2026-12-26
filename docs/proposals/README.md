@@ -16,6 +16,7 @@ discussed before implementation.
 | [0008](./0008-dataset-history-rollback.md) | Keep the previous dataset so a rollback needs no rebuild: `spec.history.limit`, `status.history` | Adopted (delivers 0001's `historyLimit` and "Rollback" section) |
 | [0009](./0009-scale-to-zero.md) | Scale an OSRMDeployment to zero and keep its dataset: `replicas: 0` | Adopted (supersedes 0006's `replicas` minimum of 1 and its budget floor rules at a floor of 0; superseded in part by 0010) |
 | [0010](./0010-swap-retry.md) | Retry a failed swap with a backoff: `spec.swapRetry`, `status.datasetSwap` retry fields | Adopted (supersedes 0009's "not tried again while it stays the target"; amends 0007's rule 6) |
+| [0011](./0011-serving-probes.md) | Configurable probes for serving pods: `spec.serving.probes.{startup,readiness,liveness}` | Adopted (settles 0006's open question 3 and replaces its 40-minute startup window with a 15-minute default) |
 
 Future enhancements (non-GCP block storage, ingress examples, richer post-deploy validation) will be
 added here as their own numbered proposals rather than expanding proposal 0001.

@@ -177,16 +177,11 @@ section is about proving the operator acts on it without losing a serving pod.
 Run this on a Kind cluster **dedicated to this exercise**, not a shared dev cluster: it taints every
 node, which would disrupt anything else running there.
 
-**Shorten the deadline first.** The progress deadline is derived from the startup-probe ceiling
-(`servingProgressDeadlineSeconds` in `internal/serving/deployment.go`), so a real attempt takes ~45
-minutes. For a dev build only, drop `startupProbeFailureThreshold` in `internal/serving/pod_spec.go`
-to something like `30` (≈1 min ceiling at the 2s period) and redeploy. Patching the live Deployment instead does **not** work — the next
-server-side apply restores it. Revert the constant before committing.
-
-```bash
-# after editing internal/serving/utils.go
-make kind-deploy DEV_KIND_CLUSTER=<slice-3-cluster>
-```
+**Shorten the deadline first.** The progress deadline is the startup window plus 5 minutes, so with
+the default 15-minute window a real attempt takes ~20 minutes. Set a 1-minute window on the
+OSRMDeployment (`spec.serving.probes.startup.failureThreshold: 30`, at the default 2 s period) for a
+6-minute deadline. Patching the live Deployment instead does **not** work: the next server-side apply
+restores it.
 
 **The operator has to be frozen for this.** A small region compiles in seconds, so the operator
 repoints the pod template the instant the dataset goes Ready — there is no window in which to remove
@@ -520,7 +515,7 @@ TOKEN=$(kubectl --context kind-<name> -n osrm-operator-system create token metri
 
 Four hours covers sections 4 to 4b. Section 4c runs on its own cluster, where this token does not
 authenticate: run the same three commands there, with that cluster's context. Four hours also covers
-4c's 45-minute progress deadline. An expired token shows as a 401: create a new one.
+4c's progress deadline. An expired token shows as a 401: create a new one.
 
 Scrape through a port-forward. The certificate is self-signed, so `curl` needs `-k`:
 
@@ -796,9 +791,9 @@ A failed swap is retried with the same built dataset, `spec.swapRetry.limit` tim
 `spec.swapRetry.interval` apart, and only while pods serve the old dataset and are available. Run
 on a throwaway cluster: it taints every node.
 
-**Set up.** Shorten the progress deadline as in section 4c (`startupProbeFailureThreshold` 30), and
-also `servingProgressDeadlineMarginSeconds` in `internal/serving/deployment.go` (30), for a ~90 s
-deadline. Revert both before committing. Give the compile Job and the manager a toleration for the
+**Set up.** Shorten the startup window as in section 4c (`spec.serving.probes.startup.failureThreshold:
+30`). For a ~90 s deadline, also set `servingProgressDeadlineMarginSeconds` in
+`internal/serving/deployment.go` to 30 in a dev build; revert it before committing. Give the compile Job and the manager a toleration for the
 taint, so builds run while serving pods cannot schedule; no manager freeze is needed then.
 
 ```bash
@@ -827,6 +822,29 @@ and a new `sourceDate`; check the pod's snapshot and a `/route` call after each 
 
 Scrape the metrics (section 4f): `osrm_deployment_swaps_total{result="reverted"}` rises by one per
 failed attempt. Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
+
+## 4k. Exercise it — serving probe settings (proposal 0011)
+
+`spec.serving.probes.{startup,readiness,liveness}` take `periodSeconds`, `timeoutSeconds` and
+`failureThreshold`. An unset field keeps its default. The Deployment's progress deadline is the
+startup window (`periodSeconds` x `failureThreshold`) plus 300 s. Any edit rolls every serving pod.
+
+```bash
+show() {  # the three probes and the deadline of the serving Deployment
+  kubectl --context kind-<name> get deploy "$1" -o jsonpath='{.spec.progressDeadlineSeconds}{range .spec.template.spec.containers[0]} startup={.startupProbe.periodSeconds}x{.startupProbe.failureThreshold}/{.startupProbe.timeoutSeconds} readiness={.readinessProbe.periodSeconds}x{.readinessProbe.failureThreshold}/{.readinessProbe.timeoutSeconds} liveness={.livenessProbe.periodSeconds}x{.livenessProbe.failureThreshold}/{.livenessProbe.timeoutSeconds}{end}{"\n"}'
+}
+show osrmdeployment-sample
+```
+
+| Case | Do | Expect |
+| --- | --- | --- |
+| a. Defaults | nothing set | `1200 startup=2x450/1 readiness=10x3/2 liveness=10x30/5` |
+| b. One override per probe | patch `{"startup":{"periodSeconds":3,"failureThreshold":400},"readiness":{"timeoutSeconds":4},"liveness":{"periodSeconds":20,"failureThreshold":15}}` under `spec.serving.probes` | `1500 startup=3x400/1 readiness=10x3/4 liveness=20x15/5`; a new ReplicaSet and a new pod (`kubectl get rs,pods`) |
+| c. Invalid values | `liveness.periodSeconds: 0`; `readiness.failureThreshold: 43201`; `startup.periodSeconds: 300` (300 x the default 450 is over a day) | each rejected at admission, the object unchanged |
+| d. Remove the overrides | patch `{"spec":{"serving":{"probes":null}}}` | back to case a, another roll |
+| e. Operator upgrade | from a release without the fields: one CR left alone, one set to `startup.failureThreshold: 1200` after applying the new CRD and before the new manager runs | the first rolls (new ReplicaSet, startup `2x450`, deadline 1200); the second keeps its ReplicaSet and pod (`2x1200`, 2700) |
+
+Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
 
 ## 5. Check for RBAC gaps
 
