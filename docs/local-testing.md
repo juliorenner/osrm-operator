@@ -180,8 +180,14 @@ node, which would disrupt anything else running there.
 **Shorten the deadline first.** The progress deadline is the startup window plus 5 minutes, so with
 the default 15-minute window a real attempt takes ~20 minutes. Set a 1-minute window on the
 OSRMDeployment (`spec.serving.probes.startup.failureThreshold: 30`, at the default 2 s period) for a
-6-minute deadline. Patching the live Deployment instead does **not** work: the next server-side apply
-restores it.
+6-minute deadline:
+
+```bash
+kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge \
+  -p '{"spec":{"serving":{"probes":{"startup":{"failureThreshold":30}}}}}'
+```
+
+Patching the live Deployment instead does **not** work: the next server-side apply restores it.
 
 **The operator has to be frozen for this.** A small region compiles in seconds, so the operator
 repoints the pod template the instant the dataset goes Ready — there is no window in which to remove
@@ -827,7 +833,8 @@ failed attempt. Expect no `forbidden` in the manager log (section 5): the featur
 
 `spec.serving.probes.{startup,readiness,liveness}` take `periodSeconds`, `timeoutSeconds` and
 `failureThreshold`. An unset field keeps its default. The Deployment's progress deadline is the
-startup window (`periodSeconds` x `failureThreshold`) plus 300 s. Any edit rolls every serving pod.
+startup window (the longer of `periodSeconds` and `timeoutSeconds`, x `failureThreshold`) plus 300 s.
+An edit that changes a resulting value rolls every serving pod; setting a field to its default does not.
 
 ```bash
 show() {  # the three probes and the deadline of the serving Deployment

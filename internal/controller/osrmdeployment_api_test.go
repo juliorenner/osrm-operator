@@ -254,18 +254,20 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				{FailureThreshold: ptr.To[int32](43201)},                                  // 2 x 43201
 				{PeriodSeconds: ptr.To[int32](300)},                                       // 300 x 450
 				{PeriodSeconds: ptr.To[int32](60), FailureThreshold: ptr.To[int32](1441)}, // 86460
+				{TimeoutSeconds: ptr.To[int32](200)},                                      // 200 x 450
 			} {
 				deployment := newDeployment(fmt.Sprintf("bad-startup-window-%d", i))
 				deployment.Spec.Serving.Probes.Startup = &startup
 				err := k8sClient.Create(ctx, deployment)
 				Expect(err).To(HaveOccurred(), "startup %+v", startup)
 				Expect(err.Error()).To(ContainSubstring(
-					"spec.serving.probes.startup periodSeconds times failureThreshold must be at most 86400"))
+					"spec.serving.probes.startup: the longer of periodSeconds and timeoutSeconds, times failureThreshold, must be at most 86400"))
 			}
 			for i, startup := range []osrmv1alpha1.ServingProbeSpec{
 				{FailureThreshold: ptr.To[int32](43200)},                                  // 2 x 43200
 				{PeriodSeconds: ptr.To[int32](192)},                                       // 192 x 450
 				{PeriodSeconds: ptr.To[int32](60), FailureThreshold: ptr.To[int32](1440)}, // 86400
+				{TimeoutSeconds: ptr.To[int32](192)},                                      // 192 x 450
 			} {
 				deployment := newDeployment(fmt.Sprintf("startup-window-%d", i))
 				deployment.Spec.Serving.Probes.Startup = &startup

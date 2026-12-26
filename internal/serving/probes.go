@@ -67,6 +67,13 @@ func (t probeTimings) overriddenBy(spec *osrmv1alpha1.ServingProbeSpec) probeTim
 	return t
 }
 
+// startupWindowTickSeconds is how far apart startup checks really run: the kubelet
+// waits for a check to finish before the next tick, so an answer timeout longer
+// than the period stretches every failed check to the timeout.
+func startupWindowTickSeconds(startup probeTimings) int32 {
+	return max(startup.periodSeconds, startup.timeoutSeconds)
+}
+
 // servingProgressDeadlineSeconds is the serving Deployment's progress deadline: the
 // startup window plus a margin for the time before the probe starts counting.
 // Derived from the startup probe so the two cannot drift. Admission bounds the
@@ -74,9 +81,10 @@ func (t probeTimings) overriddenBy(spec *osrmv1alpha1.ServingProbeSpec) probeTim
 // older schema) from overflowing.
 func servingProgressDeadlineSeconds(probes osrmv1alpha1.ServingProbesSpec) int32 {
 	startup := startupProbeTimings(probes)
+	tick := startupWindowTickSeconds(startup)
 	if startup.failureThreshold > 0 &&
-		startup.periodSeconds > (math.MaxInt32-servingProgressDeadlineMarginSeconds)/startup.failureThreshold {
+		tick > (math.MaxInt32-servingProgressDeadlineMarginSeconds)/startup.failureThreshold {
 		return math.MaxInt32
 	}
-	return startup.periodSeconds*startup.failureThreshold + servingProgressDeadlineMarginSeconds
+	return tick*startup.failureThreshold + servingProgressDeadlineMarginSeconds
 }

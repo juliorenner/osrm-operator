@@ -308,19 +308,22 @@ type ServingSpec struct {
 
 // ServingProbesSpec tunes the three health checks of the serving pods. They
 // keep their endpoint, a small routing query that answers only once the
-// dataset is loaded; only their timing can be set. Editing any of it rolls
-// every serving pod, and each new pod loads the dataset again; it never
-// rebuilds or swaps the dataset.
+// dataset is loaded; only their timing can be set. An edit that changes a
+// resulting value rolls every serving pod, and each new pod loads the dataset
+// again; it never rebuilds or swaps the dataset.
 //
-// The rule's numbers are the startup defaults (period 2, threshold 450): a
-// rule on this type cannot read the operator's defaults, and the product it
-// bounds is the startup window, which also sets the rollout deadline.
-// +kubebuilder:validation:XValidation:rule="!has(self.startup) || (has(self.startup.periodSeconds) ? self.startup.periodSeconds : 2) * (has(self.startup.failureThreshold) ? self.startup.failureThreshold : 450) <= 86400",message="spec.serving.probes.startup periodSeconds times failureThreshold must be at most 86400 (24 hours)"
+// The rule's numbers are the startup defaults (period 2, timeout 1, threshold
+// 450): a rule on this type cannot read the operator's defaults, and the product
+// it bounds is the startup window, which also sets the rollout deadline. A check
+// that times out takes its timeout, not its period, so the longer of the two
+// counts.
+// +kubebuilder:validation:XValidation:rule="!has(self.startup) || ((has(self.startup.periodSeconds) ? self.startup.periodSeconds : 2) > (has(self.startup.timeoutSeconds) ? self.startup.timeoutSeconds : 1) ? (has(self.startup.periodSeconds) ? self.startup.periodSeconds : 2) : (has(self.startup.timeoutSeconds) ? self.startup.timeoutSeconds : 1)) * (has(self.startup.failureThreshold) ? self.startup.failureThreshold : 450) <= 86400",message="spec.serving.probes.startup: the longer of periodSeconds and timeoutSeconds, times failureThreshold, must be at most 86400 (24 hours)"
 type ServingProbesSpec struct {
 	// Startup gives a new pod time to load the dataset. A pod that has not
 	// answered after failureThreshold checks, periodSeconds apart, is
 	// restarted, and a restart begins the load again from the start. So a
-	// window (periodSeconds times failureThreshold) shorter than the load
+	// window (periodSeconds times failureThreshold, or timeoutSeconds times
+	// failureThreshold when the timeout is longer) shorter than the load
 	// never succeeds: the old pods keep serving while the new pod restarts,
 	// until the rollout gives up. The rollout gives up the window plus 5
 	// minutes after it stops making progress, and a pod restart does not reset

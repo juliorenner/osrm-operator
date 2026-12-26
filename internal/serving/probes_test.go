@@ -1,7 +1,10 @@
 package serving
 
 import (
+	"fmt"
 	"math"
+	"os"
+	"strings"
 	"testing"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
@@ -91,6 +94,10 @@ func TestServingProgressDeadlineSeconds(t *testing.T) {
 			probes: osrmv1alpha1.ServingProbesSpec{
 				Startup: &osrmv1alpha1.ServingProbeSpec{FailureThreshold: ptr.To[int32](43200)}},
 			want: 86700},
+		{name: "an answer timeout longer than the period counts instead",
+			probes: osrmv1alpha1.ServingProbesSpec{
+				Startup: &osrmv1alpha1.ServingProbeSpec{TimeoutSeconds: ptr.To[int32](5)}},
+			want: 2550},
 		{name: "readiness and liveness do not move it",
 			probes: osrmv1alpha1.ServingProbesSpec{
 				Readiness: &osrmv1alpha1.ServingProbeSpec{PeriodSeconds: ptr.To[int32](300)},
@@ -141,5 +148,26 @@ func TestBuildServingDeploymentCarriesTheProbeSettings(t *testing.T) {
 	}
 	if obj.Spec.ProgressDeadlineSeconds == nil || *obj.Spec.ProgressDeadlineSeconds != 2100 {
 		t.Errorf("progressDeadlineSeconds = %v, want 2100", obj.Spec.ProgressDeadlineSeconds)
+	}
+}
+
+// The admission rule that bounds the startup window repeats the startup defaults,
+// because a CEL rule cannot read them. This pins the generated rule to the defaults
+// the operator applies, so changing one side alone fails here.
+func TestStartupWindowRuleRepeatsTheDefaults(t *testing.T) {
+	crd, err := os.ReadFile("../../config/crd/bases/osrm.juliorenner_osrmdeployments.yaml")
+	if err != nil {
+		t.Fatalf("reading the generated CRD: %v", err)
+	}
+	rule := strings.Join(strings.Fields(string(crd)), " ")
+	d := defaultStartupProbeTimings
+	for _, want := range []string{
+		fmt.Sprintf("self.startup.periodSeconds : %d)", d.periodSeconds),
+		fmt.Sprintf("self.startup.timeoutSeconds : %d)", d.timeoutSeconds),
+		fmt.Sprintf("self.startup.failureThreshold : %d)", d.failureThreshold),
+	} {
+		if !strings.Contains(rule, want) {
+			t.Errorf("startup window rule does not default with %q", want)
+		}
 	}
 }
