@@ -8,6 +8,9 @@ kubectl scale osrmdeployment monaco --replicas=0   # pods go; the served dataset
 kubectl scale osrmdeployment monaco --replicas=2   # serves the kept dataset again, no rebuild
 ```
 
+Cleanup still runs at zero: datasets the deployment no longer needs, such as kept ones beyond
+`spec.history.limit`, are deleted as they would be above zero.
+
 `kubectl scale` works because the `OSRMDeployment` has a scale subresource on
 `spec.serving.replicas`.
 

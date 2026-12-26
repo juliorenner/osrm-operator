@@ -82,7 +82,9 @@ Records: [ADR-0004](../adr/0004-job-failure-semantics.md),
 
 The build disk, Job and snapshot are created once and never updated. A difference is reported, not
 fixed silently. The serving Deployment, Service, autoscaler and budget are kept in line with
-server-side apply on every pass. The operator never takes over an object it does not own.
+server-side apply on every pass. The operator checks who owns an object before it applies, and
+reports a foreign object instead of taking it over. One narrow race remains: a foreign object
+created between that check and the apply is claimed. ADR-0011 records it as a known gap.
 
 Records: [ADR-0008](../adr/0008-build-artifacts-write-once.md),
 [ADR-0011](../adr/0011-serving-resources-server-side-apply.md).
@@ -115,7 +117,8 @@ Records: [ADR-0005](../adr/0005-pod-security-baseline.md),
   disk and loads the data ([proposal 0006](../proposals/0006-production-config-surface.md)).
 - The last served dataset is kept, so a rollback needs no rebuild
   ([proposal 0008](../proposals/0008-dataset-history-rollback.md)).
-- `replicas: 0` stops the pods and keeps the data, because a rebuild can take hours
+- `replicas: 0` stops the pods and keeps the served dataset and its history, because a rebuild can
+  take hours
   ([proposal 0009](../proposals/0009-scale-to-zero.md)).
 
 ## Metrics from status only

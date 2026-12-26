@@ -18,8 +18,8 @@ The operator then does this:
 | Build | It downloads the map extract from [Geofabrik](https://download.geofabrik.de/), compiles it in a Job, and keeps the result as a VolumeSnapshot. Each build is an `OSRMDataset`. |
 | Serve | It runs `osrm-routed` pods behind a ClusterIP Service. Each pod gets its own disk, restored from the snapshot. |
 | Upgrade | When you change the map date or the OSRM version, it builds a new dataset. The old one keeps serving. Then the pods roll to the new one. |
-| Protect | If the new pods do not become ready, the pods go back to the old dataset. The operator tries again later. |
-| Roll back | It keeps the last served dataset, so going back needs no rebuild. |
+| Protect | If the new pods do not become ready, the pods go back to the old dataset. The operator retries as `spec.swapRetry` says (3 times by default). |
+| Roll back | It keeps the last served dataset (`spec.history.limit`, 1 by default), so going back needs no rebuild. |
 
 The operator stops at the ClusterIP Service. Ingress, Gateway, DNS and TLS stay with your platform
 ([why](design/decisions.md#exposure-stops-at-the-service)).
