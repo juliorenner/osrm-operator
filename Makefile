@@ -51,6 +51,13 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
 	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt",year=$(YEAR) paths="./..."
 
+# The docs site's API reference is generated from the Go types, like the CRDs, so it
+# cannot drift from them. CI fails when the committed page differs (go-gates.yml).
+.PHONY: api-docs
+api-docs: crd-ref-docs ## Generate the API reference page of the docs site (docs/reference/api.md) from api/.
+	"$(CRD_REF_DOCS)" --source-path=./api --config=hack/api-docs/config.yaml --renderer=markdown \
+		--templates-dir=hack/api-docs/templates --output-path=docs/reference/api.md --log-level=ERROR
+
 .PHONY: fmt
 fmt: ## Run go fmt against code.
 	go fmt ./...
@@ -326,6 +333,7 @@ CUSTOM_GCL_CONFIG := .custom-gcl.yml
 KUBE_LINTER ?= $(LOCALBIN)/kube-linter
 HELM ?= $(LOCALBIN)/helm
 GOVULNCHECK ?= $(LOCALBIN)/govulncheck
+CRD_REF_DOCS ?= $(LOCALBIN)/crd-ref-docs
 # Trivy is expected on PATH (like kubectl/kind); CI installs a pinned version (see go-gates.yml).
 TRIVY ?= trivy
 
@@ -355,6 +363,7 @@ CUSTOM_GCL_HASH = $(shell shasum -a 256 $(CUSTOM_GCL_CONFIG) 2>/dev/null | cut -
 GOLANGCI_LINT_CUSTOM = $(LOCALBIN)/golangci-lint-custom-$(GOLANGCI_LINT_VERSION)-$(CUSTOM_GCL_HASH)
 KUBE_LINTER_VERSION ?= v0.8.3
 GOVULNCHECK_VERSION ?= v1.7.0
+CRD_REF_DOCS_VERSION ?= v0.3.0
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
 $(KUSTOMIZE): $(LOCALBIN)
@@ -408,6 +417,11 @@ $(GOLANGCI_LINT): $(LOCALBIN) $(wildcard $(CUSTOM_GCL_CONFIG))
 govulncheck-bin: $(GOVULNCHECK) ## Download govulncheck locally if necessary.
 $(GOVULNCHECK): $(LOCALBIN)
 	$(call go-install-tool,$(GOVULNCHECK),golang.org/x/vuln/cmd/govulncheck,$(GOVULNCHECK_VERSION))
+
+.PHONY: crd-ref-docs
+crd-ref-docs: $(CRD_REF_DOCS) ## Download crd-ref-docs locally if necessary.
+$(CRD_REF_DOCS): $(LOCALBIN)
+	$(call go-install-tool,$(CRD_REF_DOCS),github.com/elastic/crd-ref-docs,$(CRD_REF_DOCS_VERSION))
 
 .PHONY: helm-bin
 helm-bin: $(HELM) ## Download helm locally if necessary.

@@ -143,9 +143,9 @@ jobs:
       - name: Check generated files are up to date
         if: steps.changed.outputs.code == 'true'
         run: |
-          make manifests generate
+          make manifests generate api-docs
           git diff --exit-code || {
-            echo "::error::Generated files are out of date. Run 'make manifests generate' and commit the result."
+            echo "::error::Generated files are out of date. Run 'make manifests generate api-docs' and commit the result."
             exit 1
           }
 
