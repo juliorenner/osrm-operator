@@ -35,8 +35,14 @@ spec:
 
 ## What a check does
 
-1. It asks Geofabrik for dated extracts of the region: 10 dates, today (UTC) and the 9 days before. The
-   newest one that exists wins.
+1. It asks Geofabrik for dated extracts of the region, newest first: 10 dates, today (UTC) and the
+   9 days before. The first date whose extract exists wins.
+   - An HTTP 404 means that date has no extract. The check moves on to the day before.
+   - A timeout, a network error, a 5xx or a 429 is asked again for the same date: up to 3 attempts,
+     2 seconds apart. If the date still fails, the check fails.
+   - A date that fails is never skipped, because the check could then settle on an older extract
+     than the newest.
+   - Any other answer fails the check at once.
 2. If that date is newer than the served one, the deployment builds it and swaps to it.
 3. It records the result in `status.upgrade`.
 
@@ -54,9 +60,9 @@ The tracked date never goes back. A check that finds an older date changes nothi
 - Serving is not touched. The deployment keeps its current data.
 - `UpstreamTracking` turns `False` with reason `UpstreamCheckFailed`, and a warning event
   `UpstreamCheckFailed` is recorded.
-- A network or server error is retried every 5 minutes, for up to one hour after the slot (or after
-  the first attempt, if that ran more than one hour after the slot). Then the check waits for the
-  next slot.
+- A failed check, for example a date that still failed after its 3 attempts, runs again every
+  5 minutes, for up to one hour after the slot (or after the first attempt, if that ran more than
+  one hour after the slot). Then it waits for the next slot.
 - When no dated extract exists in the 10-day window, there is no retry: the check waits for the next
   slot.
 - A new deployment with nothing to serve yet cannot start without a date. Its `Ready` condition is

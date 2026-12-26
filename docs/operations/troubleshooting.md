@@ -78,6 +78,14 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
 During a swap the old pods keep serving through all of this. If the rollout makes no progress for
 45 minutes (in practice, a new pod is not ready within that time), the swap is reverted ([When a swap fails](../tasks/failed-swaps.md)).
 
+## An upstream check failed
+
+`UpstreamTracking` (or, before the first build, `Ready`) reads `UpstreamCheckFailed`, and the
+message names the failure. Serving is not touched. A timeout, a 5xx or a 429 from Geofabrik is
+asked again a few times before the check fails, and a failed check runs again every 5 minutes for
+up to an hour. If it keeps failing, check that the manager can reach `download.geofabrik.de` on
+port 443. See [Scheduled upgrades](../tasks/scheduled-upgrades.md#when-a-check-fails).
+
 ## A swap failed
 
 See [When a swap fails](../tasks/failed-swaps.md#find-the-cause).
