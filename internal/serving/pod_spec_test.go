@@ -149,15 +149,14 @@ func TestBuildServingDeploymentProbes(t *testing.T) {
 		}
 	}
 
-	// The startup window must cover dataset load plus lazy snapshot hydration:
-	// 2s * 1200 = a 40-minute ceiling, with a short period so a fast load is
-	// noticed within seconds, not on a 10s tick.
+	// With no startup timeout set the window is the 15-minute default: 2s * 450,
+	// with a short period so a fast load is noticed within seconds, not on a 10s tick.
 	checkHTTPGet(t, "startup", c.StartupProbe)
 	if c.StartupProbe.PeriodSeconds != 2 {
 		t.Errorf("startup periodSeconds = %d, want 2", c.StartupProbe.PeriodSeconds)
 	}
-	if c.StartupProbe.FailureThreshold != 1200 {
-		t.Errorf("startup failureThreshold = %d, want 1200", c.StartupProbe.FailureThreshold)
+	if c.StartupProbe.FailureThreshold != 450 {
+		t.Errorf("startup failureThreshold = %d, want 450", c.StartupProbe.FailureThreshold)
 	}
 
 	checkHTTPGet(t, "readiness", c.ReadinessProbe)

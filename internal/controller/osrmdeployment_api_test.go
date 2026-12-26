@@ -217,6 +217,81 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			}
 		})
 
+		It("should accept each probe field from its minimum to its maximum and reject one outside it", func() {
+			type setter func(p *osrmv1alpha1.ServingProbeSpec, v int32)
+			fields := []struct {
+				name     string
+				set      setter
+				min, max int32
+			}{
+				{"periodSeconds", func(p *osrmv1alpha1.ServingProbeSpec, v int32) { p.PeriodSeconds = &v }, 1, 300},
+				{"timeoutSeconds", func(p *osrmv1alpha1.ServingProbeSpec, v int32) { p.TimeoutSeconds = &v }, 1, 300},
+				{"failureThreshold", func(p *osrmv1alpha1.ServingProbeSpec, v int32) { p.FailureThreshold = &v }, 1, 43200},
+			}
+			for _, f := range fields {
+				for _, value := range []int32{f.min - 1, f.max + 1} {
+					deployment := newDeployment(fmt.Sprintf("bad-probe-%s-%d", strings.ToLower(f.name), value))
+					deployment.Spec.Serving.Probes.Liveness = &osrmv1alpha1.ServingProbeSpec{}
+					f.set(deployment.Spec.Serving.Probes.Liveness, value)
+					err := k8sClient.Create(ctx, deployment)
+					Expect(err).To(HaveOccurred(), "%s %d", f.name, value)
+					Expect(err.Error()).To(ContainSubstring("spec.serving.probes.liveness." + f.name))
+				}
+				for _, value := range []int32{f.min, f.max} {
+					deployment := newDeployment(fmt.Sprintf("probe-%s-%d", strings.ToLower(f.name), value))
+					deployment.Spec.Serving.Probes.Readiness = &osrmv1alpha1.ServingProbeSpec{}
+					f.set(deployment.Spec.Serving.Probes.Readiness, value)
+					Expect(k8sClient.Create(ctx, deployment)).To(Succeed(), "%s %d", f.name, value)
+					Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+				}
+			}
+		})
+
+		It("should bound the startup window to 24 hours, counting an unset field as its default", func() {
+			// The rule repeats the startup defaults (period 2, threshold 450); these rows
+			// fail if the rule and the operator's defaults disagree.
+			for i, startup := range []osrmv1alpha1.ServingProbeSpec{
+				{FailureThreshold: ptr.To[int32](43201)},                                  // 2 x 43201
+				{PeriodSeconds: ptr.To[int32](300)},                                       // 300 x 450
+				{PeriodSeconds: ptr.To[int32](60), FailureThreshold: ptr.To[int32](1441)}, // 86460
+			} {
+				deployment := newDeployment(fmt.Sprintf("bad-startup-window-%d", i))
+				deployment.Spec.Serving.Probes.Startup = &startup
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "startup %+v", startup)
+				Expect(err.Error()).To(ContainSubstring(
+					"spec.serving.probes.startup periodSeconds times failureThreshold must be at most 86400"))
+			}
+			for i, startup := range []osrmv1alpha1.ServingProbeSpec{
+				{FailureThreshold: ptr.To[int32](43200)},                                  // 2 x 43200
+				{PeriodSeconds: ptr.To[int32](192)},                                       // 192 x 450
+				{PeriodSeconds: ptr.To[int32](60), FailureThreshold: ptr.To[int32](1440)}, // 86400
+			} {
+				deployment := newDeployment(fmt.Sprintf("startup-window-%d", i))
+				deployment.Spec.Serving.Probes.Startup = &startup
+				Expect(k8sClient.Create(ctx, deployment)).To(Succeed(), "startup %+v", startup)
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			}
+		})
+
+		It("should accept a probe timeout above its period, as Kubernetes does", func() {
+			deployment := newDeployment("probe-timeout-above-period")
+			deployment.Spec.Serving.Probes.Liveness = &osrmv1alpha1.ServingProbeSpec{
+				PeriodSeconds: ptr.To[int32](5), TimeoutSeconds: ptr.To[int32](10)}
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+		})
+
+		It("should accept editing spec.serving.probes", func() {
+			deployment := newDeployment("mutable-probes")
+			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+			})
+			deployment.Spec.Serving.Probes.Startup = &osrmv1alpha1.ServingProbeSpec{FailureThreshold: ptr.To[int32](1200)}
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
 		It("should accept updating spec.dataset.algorithm and spec.serving.loadMode", func() {
 			// Both are edits, not identity: the algorithm rebuilds and swaps, the
 			// load mode rolls in place — neither needs a recreate.

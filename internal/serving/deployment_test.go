@@ -48,8 +48,8 @@ func TestBuildServingDeploymentReplicasAndStrategy(t *testing.T) {
 // kubectl-rollout-undo path, which could resurrect a pod template pointing at an
 // already-garbage-collected snapshot (operator rollback is a spec edit that rebuilds
 // desired state, so retained ReplicaSets serve no purpose). The progress deadline must
-// be explicit and clear the startup-probe ceiling — the 600s API default is far below
-// the 40-minute startup window, so every healthy swap would be stamped
+// be explicit and clear the startup window — the 600s API default is below even the
+// 15-minute default window, so every healthy swap would be stamped
 // ProgressDeadlineExceeded.
 func TestBuildServingDeploymentRolloutMechanics(t *testing.T) {
 	obj := buildDeployment(t, newDeployment(), newBuiltDataset())
@@ -58,19 +58,15 @@ func TestBuildServingDeploymentRolloutMechanics(t *testing.T) {
 		t.Errorf("revisionHistoryLimit = %v, want 0", obj.Spec.RevisionHistoryLimit)
 	}
 
-	// Ceiling spelled with the same literals the probe test pins (2s * 1200), so a
+	// The window spelled with the literals the probe test pins (2s * 450), so a
 	// probe change that silently outgrows the deadline fails here.
-	const startupCeilingSeconds = int32(2 * 1200)
-	if servingProgressDeadlineSeconds < startupCeilingSeconds {
-		t.Errorf("servingProgressDeadlineSeconds = %d, want >= startup-probe ceiling %d",
-			servingProgressDeadlineSeconds, startupCeilingSeconds)
-	}
+	const startupWindowSeconds = int32(2 * 450)
 	if obj.Spec.ProgressDeadlineSeconds == nil {
 		t.Fatal("progressDeadlineSeconds must be set explicitly (the 600s default is below the startup window)")
 	}
-	if *obj.Spec.ProgressDeadlineSeconds != servingProgressDeadlineSeconds {
-		t.Errorf("progressDeadlineSeconds = %d, want %d",
-			*obj.Spec.ProgressDeadlineSeconds, servingProgressDeadlineSeconds)
+	if got := *obj.Spec.ProgressDeadlineSeconds; got != startupWindowSeconds+300 {
+		t.Errorf("progressDeadlineSeconds = %d, want the startup window %d plus the 300s margin",
+			got, startupWindowSeconds)
 	}
 }
 
