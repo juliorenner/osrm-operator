@@ -129,7 +129,7 @@ Records: [ADR-0005](../adr/0005-pod-security-baseline.md),
 ## Metrics from status only
 
 The six metrics are computed from the status before and after each pass, never from the code path.
-They are recorded once per pass, after the status patch succeeds. So the metrics follow the
+They are recorded at most once per pass, after the status patch succeeds. So the metrics follow the
 conditions, though a scrape during a pass can briefly see an old and a new series together.
 
 Record: [proposal 0007](../proposals/0007-operator-metrics.md).

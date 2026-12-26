@@ -54,7 +54,7 @@ inspect it. A standalone `OSRMDataset` must be deleted and created again.
 | --- | --- |
 | `StorageClassNotFound` | Create the StorageClass, or recreate the resource with an existing one. |
 | `SnapshotAPIMissing` | Install the VolumeSnapshot CRDs and the snapshot controller. |
-| `SnapshotClassNotFound` | Create the VolumeSnapshotClass the spec names, or, when `snapshotClassName` is empty, mark a class as the default. `spec.storage` is immutable, so naming another class means recreating the resource. The Helm chart can create one ([Install](../install.md#a-cluster-with-no-volumesnapshotclass)). |
+| `SnapshotClassNotFound` | Create the VolumeSnapshotClass the spec names, or, when `snapshotClassName` is not set, mark a class as the default. `spec.storage` is immutable, so naming another class means recreating the resource. The Helm chart can create one ([Install](../install.md#a-cluster-with-no-volumesnapshotclass)). |
 | `BuildVolumeConflict`, `CompileJobConflict`, `SnapshotConflict` | An object with the generated name exists and the dataset does not own it. Remove or rename it. |
 | `BuildVolumeInvalid` | The existing build disk does not match the spec. See [OSRMDataset reasons](../concepts/osrmdataset.md#reasons). |
 | `StorageClassMisconfigured` (on the OSRMDeployment) | Use a StorageClass with `volumeBindingMode: WaitForFirstConsumer`. `spec.storage` is immutable, so recreate the `OSRMDeployment`. |

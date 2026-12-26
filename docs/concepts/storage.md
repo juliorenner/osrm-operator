@@ -3,7 +3,8 @@
 The operator uses one storage model, called **snapshot per pod**:
 
 1. A dataset is compiled once, onto a temporary **build disk**.
-2. The build disk is captured in a **VolumeSnapshot**. Then the build disk is deleted.
+2. The build disk is captured in a **VolumeSnapshot**. Then the build disk is deleted. It is
+   freed about one hour later, once the compile pods are gone ([The disks](#the-disks)).
 3. Every serving pod gets **its own disk**, restored from that snapshot.
 
 Terms:
@@ -20,7 +21,7 @@ flowchart LR
         job[Compile Job] --> bdisk[(Build disk<br/>&lt;dataset&gt;-build)]
     end
     bdisk -->|snapshot| snap[(VolumeSnapshot<br/>&lt;dataset&gt;)]
-    bdisk -.->|deleted once the<br/>snapshot is ready| gone([ ])
+    bdisk -.->|deleted after the snapshot,<br/>freed about 1 h later| gone([ ])
     snap -->|restore| d1[(Disk of pod 1)]
     snap -->|restore| d2[(Disk of pod 2)]
     snap -->|restore| d3[(Disk of pod 3)]
