@@ -81,10 +81,11 @@ During a swap the old pods keep serving through all of this. If the rollout make
 ## An upstream check failed
 
 `UpstreamTracking` (or, before the first build, `Ready`) reads `UpstreamCheckFailed`, and the
-message names the failure. Serving is not touched. A timeout, a 5xx or a 429 from Geofabrik is
-asked again a few times before the check fails, and a failed check runs again every 5 minutes for
-up to an hour. If it keeps failing, check that the manager can reach `download.geofabrik.de` on
-port 443. See [Scheduled upgrades](../tasks/scheduled-upgrades.md#when-a-check-fails).
+message names the failure. Serving is not touched. A failed check runs again every 5 minutes for
+up to an hour, unless no dated extract was found at all. From the next release (on `main` now), a
+timeout, a 5xx or a 429 from Geofabrik is also asked again a few times before the check fails. If
+it keeps failing, check that the manager can reach `download.geofabrik.de` on port 443. See
+[Scheduled upgrades](../tasks/scheduled-upgrades.md#when-a-check-fails).
 
 ## A swap failed
 
