@@ -11,6 +11,8 @@ spec:
     kind: OSRMDeployment
     listKind: OSRMDeploymentList
     plural: osrmdeployments
+    shortNames:
+    - osrmdeploy
     singular: osrmdeployment
   scope: Namespaced
   versions:
