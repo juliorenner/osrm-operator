@@ -19,8 +19,10 @@ package upgrade
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,6 +52,10 @@ type probeRequest struct {
 	method, path, userAgent string
 }
 
+// statusHang makes the stand-in answer nothing until the client gives up, the
+// shape of a probe that runs into its timeout.
+const statusHang = -1
+
 // upstream answers the n-th request with statuses[n], and 404 once the list runs
 // out, so a scenario reads as the status sequence it expects.
 type upstream struct {
@@ -67,13 +73,11 @@ func newUpstream(t *testing.T, statuses ...int) *upstream {
 	t.Helper()
 	u := &upstream{statuses: statuses}
 	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		status := http.StatusNotFound
-		if n := len(u.requests); n < len(u.statuses) {
-			status = u.statuses[n]
+		status := u.record(r)
+		if status == statusHang {
+			<-r.Context().Done()
+			return
 		}
-		u.requests = append(u.requests, probeRequest{r.Method, r.URL.Path, r.UserAgent()})
 		if status/100 == 3 {
 			location := u.URL + "/redirected.osm.pbf"
 			if u.redirectTo != nil {
@@ -85,6 +89,32 @@ func newUpstream(t *testing.T, statuses ...int) *upstream {
 	}))
 	t.Cleanup(u.Close)
 	return u
+}
+
+// record logs r and returns the status scripted for it.
+func (u *upstream) record(r *http.Request) int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	status := http.StatusNotFound
+	if n := len(u.requests); n < len(u.statuses) {
+		status = u.statuses[n]
+	}
+	u.requests = append(u.requests, probeRequest{r.Method, r.URL.Path, r.UserAgent()})
+	return status
+}
+
+// probedDates lists the date of each request in order, so a scenario asserts how
+// many times each day was asked.
+func (u *upstream) probedDates() []string {
+	var dates []string
+	for _, req := range u.recorded() {
+		for _, date := range []string{today, yesterday} {
+			if req.path == extractPath(date) {
+				dates = append(dates, date)
+			}
+		}
+	}
+	return dates
 }
 
 func (u *upstream) recorded() []probeRequest {
@@ -148,7 +178,8 @@ func TestLatestSourceDate_StopsOnAnUnexpectedStatus(t *testing.T) {
 		statuses []int
 		badProbe string
 	}{
-		{"server error on the second probe", []int{http.StatusNotFound, http.StatusInternalServerError}, yesterday},
+		{"client error on the second probe", []int{http.StatusNotFound, http.StatusForbidden}, yesterday},
+		{"status outside the 5xx range", []int{600}, today},
 		{"redirect to a dateless file on the first probe", []int{http.StatusFound}, today},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,5 +279,145 @@ func TestLatestSourceDate_FormatsDatesAcrossMonthAndYear(t *testing.T) {
 	}
 	if got != "251231" {
 		t.Fatalf("date = %q, want 251231", got)
+	}
+}
+
+// probeTimeoutForTests stands in for ProbeTimeout so a hanging probe gives up at
+// once.
+const probeTimeoutForTests = 50 * time.Millisecond
+
+// resolveFiringBackoffs runs the resolver and fires each backoff timer as soon as
+// it is armed, so a retry costs no real time.
+func resolveFiringBackoffs(t *testing.T, u *upstream) (string, error) {
+	t.Helper()
+	fakeClock := clocktesting.NewFakeClock(frozenNow)
+	r := NewGeofabrikResolver(&http.Client{Timeout: probeTimeoutForTests}, u.URL, fakeClock)
+	type result struct {
+		date string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		date, err := r.LatestSourceDate(context.Background(), region)
+		done <- result{date, err}
+	}()
+	for {
+		select {
+		case res := <-done:
+			return res.date, res.err
+		case <-time.After(time.Millisecond):
+			if fakeClock.HasWaiters() {
+				fakeClock.Step(probeRetryBackoff)
+			}
+		}
+	}
+}
+
+// A transient failure is asked again for the same day; a 404 is an answer and
+// moves to the previous day at once.
+func TestLatestSourceDate_RetriesATransientFailureForTheSameDay(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		statuses    []int
+		want        string
+		probedDates []string
+	}{
+		{"timeout then success", []int{statusHang, http.StatusOK}, today, []string{today, today}},
+		{"503 then success", []int{http.StatusServiceUnavailable, http.StatusOK}, today, []string{today, today}},
+		{"429 then success", []int{http.StatusTooManyRequests, http.StatusOK}, today, []string{today, today}},
+		{"two 500s then success", []int{http.StatusInternalServerError, http.StatusInternalServerError, http.StatusOK},
+			today, []string{today, today, today}},
+		{"404 is not retried", []int{http.StatusNotFound, http.StatusOK}, yesterday, []string{today, yesterday}},
+		{"503 then 404 moves on", []int{http.StatusServiceUnavailable, http.StatusNotFound, http.StatusOK},
+			yesterday, []string{today, today, yesterday}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newUpstream(t, tc.statuses...)
+
+			got, err := resolveFiringBackoffs(t, u)
+			if err != nil {
+				t.Fatalf("LatestSourceDate: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("date = %q, want %q", got, tc.want)
+			}
+			if dates := u.probedDates(); !slices.Equal(dates, tc.probedDates) {
+				t.Errorf("probed dates = %v, want %v", dates, tc.probedDates)
+			}
+		})
+	}
+}
+
+// A day that keeps failing ends the check: skipping it could settle on an older
+// extract than the newest one.
+func TestLatestSourceDate_FailsAfterTheLastAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		statuses []int
+	}{
+		{"timeouts", []int{statusHang, statusHang, statusHang}},
+		{"server errors", []int{http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusInternalServerError}},
+		{"rate limited", []int{http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusTooManyRequests}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newUpstream(t, tc.statuses...)
+
+			_, err := resolveFiringBackoffs(t, u)
+			if err == nil {
+				t.Fatal("LatestSourceDate: want error, got nil")
+			}
+			if badURL := u.URL + extractPath(today); !strings.Contains(err.Error(), badURL) {
+				t.Errorf("err = %q, want it to name %s", err, badURL)
+			}
+			if attempts := fmt.Sprintf("%d attempts", probeAttempts); !strings.Contains(err.Error(), attempts) {
+				t.Errorf("err = %q, want it to say %q", err, attempts)
+			}
+			if dates := u.probedDates(); !slices.Equal(dates, []string{today, today, today}) {
+				t.Errorf("probed dates = %v, want today three times and nothing older", dates)
+			}
+		})
+	}
+}
+
+func TestLatestSourceDate_StopsWaitingWhenTheContextIsCancelled(t *testing.T) {
+	u := newUpstream(t, http.StatusServiceUnavailable, http.StatusOK)
+	fakeClock := clocktesting.NewFakeClock(frozenNow)
+	r := NewGeofabrikResolver(nil, u.URL, fakeClock)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.LatestSourceDate(ctx, region)
+		done <- err
+	}()
+	waitForBackoff(t, fakeClock, done)
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("LatestSourceDate kept waiting after the context was cancelled")
+	}
+	if n := len(u.recorded()); n != 1 {
+		t.Errorf("requests = %d, want 1 (no retry after the cancel)", n)
+	}
+}
+
+// waitForBackoff returns once the resolver has armed its backoff timer, and fails
+// the test if the resolver returns first or never waits.
+func waitForBackoff(t *testing.T, fakeClock *clocktesting.FakeClock, done <-chan error) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for !fakeClock.HasWaiters() {
+		select {
+		case err := <-done:
+			t.Fatalf("LatestSourceDate returned %v before any backoff", err)
+		case <-deadline:
+			t.Fatal("LatestSourceDate never waited to retry")
+		case <-time.After(time.Millisecond):
+		}
 	}
 }

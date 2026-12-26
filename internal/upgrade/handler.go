@@ -61,7 +61,8 @@ const (
 
 	// checkBudget bounds one whole check: every probe of the window fits, so a
 	// slow but reachable upstream still reaches an older date that exists. The
-	// slack covers the dialling and bookkeeping between probes.
+	// slack covers the dialling and bookkeeping between probes. The resolver's
+	// retries of a transient failure spend from this budget and stop when it ends.
 	checkBudget = DefaultProbeDays*ProbeTimeout + 20*time.Second
 )
 
