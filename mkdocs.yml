@@ -11,6 +11,10 @@ edit_uri: edit/main/docs/
 docs_dir: docs
 site_dir: site
 
+# docs/learning/ holds the maintainer's personal notes: kept in the repo, not published.
+exclude_docs: |
+  learning/
+
 # A broken link or a missing page fails the build (strict mode in CI).
 strict: true
 validation:
@@ -120,6 +124,3 @@ nav:
           - 0010 Swap retry: proposals/0010-swap-retry.md
   - Contributing:
       - Local testing: local-testing.md
-      - Learning notes: learning/README.md
-      - Go fundamentals: learning/go-fundamentals.md
-      - Kubernetes patterns: learning/kubernetes-patterns.md

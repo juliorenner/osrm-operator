@@ -213,8 +213,6 @@ init only (`regexp.MustCompile`, `resource.MustParse`).
 
 ---
 
-<a id="var-vs-shortdec"></a>
-
 ## `var` vs `:=`
 
 ```go
