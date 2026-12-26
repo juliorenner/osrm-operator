@@ -1,0 +1,86 @@
+# When a swap fails
+
+A swap fails when the new pods do not become available before the serving Deployment's progress
+deadline (45 minutes). Then the operator:
+
+1. points the pods back at the dataset they served before (the **revert**),
+2. records the failure in `status.datasetSwap`,
+3. retries the same built dataset later, with no rebuild.
+
+Serving never stops: with `maxUnavailable: 0`, the old pods keep serving until new ones are ready.
+
+The design is in [proposal 0010](../proposals/0010-swap-retry.md).
+
+## Retry settings
+
+```yaml
+spec:
+  swapRetry:
+    limit: 3      # retries after the first attempt; 0 turns retries off (default 3, at most 10)
+    interval: 6h  # wait after each failed attempt (default 6h, from 1m to 168h)
+```
+
+With the defaults, a swap gets four attempts in all: the first one and three retries, six hours
+apart.
+
+## What you see
+
+| State | `DatasetUpToDate` reason | Message, for example |
+| --- | --- | --- |
+| Waiting for a retry | `SwapRetryPending` | `… Retry 2 of 3 at 2026-12-25T18:00:00Z.` |
+| A retry rolls out | `RollingOut` | `Retrying the swap to dataset "…" (retry 2 of 3)` |
+| No retry left | `SwapFailed` | `… given up on after 4 attempts (…)` |
+
+`status.datasetSwap` holds the state:
+
+| Field | Meaning |
+| --- | --- |
+| `failedDataset` | The dataset whose swap failed. |
+| `attempts` | Failed attempts so far: 1 after the first failure, one more per failed retry. |
+| `lastFailureTime` | When the last attempt failed. |
+| `nextRetryTime` | When the next retry is due: `lastFailureTime` plus `interval`. Empty when no retry is left or one is running. |
+| `retryStartTime` | When the running retry started. |
+
+Each failed attempt also records a `SwapReverted` warning event and adds one to
+`osrm_deployment_swaps_total{result="reverted"}`.
+
+## Rules
+
+- **A retry starts only while every pod serves the old dataset and is available.** At zero replicas a
+  due retry waits for the scale-up, then starts. The timer does not restart.
+- **Nothing else retries early or resets the count:** not a replica change, an autoscaler, a
+  serving edit, or an operator restart.
+- **A new target drops the retries:** a `spec.dataset` edit, or a newer date on a tracking
+  deployment. If that one fails, its count starts again at 1.
+- **A failed swap is held** while its dataset stays the target. `DatasetUpToDate` reads `SwapFailed`,
+  whatever the replica count.
+
+## What you can do
+
+| To | Do this |
+| --- | --- |
+| Turn retries off | Set `spec.swapRetry.limit: 0`. The first failure is final (`SwapFailed`). |
+| Retry now, with no rebuild | Fix the cause. Then raise `spec.swapRetry.limit` to at least `status.datasetSwap.attempts`. The retry is due `interval` after the last failure, so at once if that time has passed. |
+| Retry with a rebuild | Fix the cause. Then delete the failed `OSRMDataset` while pods are running. It is built again and swapped to. Do not do this at zero replicas: there, the rebuilt dataset would start every pod, with nothing to fall back to. |
+| Go to other data | Change `spec.dataset`, or wait for a newer date on a tracking deployment. |
+
+## Find the cause
+
+The revert keeps the cluster healthy but hides the broken pods. Look at:
+
+- the message of `DatasetUpToDate`: it relays the Deployment's own reason, for example
+  `ProgressDeadlineExceeded`,
+- the `SwapReverted` events: `kubectl describe osrmdeployment <name>`,
+- the pods of the new dataset while a retry runs: `kubectl get pods -l osrm.juliorenner/deployment=<name>`.
+
+Common causes: not enough memory for the new data, no node with room for the surge pod, a disk
+restore that does not finish in time. See [Troubleshooting](../operations/troubleshooting.md).
+
+## What to alert on
+
+| Alert | Expression |
+| --- | --- |
+| A swap with no retry left | `osrm_deployment_condition{type="DatasetUpToDate",reason="SwapFailed"} == 1` |
+| Each failed attempt (graph, not page) | `increase(osrm_deployment_swaps_total{result="reverted"}[1d])` |
+
+`SwapRetryPending` heals on its own, so it is usually not worth a page.

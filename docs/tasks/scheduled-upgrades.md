@@ -1,0 +1,93 @@
+# Scheduled upgrades
+
+A deployment can follow new Geofabrik extracts on its own. It checks upstream on a schedule, and
+when it finds a newer date, it builds it and swaps to it, like any [upgrade](upgrade-a-dataset.md).
+
+The design is in [proposal 0005](../proposals/0005-scheduled-dataset-upgrade.md).
+
+## Turn it on
+
+Leave `spec.dataset.sourceDate` unset and set `spec.upgrade`:
+
+```yaml
+spec:
+  dataset:
+    region: europe/monaco
+    backendVersion: v6.0.0
+    # no sourceDate: follow upstream
+  upgrade:
+    schedule: "0 3 * * *"        # every day at 03:00
+    timeZone: Europe/Berlin      # default UTC
+```
+
+| Field | Rules |
+| --- | --- |
+| `schedule` | A five-field cron expression, or `@daily`, `@weekly`, `@monthly`, `@yearly`. The minute and hour fields take one number each, so a schedule runs at most once a day. The day, month and weekday fields take the full cron syntax. A `TZ=` or `CRON_TZ=` prefix is rejected: use `timeZone`. |
+| `timeZone` | An IANA zone name such as `UTC` or `Europe/Berlin`. `Local` and fixed offsets are rejected. Default `UTC`. |
+
+## Three modes
+
+| `sourceDate` | `spec.upgrade` | Mode | Behaviour |
+| --- | --- | --- | --- |
+| set | any | **Pinned** | Serves that date. A schedule is accepted but does nothing. |
+| unset | set | **Tracking** | Checks upstream on each slot of the schedule. |
+| unset | unset | **Frozen** | Finds the newest date once, when nothing is served yet. Then it never moves on its own. |
+
+## What a check does
+
+1. It asks Geofabrik for dated extracts of the region, from today (UTC) back up to 10 days. The
+   newest one that exists wins.
+2. If that date is newer than the served one, the deployment builds it and swaps to it.
+3. It records the result in `status.upgrade`.
+
+The tracked date never goes back. A check that finds an older date changes nothing.
+
+| `status.upgrade` field | Meaning |
+| --- | --- |
+| `sourceDate` | The newest date a check has found. |
+| `lastCheckTime` | When the last check ran. |
+| `lastSuccessfulCheckTime` | When the last check succeeded. |
+| `nextCheckTime` | When the next check is due. Shown as `NEXTCHECK` in `kubectl get -o wide`. |
+
+## When a check fails
+
+- Serving is not touched. The deployment keeps its current data.
+- `UpstreamTracking` turns `False` with reason `UpstreamCheckFailed`, and a warning event
+  `UpstreamCheckFailed` is recorded.
+- The check is retried every 5 minutes, for up to one hour after the slot. Then it waits for the next
+  slot.
+- A new deployment with nothing to serve yet cannot start without a date. Its `Ready` condition is
+  `False UpstreamCheckFailed` until a check succeeds.
+
+## Conditions
+
+`UpstreamTracking` exists only while `spec.upgrade` is set.
+
+| Status | Reason | Meaning |
+| --- | --- | --- |
+| `True` | `Tracking` | Checks run on the schedule. |
+| `False` | `Pinned` | `sourceDate` is set, so checks do not run. |
+| `False` | `UpstreamCheckFailed` | The last check failed. |
+| `False` | `InvalidSchedule` | The schedule has no next slot within five years. |
+
+## Pin and unpin
+
+- **Pin:** set `sourceDate`. Scheduled upgrades stop until you remove it. A rollback on a tracking
+  deployment works this way, see [Roll back](rollback.md#on-a-tracking-deployment-a-rollback-pins).
+- **Unpin:** remove `sourceDate`. The deployment keeps the served date and checks upstream at the
+  next slot of the schedule, not at once.
+
+```bash
+kubectl patch osrmdeployment monaco --type merge -p '{"spec":{"dataset":{"sourceDate":null}}}'
+```
+
+To alert on a forgotten pin, fire when
+`osrm_deployment_condition{type="UpstreamTracking",reason="Pinned"} == 1` for longer than a
+rollback should last, for example `for: 7d`.
+
+## Things to know
+
+- At `replicas: 0` no check runs. A slot that came due at zero is checked on the scale-up.
+- A schedule only finds dates Geofabrik still keeps: daily extracts for about a week.
+- A daily schedule on a large region means a daily long build. Choose the schedule with the build
+  time in mind.
