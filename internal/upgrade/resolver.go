@@ -32,6 +32,13 @@ import (
 // ErrNoExtractFound means no dated extract answered within the probe window.
 var ErrNoExtractFound = errors.New("no dated extract found upstream")
 
+// transientProbeError is a probe failure worth asking the same day again: a
+// transport error, a timeout, a 5xx or a 429.
+type transientProbeError struct{ err error }
+
+func (e *transientProbeError) Error() string { return e.err.Error() }
+func (e *transientProbeError) Unwrap() error { return e.err }
+
 const (
 	// DefaultProbeDays covers Geofabrik's one-week window of daily extracts with
 	// room for the day-after publishing lag.
@@ -40,6 +47,12 @@ const (
 	// ProbeTimeout bounds one probe; the context the caller passes bounds the
 	// whole check.
 	ProbeTimeout = 10 * time.Second
+
+	// probeAttempts and probeRetryBackoff ride out a blip upstream without
+	// hammering it. Retries spend from the caller's budget for the whole check,
+	// so they need no budget of their own.
+	probeAttempts     = 3
+	probeRetryBackoff = 2 * time.Second
 
 	// userAgent identifies the operator to Geofabrik, whose robots.txt disallows
 	// anonymous crawlers on *.osm.pbf.
@@ -86,12 +99,14 @@ func stopRedirects(*http.Request, []*http.Request) error {
 }
 
 // LatestSourceDate walks from today in UTC back ProbeDays days and returns the
-// first day whose extract exists. A missing day continues; anything else stops.
+// first day whose extract exists. A missing day continues; a day that keeps
+// failing stops the walk, because skipping it could settle on an older extract
+// than the newest.
 func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string) (string, error) {
 	today := r.clock.Now().UTC()
 	for daysAgo := range r.ProbeDays {
 		sourceDate := today.AddDate(0, 0, -daysAgo).Format(osrmv1alpha1.SourceDateLayout)
-		exists, err := r.probe(ctx, compiler.SourceExtractURL(r.baseURL, region, sourceDate))
+		exists, err := r.probeWithRetries(ctx, compiler.SourceExtractURL(r.baseURL, region, sourceDate))
 		if err != nil {
 			return "", fmt.Errorf("resolving the newest extract for %s: %w", region, err)
 		}
@@ -103,9 +118,42 @@ func (r *GeofabrikResolver) LatestSourceDate(ctx context.Context, region string)
 		ErrNoExtractFound, region, r.ProbeDays, today.Format(osrmv1alpha1.SourceDateLayout))
 }
 
+// probeWithRetries probes url up to probeAttempts times while the failure is
+// transient. Retry-After is ignored: the fixed backoff already keeps the
+// request rate low, and the caller's context bounds the wait either way.
+func (r *GeofabrikResolver) probeWithRetries(ctx context.Context, url string) (bool, error) {
+	for attempt := 1; ; attempt++ {
+		exists, err := r.probe(ctx, url)
+		var transient *transientProbeError
+		if !errors.As(err, &transient) || ctx.Err() != nil {
+			return exists, err
+		}
+		if attempt == probeAttempts {
+			return false, fmt.Errorf("%w (gave up after %d attempts)", err, probeAttempts)
+		}
+		if err := r.waitBeforeRetry(ctx); err != nil {
+			return false, err
+		}
+	}
+}
+
+// waitBeforeRetry waits probeRetryBackoff on the resolver's clock, or until ctx
+// ends.
+func (r *GeofabrikResolver) waitBeforeRetry(ctx context.Context) error {
+	timer := r.clock.NewTimer(probeRetryBackoff)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C():
+		return nil
+	}
+}
+
 // probe reports whether the extract at url exists: 200 does, 404 does not, a
-// redirect that keeps the dated file name does, and any other status is an error.
-// A transport error already names the URL.
+// redirect that keeps the dated file name does. A transport error, a 5xx or a
+// 429 is transient; any other status is an error. A transport error already
+// names the URL.
 func (r *GeofabrikResolver) probe(ctx context.Context, url string) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
 	if err != nil {
@@ -114,7 +162,7 @@ func (r *GeofabrikResolver) probe(ctx context.Context, url string) (bool, error)
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return false, err
+		return false, &transientProbeError{err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch {
@@ -124,9 +172,15 @@ func (r *GeofabrikResolver) probe(ctx context.Context, url string) (bool, error)
 		return false, nil
 	case redirectsToSameFile(resp):
 		return true, nil
+	case transientStatus(resp.StatusCode):
+		return false, &transientProbeError{fmt.Errorf("HEAD %s: unexpected status %s", url, resp.Status)}
 	default:
 		return false, fmt.Errorf("HEAD %s: unexpected status %s", url, resp.Status)
 	}
+}
+
+func transientStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code/100 == 5
 }
 
 // redirectsToSameFile reports whether resp is a redirect whose target still names
