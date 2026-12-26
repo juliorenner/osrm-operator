@@ -51,9 +51,11 @@ func TestBuildServingDeploymentReplicasAndStrategy(t *testing.T) {
 // desired state, so retained ReplicaSets serve no purpose). The progress deadline must
 // be explicit and follow the startup probe — the 600s API default is below even the
 // 15-minute default window, so every healthy swap would be stamped
-// ProgressDeadlineExceeded.
+// ProgressDeadlineExceeded. A non-default startup threshold proves the spec's probes,
+// not the defaults, reach the deadline.
 func TestBuildServingDeploymentRolloutMechanics(t *testing.T) {
 	dep := newDeployment()
+	dep.Spec.Serving.Probes.Startup = &osrmv1alpha1.ServingProbeSpec{FailureThreshold: ptr.To[int32](900)}
 	obj := buildDeployment(t, dep, newBuiltDataset())
 
 	if obj.Spec.RevisionHistoryLimit == nil || *obj.Spec.RevisionHistoryLimit != 0 {
