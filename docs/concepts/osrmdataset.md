@@ -47,7 +47,7 @@ stateDiagram-v2
     Compiling --> CreatingSnapshot: Job succeeded
     Compiling --> Failed: SourceNotFound, CompileOOMKilled or CompileJobFailed
     CreatingSnapshot --> Succeeded: snapshot ready, build disk deletion requested
-    CreatingSnapshot --> Failed: SnapshotFailed, an error and not ready 3 hours after creation
+    CreatingSnapshot --> Failed: SnapshotFailed, an error and not ready 2 hours after creation
     Succeeded --> [*]
     Failed --> [*]
 ```
@@ -82,7 +82,7 @@ Read them together:
 | `SourceNotFound` | Final | Geofabrik answered HTTP 404 for this region and date. |
 | `CompileOOMKilled` | Final | The compile container hit its memory limit (`spec.job.resources.limits.memory`). |
 | `CompileJobFailed` | Final | The Job failed for another reason. The message relays the Job's own reason. |
-| `SnapshotFailed` | Final | The VolumeSnapshot reports an error and is still not ready 3 hours after it was created. The message relays the error. |
+| `SnapshotFailed` | Final | The VolumeSnapshot reports an error and is still not ready 2 hours after it was created. The message relays the error. |
 | `StorageClassNotFound` | Waits | The StorageClass does not exist. Checked again every 5 minutes. |
 | `SnapshotAPIMissing` | Waits | The VolumeSnapshot CRDs are not installed. Checked again every 5 minutes. |
 | `SnapshotClassNotFound` | Waits | The VolumeSnapshotClass, or a default one, does not exist. Checked again every 5 minutes. |

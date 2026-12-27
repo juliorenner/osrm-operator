@@ -79,15 +79,16 @@ So a snapshot error follows the same split as a Job failure:
 | VolumeSnapshot | Outcome |
 | --- | --- |
 | `readyToUse: true`, error or not | Ready. A stale error is ignored. |
-| Error, not ready, created less than 3 hours ago | Still `CreatingSnapshot`. The message shows the error. The build PVC is kept. |
-| Error, not ready, created 3 hours ago or more | `SnapshotFailed`, terminal as before. The message relays the error. |
+| Error, not ready, created less than 2 hours ago | Still `CreatingSnapshot`. The message shows the error. The build PVC is kept. |
+| Error, not ready, created 2 hours ago or more | `SnapshotFailed`, terminal as before. The message relays the error. |
 | No error, not ready | `CreatingSnapshot`, with no deadline (unchanged). |
 
 - **The deadline is anchored on the VolumeSnapshot's `creationTimestamp`.** A manager restart does not
   reset it. ADR-0001's 2026-12-27 amendment covers the wake that fires it.
-- **3 hours is generous on purpose.** One disk image of 25 GB took 6m36s. The largest continent compiles
-  to about 95 GiB, about 25 minutes at that rate. A few extra hours in the build phase cost little; a
-  failed good build costs a whole rebuild.
+- **2 hours is generous on purpose.** One measured disk image of 25 GB took 6m36s; that one
+  measurement is the only rate we have. The largest continent compiles to about 95 GiB, about 25
+  minutes at that rate, so 2 hours is about 5 times the estimate. Extra time in the build phase costs
+  little; a failed good build costs a whole rebuild.
 - **The build PVC is kept while the snapshot can still become ready.** It is the only copy of the data.
   ADR-0009's delete runs only on `Ready` or on `SnapshotFailed`, as before.
 - **Deleting and recreating the snapshot was rejected.** The snapshot controller already retries the

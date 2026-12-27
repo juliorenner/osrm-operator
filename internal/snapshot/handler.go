@@ -39,11 +39,13 @@ const (
 // may still become ready before the build fails. Kubernetes documents status.error as
 // possibly transient: a CSI driver that builds a disk image blocks CreateSnapshot until
 // the image exists, the call times out after a few minutes, and the retry reports an
-// error while the first call still finishes. One such image of a 25 GB disk took 6m36s,
-// about 4 GB a minute. The largest continent compiles to about 95 GiB, about 25 minutes
-// at that rate (ADR-0004, 2026-12-27 amendment). Three hours covers about 700 GB, so a slow driver or a
-// bigger disk still fits; the cost of waiting is only a late report of a real failure.
-const SnapshotReadyDeadline = 3 * time.Hour
+// error while the first call still finishes. One measured image of a 25 GB disk took
+// 6m36s, about 4 GB a minute; that single measurement is the only rate we have. The
+// largest continent compiles to about 95 GiB, so about 25 minutes at that rate
+// (ADR-0004, 2026-12-27 amendment). Two hours is about 5 times that estimate, room for
+// a slower driver or a bigger disk; the cost of waiting is only a late report of a real
+// failure.
+const SnapshotReadyDeadline = 2 * time.Hour
 
 // SnapshotOutcome pairs the snapshot's phase with what the caller needs for the
 // condition message and the next wake.
