@@ -158,7 +158,7 @@ fetch() {
 # good .pbf on each retry, so stop before using it.
 fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf.md5" "${PBF}.md5" ||
   fail "could not fetch $url (curl exit $curl_exit, HTTP $code)"
-if [ ! -s "${PBF}.md5" ] || grep -Evqx "[0-9a-fA-F]{32} [ *]${PBF}" "${PBF}.md5"; then
+if [ "$(grep -c '' "${PBF}.md5")" -ne 1 ] || ! grep -Eqx "[0-9a-fA-F]{32} [ *]${PBF}" "${PBF}.md5"; then
   fail "${PBF}.md5 is not a checksum line for ${PBF}; not touching the volume"
 fi
 
@@ -176,13 +176,14 @@ if [ -f "${PBF}" ]; then
   if fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf" "${PBF}" -C - && md5sum -c "${PBF}.md5"; then
     exit 0
   fi
-  # No answer, a timeout, a rate limit or a 5xx can pass: keep the partial file for the
-  # next retry.
-  case "$code" in
-    000|408|429|5??) fail "could not resume $url (curl exit $curl_exit, HTTP $code)" ;;
+  # Resuming cannot work when the resumed file fails the checksum (curl exit 0), the
+  # range is ignored (33) or refused with a 4xx (22). Anything else (no answer, a cut
+  # transfer, a timeout, a rate limit, a 5xx) can pass: keep the partial file.
+  case "$curl_exit:$code" in
+    22:408|22:429) fail "could not resume $url (curl exit $curl_exit, HTTP $code)" ;;
+    0:*|33:*|22:4??) ;;
+    *) fail "could not resume $url (curl exit $curl_exit, HTTP $code)" ;;
   esac
-  # Anything else (the range ignored or refused, a resumed file that fails the checksum)
-  # means resuming cannot work.
   echo "the server did not resume ${PBF} (curl exit $curl_exit, HTTP $code); downloading it again from the start"
   rm -f "${PBF}"
 fi

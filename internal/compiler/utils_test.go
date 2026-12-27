@@ -36,6 +36,7 @@ type downloadTestServer struct {
 	md5Body      *string // when set, served as the .md5 instead of a valid checksum line
 	pbfStatus    int     // when set, the error status every .pbf request gets
 	rangedStatus int     // when set, the error status a ranged .pbf request gets
+	cutAfter     int     // when set, a .pbf answer drops the connection after this many body bytes
 
 	mu          sync.Mutex
 	pbfRequests []string // the Range header of each .pbf request, "" when none
@@ -83,10 +84,31 @@ func (s *downloadTestServer) servePBF(w http.ResponseWriter, r *http.Request) {
 		}
 	case s.ignoreRange:
 		_, _ = w.Write(s.pbf)
+	case s.cutAfter > 0:
+		// The headers promise the full length; the body stops short.
+		http.ServeContent(w, r, "", time.Time{}, &cutReader{ReadSeeker: bytes.NewReader(s.pbf), left: s.cutAfter})
 	default:
 		// ServeContent answers a Range with 206, or 416 when it starts at the end.
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(s.pbf))
 	}
+}
+
+// cutReader fails after left bytes, so http.ServeContent sends a short body.
+type cutReader struct {
+	io.ReadSeeker
+	left int
+}
+
+func (c *cutReader) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errors.New("connection cut by the test")
+	}
+	if len(p) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.ReadSeeker.Read(p)
+	c.left -= n
+	return n, err
 }
 
 func (s *downloadTestServer) rangeRequests() []string {
@@ -292,6 +314,22 @@ func TestDownloadScriptKeepsThePartialExtractOnATransportError(t *testing.T) {
 	}
 }
 
+// A transfer cut after the 206 headers is transient too: the partial file stays, grown
+// by whatever arrived, and is still a prefix of the extract.
+func TestDownloadScriptKeepsThePartialExtractWhenTheResumeIsCut(t *testing.T) {
+	server := &downloadTestServer{pbf: testExtract(), cutAfter: 1000}
+	half := len(server.pbf) / 2
+
+	run := runDownloadScript(t, server, server.pbf[:half])
+
+	if run.exitCode == 0 || run.exitCode == int(sourceNotFoundExitCode) {
+		t.Errorf("exit code = %d, want non-zero and not %d\n%s", run.exitCode, sourceNotFoundExitCode, run.output)
+	}
+	if len(run.pbf) < half || !bytes.HasPrefix(server.pbf, run.pbf) {
+		t.Errorf("the partial .pbf was lost or damaged (%d bytes, want a prefix of at least %d)", len(run.pbf), half)
+	}
+}
+
 // A 5xx is transient too. 501 is one curl does not retry, so the test stays fast; the
 // error page must not be appended to the partial file.
 func TestDownloadScriptKeepsThePartialExtractOnAServerError(t *testing.T) {
@@ -362,6 +400,10 @@ func TestDownloadScriptRejectsABadChecksumFile(t *testing.T) {
 		"html page": "<html><body>maintenance</body></html>\n",
 		"empty":     "",
 		"truncated": "4f2a9c",
+		// Two records for the file: one of them always fails, which would throw the
+		// good .pbf away.
+		"two records": "00000000000000000000000000000000  monaco-261220.osm.pbf\n" +
+			"11111111111111111111111111111111  monaco-261220.osm.pbf\n",
 	}
 
 	for name, body := range tests {
