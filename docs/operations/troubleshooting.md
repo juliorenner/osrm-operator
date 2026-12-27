@@ -73,6 +73,11 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
   ([Storage limits](../concepts/storage.md#limits-to-know)), or a PriorityClass that does not exist.
 - **The pod is OOM-killed.** In `heap` mode `limits.memory` must be above the dataset's size in
   memory. Raise `spec.serving.resources.limits.memory`.
+- **No new pod is created at all.** A ResourceQuota, an admission policy or a pod-security rule
+  refuses it. The swap is not reverted: the old pods keep serving, and the rollout goes on by itself
+  once the block is lifted. From the next release (on `main` now), the `DatasetUpToDate` message
+  (or `Ready`, outside a swap) relays the Deployment's replica failure, for example
+  `FailedCreate: … exceeded quota …`.
 - **The pod crash-loops right away.** A flag in `spec.serving.extraArgs` may be rejected by
   `osrm-routed`. Read the new pod's logs and events. The serving Deployment's `Progressing`
   condition only shows that the rollout stalled.

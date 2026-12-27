@@ -263,10 +263,20 @@ func classifyDatasetUpToDate(dep *osrmv1alpha1.OSRMDeployment, target dataset.Ta
 			retryPendingMessage(dep, outcome)}
 	case outcome.Phase == serving.SwapRetrying:
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
-			retryingMessage(dep, outcome)}
+			withReplicaFailure(retryingMessage(dep, outcome), outcome.Deploy)}
 	}
 	return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut,
-		fmt.Sprintf("Rolling out target dataset %q", targetName)}
+		withReplicaFailure(fmt.Sprintf("Rolling out target dataset %q", targetName), outcome.Deploy)}
+}
+
+// withReplicaFailure appends why the serving Deployment cannot create or remove pods,
+// when it says. A rollout or scale-up the cluster refuses pods to otherwise waits with
+// no cause on the OSRMDeployment.
+func withReplicaFailure(message string, deploy *appsv1.Deployment) string {
+	if detail := serving.ReplicaFailure(deploy); detail != "" {
+		return fmt.Sprintf("%s; the serving Deployment reports a replica failure (%s)", message, detail)
+	}
+	return message
 }
 
 // classifyReady is the value for Ready. Once something is served, only the serving
@@ -473,7 +483,7 @@ func retryNumber(dep *osrmv1alpha1.OSRMDeployment, swap osrmv1alpha1.DatasetSwap
 
 func initialDeployMessage(deploy *appsv1.Deployment) string {
 	if !serving.RolloutStalled(deploy) {
-		return "Waiting for the serving Deployment to become available"
+		return withReplicaFailure("Waiting for the serving Deployment to become available", deploy)
 	}
 	reason, message := serving.RolloutProgress(deploy)
 	return fmt.Sprintf("The serving Deployment is not progressing (%s: %s)", reason, message)
@@ -488,7 +498,7 @@ func classifyServingReady(deploy *appsv1.Deployment, served *osrmv1alpha1.OSRMDa
 	available, desired := serving.Availability(deploy)
 	if available == 0 {
 		return deployCondition{metav1.ConditionFalse, osrmv1alpha1.DeployReasonUnavailable,
-			"No serving replicas are available"}
+			withReplicaFailure("No serving replicas are available", deploy)}
 	}
 
 	servedName := recorded
@@ -497,8 +507,8 @@ func classifyServingReady(deploy *appsv1.Deployment, served *osrmv1alpha1.OSRMDa
 	}
 	if available < desired {
 		return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
-			fmt.Sprintf("Serving dataset %q with %d/%d desired replicas available",
-				servedName, available, desired)}
+			withReplicaFailure(fmt.Sprintf("Serving dataset %q with %d/%d desired replicas available",
+				servedName, available, desired), deploy)}
 	}
 	return deployCondition{metav1.ConditionTrue, osrmv1alpha1.DeployReasonReady,
 		fmt.Sprintf("Serving dataset %q", servedName)}
