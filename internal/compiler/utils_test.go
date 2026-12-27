@@ -5,6 +5,7 @@ import (
 	"crypto/md5" //nolint:gosec // the extract server publishes MD5 checksums; nothing here relies on MD5 for security
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,6 +33,10 @@ type downloadTestServer struct {
 	dropPBF     bool // close the connection without an answer for the .pbf
 	ignoreRange bool // answer every .pbf request with the whole file and 200
 
+	md5Body      *string // when set, served as the .md5 instead of a valid checksum line
+	pbfStatus    int     // when set, the error status every .pbf request gets
+	rangedStatus int     // when set, the error status a ranged .pbf request gets
+
 	mu          sync.Mutex
 	pbfRequests []string // the Range header of each .pbf request, "" when none
 }
@@ -44,6 +49,10 @@ func (s *downloadTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case pbfPath + ".md5":
 		if s.md5Missing {
 			http.NotFound(w, r)
+			return
+		}
+		if s.md5Body != nil {
+			_, _ = io.WriteString(w, *s.md5Body)
 			return
 		}
 		_, _ = fmt.Fprintf(w, "%x  %s\n", md5.Sum(s.pbf), pbfName) //nolint:gosec // see the import
@@ -62,6 +71,10 @@ func (s *downloadTestServer) servePBF(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s.pbfMissing:
 		http.NotFound(w, r)
+	case s.pbfStatus != 0:
+		http.Error(w, "<html>refused</html>", s.pbfStatus)
+	case s.rangedStatus != 0 && r.Header.Get("Range") != "":
+		http.Error(w, "<html>refused</html>", s.rangedStatus)
 	case s.dropPBF:
 		if hijacker, ok := w.(http.Hijacker); ok {
 			if conn, _, err := hijacker.Hijack(); err == nil {
@@ -96,6 +109,10 @@ func runDownloadScript(t *testing.T, server *downloadTestServer, existing []byte
 	t.Helper()
 	for _, tool := range []string{"curl", "md5sum"} {
 		if _, err := exec.LookPath(tool); err != nil {
+			// CI must not go green with the script untested.
+			if os.Getenv("CI") != "" {
+				t.Fatalf("the download script needs %s on PATH: %v", tool, err)
+			}
 			t.Skipf("the download script needs %s on PATH: %v", tool, err)
 		}
 	}
@@ -272,5 +289,96 @@ func TestDownloadScriptKeepsThePartialExtractOnATransportError(t *testing.T) {
 	}
 	if !bytes.Equal(run.pbf, partial) {
 		t.Errorf("the partial .pbf changed (%d bytes, want %d)", len(run.pbf), len(partial))
+	}
+}
+
+// A 5xx is transient too. 501 is one curl does not retry, so the test stays fast; the
+// error page must not be appended to the partial file.
+func TestDownloadScriptKeepsThePartialExtractOnAServerError(t *testing.T) {
+	server := &downloadTestServer{pbf: testExtract(), pbfStatus: http.StatusNotImplemented}
+	partial := server.pbf[:len(server.pbf)/2]
+
+	run := runDownloadScript(t, server, partial)
+
+	if run.exitCode == 0 || run.exitCode == int(sourceNotFoundExitCode) {
+		t.Errorf("exit code = %d, want non-zero and not %d\n%s", run.exitCode, sourceNotFoundExitCode, run.output)
+	}
+	if !bytes.Equal(run.pbf, partial) {
+		t.Errorf("the partial .pbf changed (%d bytes, want %d)", len(run.pbf), len(partial))
+	}
+}
+
+// The dated extract can disappear between two pods of one Job: a 404 while resuming
+// is as final as on the first download.
+func TestDownloadScriptExitsSourceNotFoundOnA404WhileResuming(t *testing.T) {
+	server := &downloadTestServer{pbf: testExtract(), pbfMissing: true}
+
+	run := runDownloadScript(t, server, server.pbf[:len(server.pbf)/2])
+
+	if run.exitCode != int(sourceNotFoundExitCode) {
+		t.Errorf("exit code = %d, want %d\n%s", run.exitCode, sourceNotFoundExitCode, run.output)
+	}
+}
+
+// A server or proxy that refuses ranged requests but serves plain ones: the script
+// gives up on resuming and downloads once from the start.
+func TestDownloadScriptRefetchesWhenTheRangeIsRefused(t *testing.T) {
+	server := &downloadTestServer{pbf: testExtract(), rangedStatus: http.StatusForbidden}
+	half := len(server.pbf) / 2
+
+	run := runDownloadScript(t, server, server.pbf[:half])
+
+	if run.exitCode != 0 {
+		t.Fatalf("exit code = %d, want 0\n%s", run.exitCode, run.output)
+	}
+	if !bytes.Equal(run.pbf, server.pbf) {
+		t.Errorf("the .pbf on the volume differs from the served one (%d bytes, want %d)", len(run.pbf), len(server.pbf))
+	}
+	want := []string{fmt.Sprintf("bytes=%d-", half), ""}
+	if got := server.rangeRequests(); !slices.Equal(got, want) {
+		t.Errorf(".pbf requests (Range headers) = %q, want %q", got, want)
+	}
+}
+
+// A 403 on every request: the resume is given up, so the partial file is deleted, and
+// the fresh download fails too. No error page may be left behind as the .pbf.
+func TestDownloadScriptFailsAndDropsThePartialWhenEveryRequestIsRefused(t *testing.T) {
+	server := &downloadTestServer{pbf: testExtract(), pbfStatus: http.StatusForbidden}
+
+	run := runDownloadScript(t, server, server.pbf[:len(server.pbf)/2])
+
+	if run.exitCode == 0 || run.exitCode == int(sourceNotFoundExitCode) {
+		t.Errorf("exit code = %d, want non-zero and not %d\n%s", run.exitCode, sourceNotFoundExitCode, run.output)
+	}
+	if run.pbf != nil {
+		t.Errorf("a .pbf of %d bytes is on the volume, want none:\n%s", len(run.pbf), run.pbf)
+	}
+}
+
+// A bad checksum file would fail every check and throw away a good .pbf on each retry,
+// so the script stops before using it and leaves the .pbf alone.
+func TestDownloadScriptRejectsABadChecksumFile(t *testing.T) {
+	tests := map[string]string{
+		"html page": "<html><body>maintenance</body></html>\n",
+		"empty":     "",
+		"truncated": "4f2a9c",
+	}
+
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			server := &downloadTestServer{pbf: testExtract(), md5Body: &body}
+
+			run := runDownloadScript(t, server, server.pbf)
+
+			if run.exitCode == 0 || run.exitCode == int(sourceNotFoundExitCode) {
+				t.Errorf("exit code = %d, want non-zero and not %d\n%s", run.exitCode, sourceNotFoundExitCode, run.output)
+			}
+			if got := server.rangeRequests(); len(got) != 0 {
+				t.Errorf(".pbf requests = %q, want none", got)
+			}
+			if !bytes.Equal(run.pbf, server.pbf) {
+				t.Errorf("the .pbf on the volume changed (%d bytes, want %d)", len(run.pbf), len(server.pbf))
+			}
+		})
 	}
 }

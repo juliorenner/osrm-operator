@@ -137,8 +137,11 @@ cd %[1]s
 BASENAME="${%[2]s##*/}-${%[3]s}"
 PBF="${BASENAME}.osm.pbf"
 
-# fetch URL FILE [CURL_FLAGS...] leaves curl's exit code in curl_exit. --fail keeps an
-# HTTP error page out of FILE, which may hold a partial download worth keeping.
+fail() { echo "$*" >&2; exit 1; }
+
+# fetch URL FILE [CURL_FLAGS...] leaves the HTTP status in code (000: no answer) and
+# curl's exit code in curl_exit. --fail keeps an HTTP error page out of FILE, which may
+# hold a partial download worth keeping.
 fetch() {
   url="$1"; out="$2"; shift 2
   curl_exit=0
@@ -147,17 +150,20 @@ fetch() {
     echo "source extract not found (HTTP 404): $url" >&2
     exit %[5]d
   fi
-  if [ "$curl_exit" -ne 0 ]; then
-    echo "could not fetch $url (curl exit $curl_exit, HTTP $code)" >&2
-    return 1
-  fi
+  return "$curl_exit"
 }
 
 # The checksum first: it is small, and it decides whether a .pbf on the volume is usable.
-fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf.md5" "${PBF}.md5"
+# A bad one (an HTML page, a cut-off answer) would fail every check and throw away a
+# good .pbf on each retry, so stop before using it.
+fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf.md5" "${PBF}.md5" ||
+  fail "could not fetch $url (curl exit $curl_exit, HTTP $code)"
+if [ ! -s "${PBF}.md5" ] || grep -Evqx "[0-9a-fA-F]{32} [ *]${PBF}" "${PBF}.md5"; then
+  fail "${PBF}.md5 is not a checksum line for ${PBF}; not touching the volume"
+fi
 
-# A .pbf here can only come from an earlier pod of this same Job: the compile script
-# deletes it when the build ends, so nothing carries over to a later build.
+# A .pbf found on the volume is used only if the checksum says so. Usually it was left
+# by an earlier pod of this Job; the compile script deletes it once a build succeeds.
 if [ -f "${PBF}" ] && md5sum -c "${PBF}.md5" >/dev/null 2>&1; then
   echo "${PBF} from an earlier attempt matches its checksum, skipping the download"
   exit 0
@@ -166,17 +172,23 @@ fi
 if [ -f "${PBF}" ]; then
   echo "resuming ${PBF} from an earlier attempt"
   # curl takes HTTP 416 (the file is already full length) as success, so the checksum
-  # decides. curl exits 33 when the server ignores the range.
+  # decides.
   if fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf" "${PBF}" -C - && md5sum -c "${PBF}.md5"; then
     exit 0
   fi
-  # Any other failure is transient: keep the partial file for the next retry.
-  [ "$curl_exit" -eq 0 ] || [ "$curl_exit" -eq 33 ] || exit 1
-  echo "downloading ${PBF} again from the start"
+  # No answer, a timeout, a rate limit or a 5xx can pass: keep the partial file for the
+  # next retry.
+  case "$code" in
+    000|408|429|5??) fail "could not resume $url (curl exit $curl_exit, HTTP $code)" ;;
+  esac
+  # Anything else (the range ignored or refused, a resumed file that fails the checksum)
+  # means resuming cannot work.
+  echo "the server did not resume ${PBF} (curl exit $curl_exit, HTTP $code); downloading it again from the start"
   rm -f "${PBF}"
 fi
 
-fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf" "${PBF}"
+fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf" "${PBF}" ||
+  fail "could not fetch $url (curl exit $curl_exit, HTTP $code)"
 md5sum -c "${PBF}.md5"
 `, dataDir, envRegion, envSourceDate, baseURL, sourceNotFoundExitCode)
 }
