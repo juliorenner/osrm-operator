@@ -84,7 +84,8 @@ restore that does not finish in time. See [Troubleshooting](../operations/troubl
 
 ## What to alert on
 
-The expressions are on [Metrics](../operations/metrics.md#alerts-to-start-with).
+Alert on a swap with no retry left (`SwapFailed`), and graph each reverted attempt. The
+expressions are on [Metrics](../operations/metrics.md#alerts-to-start-with).
 
 `SwapFailed` comes late. Each failed attempt takes at least the progress deadline (20 minutes by
 default), so with the defaults it comes at least about 19 hours after the first failure
