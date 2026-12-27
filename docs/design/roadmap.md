@@ -1,7 +1,8 @@
 # Roadmap
 
-There is no committed plan or date. This page lists only what the project's own docs name as
-open or future work. Each item is **being considered**: it may change, or not happen.
+There is no committed plan or date. This page lists what the project's own docs name as open or
+future work. Each item in a **Being considered** table may change, or not happen. One section lists
+work that is done on `main` but not yet in a release.
 
 The project is alpha. The API may still change between releases.
 
