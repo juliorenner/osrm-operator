@@ -1477,19 +1477,20 @@ spec:
                         type: object
                       startup:
                         description: |-
-                          Startup gives a new pod time to load the dataset. While it loads, each
-                          check fails at once, so the pod is restarted after periodSeconds times
-                          failureThreshold: the startup window. A longer timeoutSeconds only
-                          stretches checks that hang. A restart begins the load again, so a
-                          window shorter than the load never succeeds: the old pods keep serving
-                          while the new pod restarts, until the rollout gives up. The rollout
-                          gives up after the longer of periodSeconds and timeoutSeconds, times
-                          failureThreshold, plus 5 minutes without progress. Each pod that
-                          becomes available starts that time again; a pod restart does not. The
-                          5 minutes also cover the wait for a node and for the disk before the
-                          container starts. The longer of periodSeconds and timeoutSeconds, times
-                          failureThreshold, must be at most 24 hours. Defaults: periodSeconds 2,
-                          timeoutSeconds 1, failureThreshold 450, a 15-minute window.
+                          Startup gives a new pod time to load the dataset. In heap load mode the
+                          port stays closed while it loads, so each check fails at once and the
+                          pod is restarted after periodSeconds times failureThreshold: the
+                          startup window. A check that hangs, as it can in mmap mode, lasts up
+                          to timeoutSeconds. A restart begins the load again, so a window shorter
+                          than the load never succeeds: the old pods keep serving while the new
+                          pod restarts, until the rollout gives up. The longest window is the
+                          longer of periodSeconds and timeoutSeconds, times failureThreshold; it
+                          must be at most 24 hours. The rollout gives up after the longest window
+                          plus 5 minutes without progress. Each pod that becomes available starts
+                          that time again; a pod restart does not. The 5 minutes also cover the
+                          wait for a node and for the disk before the container starts.
+                          Defaults: periodSeconds 2, timeoutSeconds 1, failureThreshold 450, a
+                          15-minute window.
                         properties:
                           failureThreshold:
                             description: |-

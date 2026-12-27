@@ -20,9 +20,10 @@
 - **Every field is optional.** An unset field keeps its default, field by field.
 - **Readiness and liveness defaults do not change.** The startup default window goes from
   40 minutes to **15 minutes** (threshold 1200 → 450 at the same 2 s period).
-- **The startup window is `periodSeconds` × `failureThreshold`.** While the dataset loads the
-  port is closed, so each check is refused at once. A longer `timeoutSeconds` only stretches
-  checks that hang.
+- **The startup window is `periodSeconds` × `failureThreshold`.** In heap load mode the port is
+  closed while the dataset loads, so each check is refused at once. A longer `timeoutSeconds` only
+  stretches checks that hang, as they can with `loadMode: mmap`, where the port opens almost at
+  once.
 - **The progress deadline stays derived**: the longest the startup checks can run (the longer of
   `periodSeconds` and `timeoutSeconds`, × `failureThreshold`) + 300 s. The default deadline goes
   from 45 to **20 minutes** without progress.
@@ -119,10 +120,10 @@ still running when the next one is due delays it; the next one then starts at on
 
 | Check | Time per failed check | Window |
 | --- | --- | --- |
-| Refused (port closed while the dataset loads: the normal case) | `periodSeconds` | `periodSeconds` × `failureThreshold` |
-| Hangs until its timeout | the longer of `periodSeconds` and `timeoutSeconds` | at most that × `failureThreshold` |
+| Refused (heap load mode: the port is closed while the dataset loads) | `periodSeconds` | `periodSeconds` × `failureThreshold` |
+| Hangs until its timeout (can happen with `loadMode: mmap`: the port opens almost at once) | the longer of `periodSeconds` and `timeoutSeconds` | at most that × `failureThreshold` |
 
-Example: period 2, timeout 10, threshold 180. A pod that is still loading is restarted after about
+Example: period 2, timeout 10, threshold 180. A heap-mode pod that is still loading is restarted after about
 6 minutes, not 30. The deadline and the 24 h rule use the upper bound (30 minutes), so a slow but
 healthy load is never cut short by the deadline.
 
@@ -210,11 +211,27 @@ To keep today's 40-minute window and avoid the roll:
 
 | Step | kustomize install | Helm install |
 | --- | --- | --- |
-| 1. Apply the new OSRMDeployment CRD on its own. The old CRD does not know the field and drops it | `kubectl apply --server-side -f config/crd/bases/osrm.juliorenner_osrmdeployments.yaml` from the new release | `helm template osrm-operator <new chart> --show-only templates/crd/osrmdeployments.osrm.juliorenner.yaml \| kubectl apply --server-side --field-manager=helm -f -`. The field manager must be `helm`: with another manager the apply conflicts with Helm, and after `--force-conflicts` a later `helm upgrade` that changes the CRD fails. Verified with Helm v4.3, which applies server-side; not with Helm 3 |
+| 1. Apply the new OSRMDeployment CRD on its own. The old CRD does not know the field and drops it | `kubectl apply --server-side -f config/crd/bases/osrm.juliorenner_osrmdeployments.yaml` from the new release | `helm get values <release> -o yaml > values.yaml`, then `helm template <release> <new chart> -f values.yaml --show-only templates/crd/osrmdeployments.osrm.juliorenner.yaml \| kubectl apply --server-side --field-manager=helm -f -` |
 | 2. Set `spec.serving.probes.startup.failureThreshold: 1200` on those OSRMDeployments | same | same |
 | 3. Upgrade the operator | `make deploy` / the install bundle | `helm upgrade` |
 
 With the default period, 1200 gives today's exact template: nothing rolls.
+
+Helm notes:
+
+- Render with the release's own name and values: the output depends on them (with
+  `crd.enabled=false` it is empty).
+- Do the three steps back to back. The hand-applied CRD loses Helm's ownership label and
+  annotations (`app.kubernetes.io/managed-by`, `meta.helm.sh/release-*`) until the `helm upgrade`
+  in step 3 puts them back.
+- The field manager must be `helm`. Verified with Helm v4.3 on a release installed by Helm 4
+  (server-side apply). On a release installed by Helm 3, add `--force-conflicts` if the apply
+  reports a conflict; a client-side `helm upgrade` does not conflict. (In Helm 4, `helm upgrade`
+  keeps the apply method of the release's previous revision.)
+- If the CRD was already applied under another manager (for example `kubectl` with
+  `--force-conflicts`), a `helm upgrade` that changes the CRD fails with a conflict on
+  `.spec.versions`. Run that upgrade once with `helm upgrade --force-conflicts`; later upgrades
+  pass without it.
 
 **If the roll stalls anyway** (not raised in time): raise the threshold. The new template starts
 a new rollout. Until then, a pre-existing issue shows: the operator reads the stalled roll as a
@@ -280,7 +297,9 @@ from commit `0e76756`; later commits change only tests and docs.
 | Upgrade, pinned (kustomize) | new CRD applied first, `startup.failureThreshold: 1200` set, then this branch | same ReplicaSet and pod UID, `generation` 1: no roll; startup `2x1200`, deadline 2700 |
 | Upgrade, plain `helm upgrade` | published chart `0.4.0`, then this branch's chart | the CRD is upgraded with the release; both OSRMDeployments roll once to `2x450`, deadline 1200 |
 | Upgrade, pinned (Helm) | after `helm rollback` to `0.4.0`: new CRD rendered from the chart and applied with `--force-conflicts`, threshold pinned to 1200, then `helm upgrade` | pinned: same pod UID, `generation` unchanged, `2x1200`, 2700. Unpinned: rolled to `2x450`, 1200 |
-| Helm CRD ownership | CRDs only (`manager.enabled=false`): `0.4.0`, new CRD applied first, `helm upgrade`, then a second `helm upgrade` that changes the CRD | applied with `--force-conflicts`: the second upgrade fails (`conflict with "kubectl": .spec.versions`). Applied with `--field-manager=helm`: no conflict, both upgrades pass |
+| Helm, the three steps as written | published `0.4.0` installed by Helm v4.3, one OSRMDeployment Ready; CRD rendered with the release's name and values (`helm get values`), applied with `--field-manager=helm`; threshold pinned to 1200; `helm upgrade` to this branch's chart (operator image built from `29d5dd4`); then a second `helm upgrade` that changes the CRD | same pod UID, `generation` 1, `2x1200`, deadline 2700. Both upgrades pass. After step 1 the CRD had no `managed-by` label or `meta.helm.sh/release-*` annotations; after step 3 they were back |
+| Helm CRD ownership | CRD applied with `--force-conflicts` under `kubectl`, then `helm upgrade` changing the CRD | fails (`conflict with "kubectl": .spec.versions`); `helm upgrade --force-conflicts` passes, and the next upgrade passes without it |
+| Helm, client-side release | `0.4.0` installed with `--server-side=false` (CRDs only, as a Helm 3 release would be) | the `--field-manager=helm` apply conflicts; with `--force-conflicts` it applies; the next `helm upgrade` (client-side) and a CRD-changing one both pass |
 | Override each probe | startup `3 × 400`, readiness timeout 4, liveness `20 × 15` | template `3x400/1`, `10x3/4`, `20x15/5`, deadline 1500; a new ReplicaSet and pod |
 | Long startup checks | startup period 193 and timeout 193, threshold 400 | accepted (193 × 400 ≤ 86400); deadline 77500 = 193 × 400 + 300. A timeout above the period moving the deadline is covered by unit rows only (2550, 1300) |
 | Invalid values | liveness period 0; readiness threshold 43201; startup period 300 or timeout 300 (× 400) | each rejected at admission with its message |

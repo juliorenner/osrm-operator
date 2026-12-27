@@ -833,8 +833,8 @@ failed attempt. Expect no `forbidden` in the manager log (section 5): the featur
 
 `spec.serving.probes.{startup,readiness,liveness}` take `periodSeconds`, `timeoutSeconds` and
 `failureThreshold`. An unset field keeps its default. The startup window is `periodSeconds` x
-`failureThreshold`: while the dataset loads, each check is refused at once. A longer `timeoutSeconds`
-only stretches checks that hang. The Deployment's progress deadline is the longest the startup checks
+`failureThreshold`: in heap load mode, each check is refused at once while the dataset loads. A longer
+`timeoutSeconds` only stretches checks that hang (they can with `loadMode: mmap`). The Deployment's progress deadline is the longest the startup checks
 can run (the longer of `periodSeconds` and `timeoutSeconds`, x `failureThreshold`) plus 300 s.
 An edit that changes a resulting value rolls every serving pod; setting a field to its default does not.
 
@@ -851,7 +851,7 @@ show osrmdeployment-sample
 | b. One override per probe | patch `{"startup":{"periodSeconds":3,"failureThreshold":400},"readiness":{"timeoutSeconds":4},"liveness":{"periodSeconds":20,"failureThreshold":15}}` under `spec.serving.probes` | `1500 startup=3x400/1 readiness=10x3/4 liveness=20x15/5`; a new ReplicaSet and a new pod (`kubectl get rs,pods`) |
 | c. Invalid values | `liveness.periodSeconds: 0`; `readiness.failureThreshold: 43201`; `startup.periodSeconds: 300` (300 x 400 from case b is over a day) | each rejected at admission, the object unchanged |
 | d. Remove the overrides | patch `{"spec":{"serving":{"probes":null}}}` | back to case a, another roll |
-| e. Operator upgrade | from a release without the fields: one CR left alone, one set to `startup.failureThreshold: 1200` after applying the new CRD and before the new manager runs. With Helm, render the CRD from the new chart (`helm template ... --show-only templates/crd/osrmdeployments.osrm.juliorenner.yaml`) and apply it with `kubectl apply --server-side --field-manager=helm` | the first rolls (new ReplicaSet, startup `2x450`, deadline 1200); the second keeps its ReplicaSet and pod (`2x1200`, 2700) |
+| e. Operator upgrade | from a release without the fields: one CR left alone, one set to `startup.failureThreshold: 1200` after applying the new CRD and before the new manager runs. With Helm, render the CRD from the new chart with the release's name and values (`helm get values`, then `helm template ... --show-only templates/crd/osrmdeployments.osrm.juliorenner.yaml`), apply it with `kubectl apply --server-side --field-manager=helm`, and run the three steps back to back (proposal 0011, Compatibility) | the first rolls (new ReplicaSet, startup `2x450`, deadline 1200); the second keeps its ReplicaSet and pod (`2x1200`, 2700) |
 
 To see the window on its own, run a Pod whose port stays closed, with a startup probe of period 2,
 timeout 10 and threshold 15. The kubelet restarts it about 30 s after it starts (2 x 15), not 150 s:
