@@ -1,0 +1,128 @@
+# Documentation site, built from docs/ and published with GitHub Pages
+# (.github/workflows/docs.yml). Local build:
+#   python3 -m venv bin/docs-venv && bin/docs-venv/bin/pip install -r hack/docs/requirements.txt
+#   bin/docs-venv/bin/mkdocs serve        # or: mkdocs build --strict
+site_name: osrm-operator
+site_description: A Kubernetes operator that builds, serves and upgrades OSRM routing servers.
+site_url: https://juliorenner.github.io/osrm-operator/
+repo_url: https://github.com/juliorenner/osrm-operator
+repo_name: juliorenner/osrm-operator
+edit_uri: edit/main/docs/
+docs_dir: docs
+site_dir: site
+
+# Not published: docs/learning/ holds the maintainer's personal notes, and docs/plans/ is a
+# gitignored local folder.
+exclude_docs: |
+  learning/
+  plans/
+
+# A broken link or a missing page fails the build (strict mode in CI).
+strict: true
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: info
+  anchors: warn
+
+hooks:
+  # Rewrites links that leave docs/ (to Go code, the chart, the samples) to GitHub.
+  - hack/docs/hooks.py
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - search.suggest
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Dark theme
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Light theme
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+      # GitHub's heading ids, so links written for GitHub (#some-heading) work here too.
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Install: install.md
+  - Concepts:
+      - Architecture: concepts/architecture.md
+      - How storage works: concepts/storage.md
+      - OSRMDeployment: concepts/osrmdeployment.md
+      - OSRMDataset: concepts/osrmdataset.md
+      - Serving pods: concepts/serving-pods.md
+      - Load modes and algorithm: concepts/load-modes-and-algorithm.md
+  - Tasks:
+      - Upgrade a dataset: tasks/upgrade-a-dataset.md
+      - Scheduled upgrades: tasks/scheduled-upgrades.md
+      - When a swap fails: tasks/failed-swaps.md
+      - Roll back: tasks/rollback.md
+      - Scale to zero: tasks/scale-to-zero.md
+      - Autoscaling and disruption budget: tasks/autoscaling.md
+  - Operations:
+      - Conditions and status: operations/conditions.md
+      - Metrics: operations/metrics.md
+      - Troubleshooting: operations/troubleshooting.md
+  - Reference:
+      - API reference: reference/api.md
+  - Design:
+      - Design decisions: design/decisions.md
+      - Roadmap: design/roadmap.md
+      - Architecture decision records:
+          - adr/README.md
+          - ADR template: adr/template.md
+          - ADR-0001 Status and reconcile conventions: adr/0001-status-and-reconcile-conventions.md
+          - ADR-0002 Domain-handler packages: adr/0002-domain-handler-package-decomposition.md
+          - ADR-0003 Immutable one-shot dataset: adr/0003-immutable-one-shot-dataset.md
+          - ADR-0004 Job failure semantics: adr/0004-job-failure-semantics.md
+          - ADR-0005 Pod security baseline: adr/0005-pod-security-baseline.md
+          - ADR-0006 RBAC least privilege: adr/0006-rbac-least-privilege.md
+          - ADR-0007 Verification and static analysis: adr/0007-verification-and-static-analysis.md
+          - ADR-0008 Build artifacts are write-once: adr/0008-build-artifacts-write-once.md
+          - ADR-0009 Lifecycle and cleanup: adr/0009-lifecycle-and-cleanup.md
+          - ADR-0010 Exposure stops at the Service: adr/0010-exposure-stops-at-the-service.md
+          - ADR-0011 Server-side apply for serving resources: adr/0011-serving-resources-server-side-apply.md
+          - ADR-0012 Code readability conventions: adr/0012-code-readability-conventions.md
+          - ADR-0013 Thin controllers: adr/0013-thin-controllers-handlers-own-the-pass.md
+      - Proposals:
+          - proposals/README.md
+          - 0001 OSRM Operator: proposals/0001-osrm-operator.md
+          - 0002 Storage strategy: proposals/0002-storage-strategy.md
+          - 0003 OSRMDeployment API: proposals/0003-osrmdeployment-api.md
+          - 0004 Load modes and algorithm: proposals/0004-load-modes-and-algorithm.md
+          - 0005 Scheduled dataset upgrade: proposals/0005-scheduled-dataset-upgrade.md
+          - 0006 Production config surface: proposals/0006-production-config-surface.md
+          - 0007 Operator metrics: proposals/0007-operator-metrics.md
+          - 0008 Dataset history and rollback: proposals/0008-dataset-history-rollback.md
+          - 0009 Scale to zero: proposals/0009-scale-to-zero.md
+          - 0010 Swap retry: proposals/0010-swap-retry.md
+  - Contributing:
+      - Local testing: local-testing.md
