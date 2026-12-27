@@ -53,7 +53,7 @@
 - The startup probe restarts a pod that has not answered in time, and the restart begins the load
   again. A window shorter than the load never succeeds.
 - A small region loads in seconds. For it, 40 minutes only delays the moment a broken rollout is
-  noticed: the progress deadline is the window plus 5 minutes.
+  noticed: the progress deadline is the window plus 5 minutes (with the default timeout).
 - Liveness settings are a trade-off per workload: a short setting restarts a pod that is only busy,
   and each restart is a full reload.
 
@@ -165,7 +165,7 @@ No new step. Step 3 (serving) builds the pod template and the Deployment from th
 flowchart LR
   S[spec.serving.probes] --> T[resolve each probe: set field or default]
   T --> P[pod template: startup, readiness, liveness probes]
-  T --> D[Deployment: progressDeadlineSeconds = startup window + 300]
+  T --> D[Deployment: progressDeadlineSeconds = longest startup checks + 300]
 ```
 
 ## Contract
@@ -210,7 +210,7 @@ To keep today's 40-minute window and avoid the roll:
 
 | Step | kustomize install | Helm install |
 | --- | --- | --- |
-| 1. Apply the new OSRMDeployment CRD on its own. The old CRD does not know the field and drops it | `kubectl apply --server-side -f config/crd/bases/osrm.juliorenner_osrmdeployments.yaml` from the new release | `helm template osrm-operator <new chart> --show-only templates/crd/osrmdeployments.osrm.juliorenner.yaml \| kubectl apply --server-side --force-conflicts -f -`. `--force-conflicts` because Helm owns the CRD's fields; the next `helm upgrade` applies the same CRD |
+| 1. Apply the new OSRMDeployment CRD on its own. The old CRD does not know the field and drops it | `kubectl apply --server-side -f config/crd/bases/osrm.juliorenner_osrmdeployments.yaml` from the new release | `helm template osrm-operator <new chart> --show-only templates/crd/osrmdeployments.osrm.juliorenner.yaml \| kubectl apply --server-side --field-manager=helm -f -`. The field manager must be `helm`: with another manager the apply conflicts with Helm, and after `--force-conflicts` a later `helm upgrade` that changes the CRD fails. Verified with Helm v4.3, which applies server-side; not with Helm 3 |
 | 2. Set `spec.serving.probes.startup.failureThreshold: 1200` on those OSRMDeployments | same | same |
 | 3. Upgrade the operator | `make deploy` / the install bundle | `helm upgrade` |
 
@@ -271,7 +271,7 @@ A deployment whose nodes are slow to arrive raises the startup threshold.
 
 ## Verification record
 
-Kind (single node, Kubernetes v1.37.0), `europe/monaco` `261225`, 2026-12-26. Operator image built
+Kind (single node, Kubernetes v1.37.0), Helm v4.3, `europe/monaco` `261225`, 2026-12-26. Operator image built
 from commit `0e76756`; later commits change only tests and docs.
 
 | Case | What happened | Result |
@@ -280,8 +280,9 @@ from commit `0e76756`; later commits change only tests and docs.
 | Upgrade, pinned (kustomize) | new CRD applied first, `startup.failureThreshold: 1200` set, then this branch | same ReplicaSet and pod UID, `generation` 1: no roll; startup `2x1200`, deadline 2700 |
 | Upgrade, plain `helm upgrade` | published chart `0.4.0`, then this branch's chart | the CRD is upgraded with the release; both OSRMDeployments roll once to `2x450`, deadline 1200 |
 | Upgrade, pinned (Helm) | after `helm rollback` to `0.4.0`: new CRD rendered from the chart and applied with `--force-conflicts`, threshold pinned to 1200, then `helm upgrade` | pinned: same pod UID, `generation` unchanged, `2x1200`, 2700. Unpinned: rolled to `2x450`, 1200 |
+| Helm CRD ownership | CRDs only (`manager.enabled=false`): `0.4.0`, new CRD applied first, `helm upgrade`, then a second `helm upgrade` that changes the CRD | applied with `--force-conflicts`: the second upgrade fails (`conflict with "kubectl": .spec.versions`). Applied with `--field-manager=helm`: no conflict, both upgrades pass |
 | Override each probe | startup `3 × 400`, readiness timeout 4, liveness `20 × 15` | template `3x400/1`, `10x3/4`, `20x15/5`, deadline 1500; a new ReplicaSet and pod |
-| Timeout above period | startup timeout 193 on top of `3 × 400` | accepted (193 × 400 ≤ 86400); deadline 77500 = 193 × 400 + 300 |
+| Long startup checks | startup period 193 and timeout 193, threshold 400 | accepted (193 × 400 ≤ 86400); deadline 77500 = 193 × 400 + 300. A timeout above the period moving the deadline is covered by unit rows only (2550, 1300) |
 | Invalid values | liveness period 0; readiness threshold 43201; startup period 300 or timeout 300 (× 400) | each rejected at admission with its message |
 | A field set to its default | startup period 2, readiness timeout 2 on the pinned deployment | `generation` unchanged, no roll |
 | Remove the overrides | `probes: null` | back to the defaults and deadline 1200 |
