@@ -250,6 +250,29 @@ func TestReconcileFailsOnlyWhenTheUncachedReadAgrees(t *testing.T) {
 	}
 }
 
+// The uncached copy decides the outcome, so it is checked for ownership too: a ready
+// snapshot this dataset does not own must not let the build succeed on foreign data.
+func TestReconcileUncachedReadOfAForeignSnapshotIsAConflict(t *testing.T) {
+	ctx := context.Background()
+	ds := newDataset()
+	created := testNow.Add(-SnapshotReadyDeadline - time.Minute)
+	stale := existingSnapshot(ds, created, &snapshotv1.VolumeSnapshotStatus{
+		ReadyToUse: new(false),
+		Error:      &snapshotv1.VolumeSnapshotError{Message: new("rpc error: code = Aborted")},
+	})
+	foreign := existingSnapshot(ds, created, &snapshotv1.VolumeSnapshotStatus{ReadyToUse: new(true)})
+	foreign.OwnerReferences = nil
+
+	s := testScheme(t)
+	cached := fake.NewClientBuilder().WithScheme(s).WithObjects(ds, stale).Build()
+	uncached := fake.NewClientBuilder().WithScheme(s).WithObjects(ds, foreign).Build()
+	h := New(cached, uncached, s, clocktesting.NewFakePassiveClock(testNow))
+
+	if _, err := h.Reconcile(ctx, ds); !errors.Is(err, ErrSnapshotConflict) {
+		t.Errorf("err = %v, want ErrSnapshotConflict", err)
+	}
+}
+
 func TestReconcileClassNotFound(t *testing.T) {
 	ctx := context.Background()
 	ds := newDataset()

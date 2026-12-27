@@ -80,7 +80,7 @@ func (s *SnapshotHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 		if !metav1.IsControlledBy(snap, ds) {
 			return SnapshotOutcome{}, ErrSnapshotConflict
 		}
-		return s.confirmedOutcome(ctx, key, snap)
+		return s.confirmedOutcome(ctx, ds, key, snap)
 	}
 
 	if _, err := s.k8s.createSnapshot(ctx, ds); err != nil {
@@ -92,9 +92,10 @@ func (s *SnapshotHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 
 // confirmedOutcome classifies the cached snapshot, and re-reads it past the cache before
 // a failure: the failure is final, and the cache can still show an error the snapshot
-// controller has already cleared (ADR-0001's one-uncached-read rule).
-func (s *SnapshotHandler) confirmedOutcome(ctx context.Context, key client.ObjectKey,
-	cached *snapshotv1.VolumeSnapshot) (SnapshotOutcome, error) {
+// controller has already cleared (ADR-0001's one-uncached-read rule). The fresh copy
+// decides the outcome, so its ownership is checked again (ADR-0008).
+func (s *SnapshotHandler) confirmedOutcome(ctx context.Context, ds *v1alpha1.OSRMDataset,
+	key client.ObjectKey, cached *snapshotv1.VolumeSnapshot) (SnapshotOutcome, error) {
 	now := s.clock.Now()
 	outcome := snapshotOutcome(cached, now)
 	if outcome.Phase != SnapshotFailed {
@@ -107,6 +108,9 @@ func (s *SnapshotHandler) confirmedOutcome(ctx context.Context, key client.Objec
 	}
 	if !exists {
 		return SnapshotOutcome{Phase: SnapshotPending}, nil
+	}
+	if !metav1.IsControlledBy(fresh, ds) {
+		return SnapshotOutcome{}, ErrSnapshotConflict
 	}
 	return snapshotOutcome(fresh, now), nil
 }
