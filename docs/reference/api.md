@@ -423,6 +423,52 @@ _Appears in:_
 | `algorithm` _string_ | Algorithm is the routing algorithm the served dataset was compiled for —<br />the effective value, which lags spec.dataset.algorithm through a swap. |  | Optional <br /> |
 
 
+### ServingProbeSpec
+
+
+
+ServingProbeSpec is the timing of one health check, with the meaning these
+fields have on a Kubernetes container probe. An unset field keeps that
+probe's default.
+
+
+
+
+
+_Appears in:_
+- [ServingProbesSpec](#servingprobesspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `periodSeconds` _integer_ | PeriodSeconds is how often the check runs. 1 to 300. |  | Maximum: 300 <br />Minimum: 1 <br />Optional <br /> |
+| `timeoutSeconds` _integer_ | TimeoutSeconds is how long one check waits for an answer. 1 to 300. |  | Maximum: 300 <br />Minimum: 1 <br />Optional <br /> |
+| `failureThreshold` _integer_ | FailureThreshold is how many checks in a row must fail before the probe<br />acts. 1 to 43200. |  | Maximum: 43200 <br />Minimum: 1 <br />Optional <br /> |
+
+
+### ServingProbesSpec
+
+
+
+ServingProbesSpec tunes the three health checks of the serving pods. They
+keep their endpoint, a small routing query that answers only once the
+dataset is loaded; only their timing can be set. An edit that changes a
+resulting value rolls every serving pod, and each new pod loads the dataset
+again; it never rebuilds or swaps the dataset.
+
+
+
+
+
+_Appears in:_
+- [ServingSpec](#servingspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `startup` _[ServingProbeSpec](#servingprobespec)_ | Startup gives a new pod time to load the dataset. In heap load mode the<br />port stays closed while it loads, so each check fails at once and the<br />pod is restarted after periodSeconds times failureThreshold: the<br />startup window. A check that hangs, as it can in mmap mode, lasts up<br />to timeoutSeconds. A restart begins the load again, so a window shorter<br />than the load never succeeds: the old pods keep serving while the new<br />pod restarts, until the rollout gives up. The longest window is the<br />longer of periodSeconds and timeoutSeconds, times failureThreshold; it<br />must be at most 24 hours. The rollout gives up after the longest window<br />plus 5 minutes without progress. Each pod that becomes available starts<br />that time again; a pod restart does not. The 5 minutes also cover the<br />wait for a node and for the disk before the container starts.<br />Defaults: periodSeconds 2, timeoutSeconds 1, failureThreshold 450, a<br />15-minute window. |  | Optional <br />Rule: the longer of periodSeconds and timeoutSeconds, times failureThreshold, must be at most 86400 (24 hours) <br /> |
+| `readiness` _[ServingProbeSpec](#servingprobespec)_ | Readiness takes a loaded pod out of the Service while it does not<br />answer, and puts it back once it does. It never restarts the pod.<br />Defaults: periodSeconds 10, timeoutSeconds 2, failureThreshold 3. |  | Optional <br /> |
+| `liveness` _[ServingProbeSpec](#servingprobespec)_ | Liveness restarts a loaded pod that stops answering. A short setting<br />restarts a pod that is only busy, and every restart loads the whole<br />dataset again, which can take minutes. Defaults: periodSeconds 10,<br />timeoutSeconds 5, failureThreshold 30, about 5 minutes of silence. |  | Optional <br /> |
+
+
 ### ServingSpec
 
 
@@ -468,6 +514,7 @@ _Appears in:_
 | `resources` _[ComputeResources](#computeresources)_ | Resources sets CPU and memory requests and limits for the serving<br />pods. Serving config, like nodeSelector: an edit rolls the serving<br />Deployment in place, never a rebuild or dataset swap. When unset,<br />the serving containers run without requests or limits. |  | Optional <br />Rule: cpu request must not exceed cpu limit <br />Rule: memory request must not exceed memory limit <br /> |
 | `loadMode` _string_ | LoadMode is how osrm-routed holds the dataset: "heap" (the default)<br />loads it into process memory; "mmap" maps the data files instead, so<br />committed memory drops to the page cache the kernel keeps, which is<br />reclaimable under pressure at the cost of paging. Serving config, like<br />replicas: an edit rolls the serving Deployment in place, never a rebuild<br />or dataset swap. mmap needs osrm-backend v5.23.0 or newer and keeps the<br />backing disk in the hot path for the life of the pod, so pair it with an<br />SSD-class storage class — chosen at creation, since spec.storage is<br />immutable. | heap | Enum: [heap mmap] <br />Optional <br /> |
 | `extraArgs` _string array_ | ExtraArgs are additional osrm-routed command-line arguments, passed<br />through as given (for example ["--max-table-size", "8000"] to raise the<br />default cap of 100 coordinates per table request). They are placed<br />before the arguments the operator sets itself, and the flags the<br />operator owns are rejected: the algorithm and load mode come from the<br />dataset and loadMode, shared memory is not supported, and the port,<br />bind address and dataset path are what the Service and probes rely on.<br />Serving config, like loadMode: an edit rolls the serving Deployment in<br />place. An argument osrm-routed rejects leaves the new pod crash-looping<br />while the old pods keep serving; the cause is on the serving<br />Deployment's Progressing condition. |  | MaxItems: 32 <br />items:MaxLength: 256 <br />Optional <br />Rule: extraArgs must not set an argument the operator owns (algorithm, mmap/memory_file, shared-memory, dataset-name, port, ip, trial, help, version) or a dataset path <br /> |
+| `probes` _[ServingProbesSpec](#servingprobesspec)_ | Probes tunes the health checks of the serving pods. Every field is<br />optional, and an unset field keeps its default. |  | Optional <br /> |
 
 
 ### StorageSpec

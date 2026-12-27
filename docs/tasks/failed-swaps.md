@@ -1,7 +1,7 @@
 # When a swap fails
 
-A swap fails when the rollout makes no progress for 45 minutes: the serving Deployment's progress
-deadline. In practice that is per new pod, not a limit on the whole swap. Then the operator:
+A swap fails when the rollout makes no progress for the serving Deployment's progress deadline:
+20 minutes by default, derived from `spec.serving.probes.startup` (45 minutes in `v0.4.0`). In practice that is per new pod, not a limit on the whole swap. Then the operator:
 
 1. points the pods back at the dataset they served before (the **revert**),
 2. records the failure in `status.datasetSwap`,
@@ -89,7 +89,8 @@ restore that does not finish in time. See [Troubleshooting](../operations/troubl
 | A swap with no retry left | `osrm_deployment_condition{type="DatasetUpToDate",reason="SwapFailed"} == 1` |
 | Each failed attempt (graph, not page) | `increase(osrm_deployment_swaps_total{result="reverted"}[1d])` |
 
-`SwapFailed` comes late. Each failed attempt takes at least 45 minutes, so with the defaults it
-comes at least about 20 hours after the first failure (3 × (6 h + at least 45 min)), longer if a
+`SwapFailed` comes late. Each failed attempt takes at least the progress deadline (20 minutes by
+default), so with the defaults it comes at least about 19 hours after the first failure
+(3 × (6 h + at least 20 min); about 20 hours in `v0.4.0`), longer if a
 retry waits for the pods. `SwapRetryPending` heals on
 its own, so it is usually not worth a page, but alert on it if you need to know sooner.

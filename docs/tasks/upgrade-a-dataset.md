@@ -52,8 +52,8 @@ kubectl get osrmdataset                 # the new build appears next to the serv
 
 ## If the new pods do not start
 
-If the rollout makes no progress for 45 minutes (the Deployment's progress deadline, in practice per
-new pod), the operator
+If the rollout makes no progress for the Deployment's progress deadline (20 minutes by default, in
+practice per new pod), the operator
 points the pods back at the old dataset. It plans a retry while `spec.swapRetry.limit` allows one. See
 [When a swap fails](failed-swaps.md).
 
