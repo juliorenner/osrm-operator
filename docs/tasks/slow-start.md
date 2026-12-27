@@ -4,9 +4,6 @@ A new serving pod restores its disk and loads the dataset. The startup probe giv
 default. A pod that has not answered by then is restarted, and the load starts again from zero. So
 a region that needs longer than 15 minutes to load never becomes ready. Raise the limit.
 
-The probe fields came in `v0.5.0`. In `v0.4.0` the probes are fixed:
-40 minutes to start, a 45-minute progress deadline.
-
 ## Raise the startup limit
 
 ```yaml
@@ -35,16 +32,5 @@ spec:
 `readiness` and `liveness` take the same three fields. Their defaults are in
 [Serving pods](../concepts/serving-pods.md#probes).
 
-## Upgrading to `v0.5.0`
-
-The default startup window drops from 40 to 15 minutes, and the startup probe is part of the pod
-template. So the upgrade rolls every serving pod of every `OSRMDeployment` that keeps the default,
-once. Old pods keep serving during the roll.
-
-| Your region loads in | Before you upgrade |
-| --- | --- |
-| Under 15 minutes | Nothing. Expect one roll. |
-| Over 15 minutes, or you want no roll | Apply the new CRD on its own, set `startup.failureThreshold: 1200` (the old 40-minute window, the exact old template), then upgrade the operator. Nothing rolls. |
-
-The exact commands, for a kustomize install and for Helm, are in
-[proposal 0011](../proposals/0011-serving-probes.md#compatibility-and-rollout).
+Upgrading from `v0.4.0` changes the default window and can roll the serving pods once: see
+[Upgrading to `v0.5.0`](../install.md#upgrading-to-v050).
