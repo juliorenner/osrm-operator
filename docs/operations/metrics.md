@@ -30,6 +30,10 @@ Notes:
 - The build metrics have no dataset name label, so the number of series stays bounded per region
   and profile.
 - When an `OSRMDeployment` is deleted, its series are removed. The build counters stay.
+- Prometheus adds its own `namespace` label to each scraped series, so the metrics' `namespace`
+  label arrives as `exported_namespace`. To keep it as `namespace`, set `honorLabels: true` on the
+  ServiceMonitor endpoint (`honor_labels: true` in a plain scrape config). The chart's
+  ServiceMonitor does not set it. The expressions on this page assume `namespace`.
 
 ## Alerts to start with
 
@@ -38,6 +42,7 @@ Notes:
 | A swap with no retry left | `osrm_deployment_condition{type="DatasetUpToDate",reason="SwapFailed"} == 1` |
 | Not ready | `max by (namespace, name) (osrm_deployment_condition{type="Ready",status="False"}) == 1` for some minutes (the `max` keeps the alert firing when the reason changes) |
 | A forgotten pin | `osrm_deployment_condition{type="UpstreamTracking",reason="Pinned"} == 1` for longer than a rollback should last |
+| Each failed swap attempt (graph, not page) | `increase(osrm_deployment_swaps_total{result="reverted"}[1d])` |
 | A build failed | `increase(osrm_dataset_builds_total{reason!="Succeeded"}[1h]) > 0` |
 | Old data | see below |
 

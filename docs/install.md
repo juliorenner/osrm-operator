@@ -128,6 +128,57 @@ The metrics are listed on [Metrics](operations/metrics.md).
 - The leader-election Lease outlives the release: the manager creates it, not Helm. Delete the
   release namespace to remove it.
 
+### Version notes
+
+| Release | Change |
+| --- | --- |
+| `v0.5.0` | The probes are configurable in `spec.serving.probes`. The default startup window drops from 40 to 15 minutes, and the default progress deadline from 45 to 20 minutes ([Give pods more time to start](tasks/slow-start.md)). |
+| `v0.5.0` | The upstream check asks a date again after a timeout, a network error, a 5xx or a 429, up to 3 attempts. Before, the first such answer failed the check. |
+| `v0.5.1` | A VolumeSnapshot error is waited on for up to 2 hours before the build fails. Before, the first error failed the build. |
+
+### Upgrading to `v0.5.0`
+
+The default startup window drops from 40 to 15 minutes, and the startup probe is part of the pod
+template. So the upgrade rolls every serving pod of every `OSRMDeployment` that keeps the default,
+once. Old pods keep serving during the roll.
+
+| Your region loads in | Before you upgrade |
+| --- | --- |
+| Under 15 minutes | Nothing. Expect one roll. |
+| Over 15 minutes, or you want no roll | Keep the old 40-minute window with the steps below. Nothing rolls. |
+
+Do the three steps back to back:
+
+1. Apply the new `OSRMDeployment` CRD on its own. The old CRD does not know the probe fields and
+   drops them. After a Helm install, render it with the release's own name and values:
+
+    ```bash
+    helm get values <release> --namespace <release-namespace> -o yaml > values.yaml
+    helm template <release> oci://ghcr.io/juliorenner/charts/osrm-operator --version 0.5.0 -f values.yaml \
+      --show-only templates/crd/osrmdeployments.osrm.juliorenner.yaml \
+      | kubectl apply --server-side --field-manager=helm -f -
+    ```
+
+    After an `install.yaml` install:
+
+    ```bash
+    kubectl apply --server-side -f https://raw.githubusercontent.com/juliorenner/osrm-operator/v0.5.0/config/crd/bases/osrm.juliorenner_osrmdeployments.yaml
+    ```
+
+2. Set `spec.serving.probes.startup.failureThreshold: 1200` on those `OSRMDeployment`s. With the
+   default 2-second period, that is the old 40-minute window and the exact old pod template.
+3. Upgrade the operator: `helm upgrade`, or apply the new `install.yaml`.
+
+Helm notes:
+
+- With `crd.enabled=false` the render is empty, because the release does not own the CRDs. Apply
+  the CRD the way you manage it, for example with the `install.yaml` command.
+- The field manager must be `helm`. On a release installed by Helm 3, add `--force-conflicts` if
+  the apply reports a conflict.
+- Until step 3, the hand-applied CRD lacks Helm's ownership labels. `helm upgrade` puts them back.
+- If the CRD was already applied under another field manager, a `helm upgrade` that changes the
+  CRD fails with a conflict. Run that upgrade once with `--force-conflicts`.
+
 ### Remove everything
 
 After a Helm install:

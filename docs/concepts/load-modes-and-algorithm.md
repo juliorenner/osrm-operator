@@ -33,10 +33,8 @@ the value the pods run.
 - `mmap` needs osrm-backend `v5.23.0` or newer, as the `loadMode` field documentation says.
 - `mmap` keeps the disk in the hot path for the life of the pod. Use an SSD-class StorageClass.
   `spec.storage` is immutable, so choose it when you create the `OSRMDeployment`.
-- If an `mmap` pod fails to start while old pods are serving, they keep serving and the deployment
-  stays `Ready`. With no pod serving, `Ready` is `False`: reason `Deploying` on a first deploy,
-  `Unavailable` on a scale-up from zero. The cause is in the new pod's logs and events. The serving Deployment's `Progressing` condition shows
-  that the rollout stalled.
+- An `mmap` pod that fails to start leaves the old pods serving. With no old pod, `Ready` reads
+  `Deploying` or `Unavailable` ([Troubleshooting](../operations/troubleshooting.md#pods-are-slow-to-start-or-never-become-ready)).
 - How much memory to request for an `mmap` pod is not measured yet
   ([proposal 0006](../proposals/0006-production-config-surface.md#open-questions-and-future-work)).
 
@@ -68,6 +66,5 @@ spec:
   shared memory, dataset name, port, IP, `--trial`, help and version. Any argument ending in `.osrm`
   is rejected too.
 - At most 32 arguments, each at most 256 characters.
-- A flag that `osrm-routed` rejects leaves the new pod crash-looping. If old pods are serving, they
-  keep serving. With no pod serving, `Ready` is `False`: reason `Deploying` on a first deploy,
-  `Unavailable` on a scale-up from zero. The cause is in the new pod's logs and events.
+- A flag that `osrm-routed` rejects leaves the new pod crash-looping, and the old pods serving. With
+  no old pod, `Ready` reads `Deploying` or `Unavailable` ([Troubleshooting](../operations/troubleshooting.md#pods-are-slow-to-start-or-never-become-ready)).

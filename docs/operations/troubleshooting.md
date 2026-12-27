@@ -64,7 +64,7 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
 ## Pods are slow to start, or never become ready
 
 - **The disk is slow.** In `heap` mode a pod reads the whole dataset before it answers. A pod has
-  15 minutes by default (40 minutes in `v0.4.0`); after that it is restarted and the load begins
+  15 minutes by default; after that it is restarted and the load begins
   again. Raise `spec.serving.probes.startup.failureThreshold`
   ([Give pods more time to start](../tasks/slow-start.md)). See
   [Disk speed and pod start time](../concepts/storage.md#disk-speed-and-pod-start-time).
@@ -83,15 +83,15 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
   condition only shows that the rollout stalled.
 
 During a swap the old pods keep serving through all of this. If the rollout makes no progress for
-the progress deadline (20 minutes by default, 45 minutes in `v0.4.0`; in practice, a new pod is not
+the progress deadline (20 minutes by default; in practice, a new pod is not
 ready within that time), the swap is reverted ([Recover from a failed swap](../tasks/failed-swaps.md)).
 
 ## An upstream check failed
 
 `UpstreamTracking` (or, before the first build, `Ready`) reads `UpstreamCheckFailed`, and the
 message names the failure. Serving is not touched. A failed check runs again every 5 minutes for
-up to an hour, unless no dated extract was found at all. From `v0.5.0`, a
-timeout, a 5xx or a 429 from Geofabrik is also asked again a few times before the check fails. If
+up to an hour, unless no dated extract was found at all. A timeout, a 5xx or a 429 from Geofabrik
+is also asked again a few times before the check fails. If
 it keeps failing, check that the manager can reach `download.geofabrik.de` on port 443. See
 [Schedule upgrades](../tasks/scheduled-upgrades.md#when-a-check-fails).
 

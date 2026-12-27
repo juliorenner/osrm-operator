@@ -67,7 +67,7 @@ The operator checks these and reports a named reason when one is missing. It doe
 | The `snapshot.storage.k8s.io` CRDs are installed | OSRMDataset | `SnapshotAPIMissing` |
 | The snapshot controller runs | Not checked: without it the VolumeSnapshot never becomes ready | Reason stays `CreatingSnapshot` |
 | The VolumeSnapshotClass in `spec.storage.snapshotClassName` exists, or, when the field is not set, the cluster has a default class | OSRMDataset | `SnapshotClassNotFound` |
-| The CSI driver can take a snapshot and restore a disk from it | Not checked: a failure shows on the VolumeSnapshot or the pod | `SnapshotFailed` if the snapshot still has an error [2 hours after it was created](osrmdataset.md#reasons) (at the first error in `v0.5.0` and earlier), or a pod stuck `Pending` |
+| The CSI driver can take a snapshot and restore a disk from it | Not checked: a failure shows on the VolumeSnapshot or the pod | `SnapshotFailed` if the snapshot still has an error [2 hours after it was created](osrmdataset.md#reasons), or a pod stuck `Pending` |
 
 Why `WaitForFirstConsumer`: each serving disk is restored where its pod lands. With `Immediate`
 binding the disk can be created in a zone the pod cannot reach. A standalone `OSRMDataset` does not
@@ -150,30 +150,13 @@ until the pod is ready depends mostly on how fast its disk can read, not on CPU.
   on your instance." Its per-GiB throughput figures are lower for standard (HDD) disks than for
   balanced or SSD disks.
 
-### The startup window
-
-Each serving pod has a startup window: the startup probe runs every 2 seconds and allows 450
-failures, so by default a pod has **15 minutes** to answer its first health check. Raise it with
-`spec.serving.probes.startup.failureThreshold` ([Give pods more time to start](../tasks/slow-start.md)).
-The probe fields came in `v0.5.0`; in `v0.4.0` the window is fixed at 40 minutes.
-
-| What happens | Effect |
-| --- | --- |
-| The pod answers within the window | The startup probe passes once. Only then do the liveness and readiness probes start. |
-| The pod does not answer within the window | Kubernetes restarts the container. The load starts again from zero. |
-
-So a pod whose load takes longer than the window never becomes ready: each restart begins the same
-load again. The rollout deadline of a dataset swap is derived from the same window, plus 5 minutes
-for scheduling, disk restore and image pull: 20 minutes by default (45 minutes in `v0.4.0`). A swap
-whose pods need longer fails and is reverted ([Recover from a failed swap](../tasks/failed-swaps.md)).
+A pod whose load takes longer than its startup window is restarted each time and never becomes ready.
+[Give pods more time to start](../tasks/slow-start.md) explains the window and how to raise it.
 
 ### What to do
 
 - Choose a StorageClass with enough read throughput for the size of the region. `spec.storage` is
   immutable, so this choice is made when you create the resource.
-- If a large region starts slowly, or never passes its startup probe, look at the disk class and
-  the disk size first. A region that needs more than 15 minutes to load needs a larger
-  `spec.serving.probes.startup.failureThreshold`.
 - `mmap` mode does not read the files up front. Its startup probe passes almost at once, while its
   page cache is still cold: the first real queries then read from disk. In `mmap` mode the disk
   stays in the hot path for the life of the pod, so it needs a fast disk too

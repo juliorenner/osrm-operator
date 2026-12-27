@@ -32,11 +32,6 @@ query that only answers once the dataset is loaded.
 - Each probe can be tuned in `spec.serving.probes.startup`, `readiness` and `liveness`, with
   `periodSeconds`, `timeoutSeconds` and `failureThreshold`. An unset field keeps its default. See
   [Give pods more time to start](../tasks/slow-start.md).
-- The startup window is `periodSeconds` × `failureThreshold`. In `heap` mode the port stays closed
-  while the data loads, so each check fails at once. A longer `timeoutSeconds` only stretches checks
-  that hang, as they can in `mmap` mode.
-- The probe fields came in `v0.5.0`. In `v0.4.0` the probes are fixed
-  and the startup probe allows 1200 failures: 40 minutes.
 - How fast a pod loads depends on its disk class. See
   [Disk speed and pod start time](storage.md#disk-speed-and-pod-start-time).
 
@@ -45,7 +40,7 @@ query that only answers once the dataset is loaded.
 | Setting | Value | Why |
 | --- | --- | --- |
 | Strategy | `RollingUpdate`, `maxSurge: 1`, `maxUnavailable: 0` | Never lose serving capacity. One extra disk at a time. |
-| `progressDeadlineSeconds` | 1200 (20 minutes) by default | The longest startup window (the longer of `periodSeconds` and `timeoutSeconds`, × `failureThreshold`) plus 5 minutes for scheduling, disk restore and image pull. It follows `spec.serving.probes.startup`. In `v0.4.0`: 2700 (45 minutes). |
+| `progressDeadlineSeconds` | 1200 (20 minutes) by default | The longest startup window (the longer of `periodSeconds` and `timeoutSeconds`, × `failureThreshold`) plus 5 minutes for scheduling, disk restore and image pull. It follows `spec.serving.probes.startup`. |
 | `revisionHistoryLimit` | 0 | `kubectl rollout undo` could bring back a template whose snapshot is gone. Roll back with a spec edit instead ([Roll back](../tasks/rollback.md)). |
 
 When a dataset swap passes the progress deadline, the operator points the pods back at the served

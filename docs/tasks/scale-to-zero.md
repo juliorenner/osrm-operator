@@ -32,11 +32,5 @@ The design is in [proposal 0009](../proposals/0009-scale-to-zero.md).
 
 ## Alerts at zero
 
-At zero the served date does not move, so an alert on the age of the served data would fire for a
-region you stopped on purpose. Leave those out:
-
-```promql
-(time() - osrm_deployment_served_source_timestamp_seconds) > 14 * 86400
-  unless on (namespace, name)
-  osrm_deployment_condition{type="Ready", reason="ScaledToZero"}
-```
+At zero the served date does not move. The old-data alert on [Metrics](../operations/metrics.md#alerts-to-start-with)
+leaves out regions scaled to zero on purpose.
