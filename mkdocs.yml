@@ -50,6 +50,9 @@ theme:
         icon: material/brightness-4
         name: Light theme
 
+extra_css:
+  - stylesheets/nav.css
+
 markdown_extensions:
   - admonition
   - attr_list
@@ -75,18 +78,18 @@ nav:
   - Install: install.md
   - Concepts:
       - Architecture: concepts/architecture.md
-      - How storage works: concepts/storage.md
+      - Storage: concepts/storage.md
       - OSRMDeployment: concepts/osrmdeployment.md
       - OSRMDataset: concepts/osrmdataset.md
       - Serving pods: concepts/serving-pods.md
       - Load modes and algorithm: concepts/load-modes-and-algorithm.md
   - Tasks:
       - Upgrade a dataset: tasks/upgrade-a-dataset.md
-      - Scheduled upgrades: tasks/scheduled-upgrades.md
-      - When a swap fails: tasks/failed-swaps.md
+      - Schedule upgrades: tasks/scheduled-upgrades.md
+      - Recover from a failed swap: tasks/failed-swaps.md
       - Roll back: tasks/rollback.md
       - Scale to zero: tasks/scale-to-zero.md
-      - Autoscaling and disruption budget: tasks/autoscaling.md
+      - Autoscale and set a disruption budget: tasks/autoscaling.md
       - Give pods more time to start: tasks/slow-start.md
   - Operations:
       - Conditions and status: operations/conditions.md

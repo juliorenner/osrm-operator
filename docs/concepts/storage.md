@@ -1,4 +1,4 @@
-# How storage works
+# Storage
 
 The operator uses one storage model, called **snapshot per pod**:
 
@@ -166,7 +166,7 @@ The probe fields are on `main` and come with the next release; in `v0.4.0` the w
 So a pod whose load takes longer than the window never becomes ready: each restart begins the same
 load again. The rollout deadline of a dataset swap is derived from the same window, plus 5 minutes
 for scheduling, disk restore and image pull: 20 minutes by default (45 minutes in `v0.4.0`). A swap
-whose pods need longer fails and is reverted ([When a swap fails](../tasks/failed-swaps.md)).
+whose pods need longer fails and is reverted ([Recover from a failed swap](../tasks/failed-swaps.md)).
 
 ### What to do
 

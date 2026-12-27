@@ -1,4 +1,4 @@
-# Autoscaling and disruption budget
+# Autoscale and set a disruption budget
 
 Both are optional blocks under `spec.serving`. The operator creates a HorizontalPodAutoscaler and a
 PodDisruptionBudget with the name of the `OSRMDeployment`, and deletes them when you remove the block.

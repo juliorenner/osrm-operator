@@ -1,4 +1,4 @@
-# When a swap fails
+# Recover from a failed swap
 
 A swap fails when the rollout makes no progress for the serving Deployment's progress deadline:
 20 minutes by default, derived from `spec.serving.probes.startup` (45 minutes in `v0.4.0`). In practice that is per new pod, not a limit on the whole swap. Then the operator:

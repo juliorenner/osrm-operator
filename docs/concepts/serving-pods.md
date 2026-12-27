@@ -49,7 +49,7 @@ query that only answers once the dataset is loaded.
 | `revisionHistoryLimit` | 0 | `kubectl rollout undo` could bring back a template whose snapshot is gone. Roll back with a spec edit instead ([Roll back](../tasks/rollback.md)). |
 
 When a dataset swap passes the progress deadline, the operator points the pods back at the served
-dataset ([When a swap fails](../tasks/failed-swaps.md)).
+dataset ([Recover from a failed swap](../tasks/failed-swaps.md)).
 
 ## Shutdown
 

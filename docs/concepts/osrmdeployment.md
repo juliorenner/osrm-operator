@@ -52,9 +52,9 @@ comments. Every field is in the [API reference](../reference/api.md#osrmdeployme
 | `spec.dataset` | What data to build: region, profile, source date, backend version, algorithm, and the compile pod settings (`job`). |
 | `spec.serving` | How to serve it: replicas, load mode, resources, scheduling, autoscaling, disruption budget, extra `osrm-routed` flags, probe timing. See [Serving pods](serving-pods.md). |
 | `spec.storage` | The StorageClass, VolumeSnapshotClass and disk size. See [Storage](storage.md). |
-| `spec.upgrade` | An optional schedule to follow new upstream dates. See [Scheduled upgrades](../tasks/scheduled-upgrades.md). |
+| `spec.upgrade` | An optional schedule to follow new upstream dates. See [Schedule upgrades](../tasks/scheduled-upgrades.md). |
 | `spec.history` | How many previous datasets to keep for rollback. See [Roll back](../tasks/rollback.md). |
-| `spec.swapRetry` | How a failed swap is retried. See [When a swap fails](../tasks/failed-swaps.md). |
+| `spec.swapRetry` | How a failed swap is retried. See [Recover from a failed swap](../tasks/failed-swaps.md). |
 
 ## What an edit does
 
