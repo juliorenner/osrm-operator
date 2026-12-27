@@ -32,7 +32,6 @@ hooks:
 theme:
   name: material
   features:
-    - navigation.tabs
     - navigation.sections
     - navigation.indexes
     - navigation.top
@@ -50,6 +49,9 @@ theme:
       toggle:
         icon: material/brightness-4
         name: Light theme
+
+extra_css:
+  - stylesheets/nav.css
 
 markdown_extensions:
   - admonition

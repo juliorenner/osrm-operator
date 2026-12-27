@@ -1,0 +1,22 @@
+/* Sidebar: make the section names (Concepts, Tasks, ...) read as headers, and
+   set their pages apart from the top-level pages. Desktop sidebar only; the
+   mobile drawer keeps the theme's own look. */
+@media screen and (min-width: 76.25em) {
+  .md-nav--primary .md-nav__item--section {
+    margin-top: 1.4em;
+    padding-top: 0.9em;
+    border-top: 0.05rem solid var(--md-default-fg-color--lightest);
+  }
+
+  .md-nav--primary .md-nav__item--section > .md-nav__link {
+    color: var(--md-default-fg-color);
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .md-nav--primary .md-nav__item--section > .md-nav > .md-nav__list {
+    padding-left: 1.1rem;
+  }
+}
