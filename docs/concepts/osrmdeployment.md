@@ -62,7 +62,7 @@ comments. Every field is in the [API reference](../reference/api.md#osrmdeployme
 | --- | --- |
 | `spec.dataset.region`, `spec.dataset.profile` | Rejected. One `OSRMDeployment` serves one region and profile. Create a new one. |
 | `spec.storage` | Rejected. Create a new `OSRMDeployment`. |
-| `spec.dataset.sourceDate`, `backendVersion`, `algorithm`, `job` | With no `sourceDate`, the deployment takes the newest upstream date. It moves to newer dates on the `spec.upgrade` schedule, and also when you change `backendVersion`: that edit runs an upstream check at once. A new dataset builds while the old one serves. Then the pods swap to it. At `replicas: 0` the pod template moves to it once built, with no swap ([Scale to zero](../tasks/scale-to-zero.md)). See [Upgrade a dataset](../tasks/upgrade-a-dataset.md). |
+| `spec.dataset.sourceDate`, `backendVersion`, `algorithm`, `job` | A new dataset builds while the old one serves, then the pods swap ([Upgrade a dataset](../tasks/upgrade-a-dataset.md)). At `replicas: 0` the pod template moves to it once built, with no swap ([Scale to zero](../tasks/scale-to-zero.md)). With no `sourceDate`, the deployment follows upstream dates ([Schedule upgrades](../tasks/scheduled-upgrades.md)). |
 | `spec.serving.replicas` | The pod count changes. No rebuild. |
 | `spec.serving.autoscaling`, `disruptionBudget` | Only the autoscaler or the budget changes. No rollout. |
 | Other `spec.serving` fields | The serving Deployment rolls its pods in place. No rebuild and no dataset swap. Each new pod restores its disk again, so the rollout takes as long as a restore. A `probes` edit that changes no resulting value (a field set to its default) rolls nothing. |

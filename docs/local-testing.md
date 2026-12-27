@@ -298,7 +298,8 @@ Expect, in order:
 2. At the slot: a second `OSRMDataset` for the newest date appears; `DATASETUPTODATE=False`
    (`BuildingDataset`) while the old one keeps serving; `status.upgrade.sourceDate` is the new
    date; `NEXTCHECK` moved to the next day.
-3. Then the swap from section 4b: `RollingOut`, `SERVING` flips, the old dataset is collected.
+3. Then the swap from section 4b: `RollingOut`, `SERVING` flips, the old dataset is kept for
+   rollback (deleted with `spec.history.limit: 0`).
 4. Pin again (`patch ... {"spec":{"dataset":{"sourceDate":"<YYMMDD>"}}}`): `TRACKING=Pinned`,
    `status.upgrade` empty, and a swap toward the pin when it differs from the served date.
 
@@ -334,10 +335,10 @@ If it is not, point `KUBECONFIG` at the Kind cluster for the whole session rathe
 your global context, which would affect your other terminals:
 
 ```sh
-( umask 077 && kind get kubeconfig --name desktop > /tmp/kind.kubeconfig )
+( umask 077 && kind get kubeconfig --name <name> > /tmp/kind.kubeconfig )
 chmod 600 /tmp/kind.kubeconfig
 export KUBECONFIG=/tmp/kind.kubeconfig
-make kind-deploy DEV_KIND_CLUSTER=desktop
+make kind-deploy DEV_KIND_CLUSTER=<name>
 ```
 
 That file holds cluster credentials, so create it under a restrictive umask rather than whatever
@@ -618,7 +619,7 @@ Create it first, and add `-n osrm-a` to each `kubectl apply` and `kubectl wait`:
 kubectl --context kind-<name> create namespace osrm-a
 ```
 
-Expect the same results. The quickstart OSRMDeployment from the README works
+Expect the same results. The OSRMDeployment from [Getting started](getting-started.md) works
 too: expect `READY=True` and a route through `svc/<name>`.
 
 Scale the manager and check that only one pod leads:
