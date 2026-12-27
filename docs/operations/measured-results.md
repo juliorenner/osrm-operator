@@ -50,7 +50,7 @@ Our own split: **small** central-america, spain; **medium** south-america, germa
 | spain | 1.52 GB | not stated | not measured | not stated |
 | germany | 4.9 GB | not stated | not measured | not stated |
 | south-america | 4.2 GB | 21.47 GiB | 58.7 GiB (`kubectl top`) | 2h18m50s to 2h29m |
-| africa | 7,997,700,570 B | 28.3 GiB | 77.4 and 77.9 GiB (working set) | 3h03m (30 threads, one run) |
+| africa | 7,997,700,570 B | 28.3 GiB | 77.4 and 77.9 GiB (working set) | 3h03m to compile done (30 threads, one run) |
 | asia | 16.64 GB | 83.0 GiB | 231.9 GiB (OSRM counter) | 6h31m28s (one run) |
 | europe | 35.8 GB | 62.8 GiB | 230.1 GiB (OSRM counter) | 5h14m (one run) |
 | north-america | 19.6 GB | 63.66 GiB | 188.0 GiB (OSRM counter) | 5h36m56s (one run) |
@@ -108,7 +108,7 @@ Replay, 8 replayed days, a fresh pod per size, one run per size, v0.3.1. Cell: r
 | asia `mmap` 50 % (42Gi) | 3,098 (10.5 %) | 327 (0.6 %) |
 | asia `mmap` 30 % (25Gi) | 2,748 (9.8 %) | 277 (0.85 %) |
 | asia `mmap` 25 % (21Gi) | 3,360 (11.0 %) | 1,221 (3.6 %) |
-| europe `heap` 42Gi, separate slower run | 42.9 (0 %) | 42.2 (0 %) |
+| europe `heap` 42Gi, separate run at a lower load | 42.9 (0 %) | 42.2 (0 %) |
 | europe `heap` 42Gi, at the speed of the `mmap` days (CPU-bound) | 125.6 (0 %) | 118.4 (0 %) |
 | europe `mmap` 50 % (32Gi) | 2,698 (12.4 %) | 465 (1.1 %) |
 | europe `mmap` 30 % (19Gi) | 3,889 (15.9 %) | 2,873 (10.2 %) |
@@ -119,7 +119,7 @@ Replay, 8 replayed days, a fresh pod per size, one run per size, v0.3.1. Cell: r
 | north-america `mmap` 25 % (16Gi) | 6,210 (27.6 %) | 4,622 (28.4 %) |
 
 - **africa (medium):** 50 % equals `heap` from day 2.
-- **asia (big):** 50 % reaches about 0.1 s from day 4, about 3 to 4 times `heap`.
+- **asia (big):** 50 % reaches about 0.1 s from day 4 (day 7: 102), about 3 to 4 times `heap`. Day 8 rose again.
 - **europe and north-america (big):** 50 % stays far from `heap`.
 - **25 to 30 %:** not usable in any replay.
 
@@ -135,16 +135,16 @@ Read with care:
 
 A new `mmap` pod with a cold cache gets requests that fail or wait. With the probes up to v0.3.0,
 liveness restarted the pod in most runs (south-america, africa, asia). central-america had no
-errors and equalled `heap` after about 3 minutes. From v0.3.1 on, no pod restarted
-(9 pods). asia at 100 % and at 50 % memory came within 20 % of `heap` after 7 and 10.5 minutes.
+errors and equalled `heap` after about 3 minutes. From v0.3.1 on, none of 9 asia pods
+restarted; other regions were not run on v0.3.1. asia at 100 % and at 50 % memory came within 20 % of `heap` after 7 and 10.5 minutes.
 The error share depends on the load level, which we do not publish. Do not rank the runs by it.
 
 ### After a restart
 
 - A container restarted in place keeps its disk and page cache. Its second start was warm (africa).
 - A replaced pod gets a new disk and starts cold again. On replay day 8, a new pod against the
-  warm pod, route p95: asia 25 % 2,558 against 922; europe 30 % 5,153 against 2,873;
-  north-america 30 % 5,178 against 3,991 (one run each).
+  warm pod, route p95: europe 30 % 5,153 against 2,873; north-america 30 % 5,178 against 3,991
+  (one run each).
 
 ## What breaks first when pushed
 
@@ -195,8 +195,8 @@ measured yet, and neither is an africa restore from an image. v0.5.0.
 
 - The map load after the restore does not change with the type. An image is deleted with its dataset within seconds.
 - The first restore from a new image was not faster in germany: 84 s against 52 s.
-- **Big regions.** Before v0.5.1, a snapshot that took longer than about 5 minutes failed the
-  dataset. v0.5.1 waits ([Version notes](../install.md#version-notes)). This has not yet been seen on
+- **Slow images.** Before v0.5.1, an image that took longer than about 5 minutes failed the
+  dataset (africa). v0.5.1 waits ([Version notes](../install.md#version-notes)). This has not yet been seen on
   a build that crosses that time.
 - To use images on Google Cloud, set `snapshot-type: images` in the parameters of the
   VolumeSnapshotClass ([Google's documentation](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/backup-pd-volume-snapshots)).
