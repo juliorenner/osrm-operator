@@ -35,7 +35,7 @@ spec:
 `readiness` and `liveness` take the same three fields. Their defaults are in
 [Serving pods](../concepts/serving-pods.md#probes).
 
-## Upgrading from `v0.4.0`
+## Upgrading to `v0.5.0`
 
 The default startup window drops from 40 to 15 minutes, and the startup probe is part of the pod
 template. So the upgrade rolls every serving pod of every `OSRMDeployment` that keeps the default,
