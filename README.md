@@ -62,19 +62,21 @@ install from a checkout of [`charts/chart`](./charts/chart), and how to cut a re
 
 ## Quickstart (local Kind)
 
-Prerequisites: [kind](https://kind.sigs.k8s.io/), Docker, `kubectl`, `make` and Go.
+Prerequisites: [kind](https://kind.sigs.k8s.io/), Docker, `kubectl`, `make`, Go, `git`, and network
+access to GitHub. Every step below acts on the **current** kube context: check it first.
 
 ```bash
-# 1. Create a Kind cluster (skip if you have one).
+# 1. Create a Kind cluster (skip if you have one). It also switches kubectl to it.
 kind create cluster --name osrm-dev
+kubectl config current-context   # must print kind-osrm-dev before you go on
 
 # 2. Install the snapshot stack (required).
-make kind-install-snapshot   # installs into the current kube context
+make kind-install-snapshot
 
 # 3. Build the image, load it, install the CRDs and deploy the operator.
 make kind-deploy DEV_KIND_CLUSTER=osrm-dev
 
-# 4. Apply an OSRMDeployment (set sourceDate to a recent date).
+# 4. Apply an OSRMDeployment (replace <YYMMDD> with a published date, note 4).
 cat <<'EOF' | kubectl apply -f -
 apiVersion: osrm.juliorenner/v1alpha1
 kind: OSRMDeployment
@@ -86,7 +88,7 @@ spec:
     region: "europe/monaco"                 # tiny region — compiles in seconds
     profile: "car"
     backendVersion: "v6.0.0"                # pinned image tag ("latest" is rejected)
-    sourceDate: "260830"                    # ← update to a recent snapshot date
+    sourceDate: "<YYMMDD>"                  # placeholder: a published date
   serving:
     replicas: 1
   storage:
@@ -105,20 +107,24 @@ kubectl port-forward svc/monaco 8080:80 &
 curl 'http://localhost:8080/route/v1/driving/7.4197,43.7307;7.4283,43.7420'
 
 # Teardown
+kill %1                                       # stop the port-forward
 kubectl delete osrmdeployment monaco
-make kind-undeploy DEV_KIND_CLUSTER=osrm-dev
+make kind-undeploy
+kind delete cluster --name osrm-dev           # removes everything, snapshot stack included
 ```
 
 Notes on the steps:
 
-1. `kind-deploy` and `kind-undeploy` take the cluster name in `DEV_KIND_CLUSTER` (default `kind`).
+1. `kind-deploy` loads the image into the Kind cluster named in `DEV_KIND_CLUSTER` (default `kind`),
+   then installs with `kubectl` into the current kube context. It also writes the image into
+   `config/manager/kustomization.yaml`; undo with `git checkout config/manager/kustomization.yaml`.
 2. **Required.** Without the VolumeSnapshot CRDs the manager crash-loops, and the default
    `local-path` StorageClass cannot snapshot. This step installs into the current kube context:
    external-snapshotter, `csi-driver-host-path`, the `csi-hostpath-sc` StorageClass and the
    `csi-hostpath-snapclass` VolumeSnapshotClass.
 3. Run `kind-deploy` again (not `kind-redeploy`) whenever CRDs or RBAC change.
 4. `sourceDate` is a Geofabrik dated snapshot (`YYMMDD`). Daily files stay about a week,
-   first-of-month files a few months, 1 January files for years: pick one on the [Monaco page](https://download.geofabrik.de/europe/monaco.html).
+   first-of-month files a few months, 1 January files for years: pick one on the [Monaco page](https://download.geofabrik.de/europe/monaco/index.html).
    To follow upstream instead, see [runbook 4d](./docs/local-testing.md).
 5. The operator builds an `OSRMDataset`, then rolls out the pods. `Ready=True` means the serving state matches the spec: pods serve traffic, or `replicas` is 0 (reason `ScaledToZero`).
 6. The Service has the resource's name (`status.serviceName`) and listens on port 80.
