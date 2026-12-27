@@ -48,7 +48,7 @@ jobs:
       contents: read
     steps:
       - name: Clone the code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit the change is measured against has to be in the clone.
           fetch-depth: 0
@@ -104,7 +104,7 @@ jobs:
       # support YAML anchors, so it is repeated rather than shared.
       - name: Setup Go
         if: steps.changed.outputs.code == 'true'
-        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -171,7 +171,7 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: steps.changed.outputs.code == 'true'
-        uses: codecov/codecov-action@015f24e6818733317a2da2edd6290ab26238649a # v5.0.7
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: ./cover.out
           fail_ci_if_error: false
@@ -213,7 +213,7 @@ jobs:
       # is ours to fix.
       - name: Run Trivy
         if: steps.changed.outputs.code == 'true'
-        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
