@@ -84,10 +84,7 @@ restore that does not finish in time. See [Troubleshooting](../operations/troubl
 
 ## What to alert on
 
-| Alert | Expression |
-| --- | --- |
-| A swap with no retry left | `osrm_deployment_condition{type="DatasetUpToDate",reason="SwapFailed"} == 1` |
-| Each failed attempt (graph, not page) | `increase(osrm_deployment_swaps_total{result="reverted"}[1d])` |
+The expressions are on [Metrics](../operations/metrics.md#alerts-to-start-with).
 
 `SwapFailed` comes late. Each failed attempt takes at least the progress deadline (20 minutes by
 default), so with the defaults it comes at least about 19 hours after the first failure
