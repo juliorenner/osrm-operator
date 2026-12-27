@@ -55,14 +55,14 @@ type SnapshotHandler struct {
 	clock clock.PassiveClock
 }
 
-func New(c client.Client, s *runtime.Scheme, clk clock.PassiveClock) *SnapshotHandler {
-	return &SnapshotHandler{k8s: newK8sHandler(c, s), clock: clk}
+func New(c client.Client, uncached client.Reader, s *runtime.Scheme, clk clock.PassiveClock) *SnapshotHandler {
+	return &SnapshotHandler{k8s: newK8sHandler(c, uncached, s), clock: clk}
 }
 
-// Reconcile ensures the VolumeSnapshot exists and reports its phase. When the dataset
-// names a VolumeSnapshotClass the cluster does not have it returns one of
-// requireSnapshotClass's sentinels; a missing snapshot is created and SnapshotPending
-// is returned.
+// Reconcile ensures the VolumeSnapshot exists and returns its outcome; while the snapshot
+// is retried, the caller requeues after WakeAfter. When the dataset names a
+// VolumeSnapshotClass the cluster does not have it returns one of requireSnapshotClass's
+// sentinels; a missing snapshot is created and SnapshotPending is returned.
 func (s *SnapshotHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDataset) (SnapshotOutcome, error) {
 	if name := ds.Spec.Storage.SnapshotClassName; name != nil {
 		if err := s.k8s.requireSnapshotClass(ctx, *name); err != nil {
@@ -80,7 +80,7 @@ func (s *SnapshotHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 		if !metav1.IsControlledBy(snap, ds) {
 			return SnapshotOutcome{}, ErrSnapshotConflict
 		}
-		return snapshotOutcome(snap, s.clock.Now()), nil
+		return s.confirmedOutcome(ctx, key, snap)
 	}
 
 	if _, err := s.k8s.createSnapshot(ctx, ds); err != nil {
@@ -88,6 +88,27 @@ func (s *SnapshotHandler) Reconcile(ctx context.Context, ds *v1alpha1.OSRMDatase
 	}
 
 	return SnapshotOutcome{Phase: SnapshotPending}, nil
+}
+
+// confirmedOutcome classifies the cached snapshot, and re-reads it past the cache before
+// a failure: the failure is final, and the cache can still show an error the snapshot
+// controller has already cleared (ADR-0001's one-uncached-read rule).
+func (s *SnapshotHandler) confirmedOutcome(ctx context.Context, key client.ObjectKey,
+	cached *snapshotv1.VolumeSnapshot) (SnapshotOutcome, error) {
+	now := s.clock.Now()
+	outcome := snapshotOutcome(cached, now)
+	if outcome.Phase != SnapshotFailed {
+		return outcome, nil
+	}
+
+	fresh, exists, err := s.k8s.getSnapshotUncached(ctx, key)
+	if err != nil {
+		return SnapshotOutcome{}, fmt.Errorf("re-reading snapshot before failing it: %w", err)
+	}
+	if !exists {
+		return SnapshotOutcome{Phase: SnapshotPending}, nil
+	}
+	return snapshotOutcome(fresh, now), nil
 }
 
 // snapshotOutcome maps a VolumeSnapshot's status to an outcome at time now. readyToUse

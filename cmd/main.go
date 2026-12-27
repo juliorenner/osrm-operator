@@ -220,7 +220,7 @@ func setupControllers(mgr ctrl.Manager) error {
 		APIReader:       mgr.GetAPIReader(),
 		StorageHandler:  storage.New(mgr.GetClient(), mgr.GetScheme()),
 		CompilerHandler: compiler.New(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme()),
-		SnapshotHandler: snapshot.New(mgr.GetClient(), mgr.GetScheme(), realClock),
+		SnapshotHandler: snapshot.New(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme(), realClock),
 		Recorder:        mgr.GetEventRecorder("osrmdataset-controller"),
 		Metrics:         observer,
 	}).SetupWithManager(mgr); err != nil {

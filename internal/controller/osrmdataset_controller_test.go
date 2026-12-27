@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	. "github.com/onsi/ginkgo/v2"
@@ -78,7 +79,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 				APIReader:       k8sClient,
 				StorageHandler:  storage.New(k8sClient, k8sClient.Scheme()),
 				CompilerHandler: compiler.New(k8sClient, k8sClient, k8sClient.Scheme()),
-				SnapshotHandler: snapshot.New(k8sClient, k8sClient.Scheme(), clock.RealClock{}),
+				SnapshotHandler: snapshot.New(k8sClient, k8sClient, k8sClient.Scheme(), clock.RealClock{}),
 				Recorder:        events.NewFakeRecorder(10),
 				Metrics:         metrics.New(prometheus.NewRegistry()),
 			}
@@ -498,7 +499,7 @@ func newFakeReconciler(c client.Client, s *runtime.Scheme, rec events.EventRecor
 		APIReader:       c,
 		StorageHandler:  storage.New(c, s),
 		CompilerHandler: compiler.New(c, c, s),
-		SnapshotHandler: snapshot.New(c, s, clocktesting.NewFakePassiveClock(datasetTestNow)),
+		SnapshotHandler: snapshot.New(c, c, s, clocktesting.NewFakePassiveClock(datasetTestNow)),
 		Recorder:        rec,
 		Metrics:         metrics.New(prometheus.NewRegistry()),
 	}
@@ -690,6 +691,64 @@ func TestReconcileSnapshotErrorClearedThenReadySucceeds(t *testing.T) {
 	}
 	assertFinished(t, c, ds, metav1.ConditionTrue)
 	assertBuildPVCGone(t, c, ds)
+}
+
+// The cache can lag behind the snapshot controller. A cached copy that still shows the
+// error past the deadline must not fail a build whose snapshot is already ready.
+func TestReconcileSnapshotStaleCacheDoesNotFailTheBuild(t *testing.T) {
+	ds := unitDataset()
+	pastDeadline := snapshot.SnapshotReadyDeadline + time.Minute
+	ready := erroringSnapshot(ds, pastDeadline)
+	ready.Status = &snapshotv1.VolumeSnapshotStatus{ReadyToUse: ptr.To(true)}
+
+	s := unitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds), erroringSnapshot(ds, pastDeadline), ownedBuildPVC(ds), wffcStorageClass(),
+			defaultSnapshotClass()).
+		Build()
+	uncached := fake.NewClientBuilder().WithScheme(s).WithObjects(ready).Build()
+	r := newFakeReconciler(c, s, rec)
+	r.SnapshotHandler = snapshot.New(c, uncached, s, clocktesting.NewFakePassiveClock(datasetTestNow))
+
+	mustReconcileDataset(t, r, ds)
+
+	if cond := readyCondition(t, c, ds); cond.Reason != string(osrmv1alpha1.ReasonSucceeded) {
+		t.Errorf("Ready reason = %q, want %q from the uncached read", cond.Reason, osrmv1alpha1.ReasonSucceeded)
+	}
+	if e := drainEvent(rec); e != "" {
+		t.Errorf("event %q, want none: the build did not fail", e)
+	}
+}
+
+// The events.k8s.io API rejects an event whose note is over 1024 bytes, so a long driver
+// error would lose the warning. The event is capped; the condition keeps the full text.
+func TestReconcileSnapshotFailedCapsTheEventNote(t *testing.T) {
+	ds := unitDataset()
+	longDetail := strings.Repeat("é", 1000) // 2000 bytes
+	snap := erroringSnapshot(ds, snapshot.SnapshotReadyDeadline+time.Minute)
+	snap.Status.Error.Message = ptr.To(longDetail)
+
+	s := unitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds), snap, ownedBuildPVC(ds), wffcStorageClass(), defaultSnapshotClass()).
+		Build()
+
+	mustReconcileDataset(t, newFakeReconciler(c, s, rec), ds)
+
+	if cond := readyCondition(t, c, ds); !strings.Contains(cond.Message, longDetail) {
+		t.Errorf("Ready message should keep the full driver error, got %d bytes", len(cond.Message))
+	}
+	note := strings.TrimPrefix(drainEvent(rec), "Warning "+string(EventSnapshotFailed)+" ")
+	if len(note) > 1024 || !utf8.ValidString(note) {
+		t.Errorf("event note is %d bytes (valid UTF-8: %t), want at most 1024 valid bytes",
+			len(note), utf8.ValidString(note))
+	}
 }
 
 // A snapshot still not ready at the deadline is terminal like a failed compile, carries

@@ -37,13 +37,13 @@ var testNow = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 func setup(t *testing.T, objs ...client.Object) *SnapshotHandler {
 	s := testScheme(t)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
-	return New(c, s, clocktesting.NewFakePassiveClock(testNow))
+	return New(c, c, s, clocktesting.NewFakePassiveClock(testNow))
 }
 
 func setupWithInterceptor(t *testing.T, fns interceptor.Funcs, objs ...client.Object) *SnapshotHandler {
 	s := testScheme(t)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithInterceptorFuncs(fns).Build()
-	return New(c, s, clocktesting.NewFakePassiveClock(testNow))
+	return New(c, c, s, clocktesting.NewFakePassiveClock(testNow))
 }
 
 func newDataset() *osrmv1alpha1.OSRMDataset {
@@ -153,8 +153,8 @@ func TestReconcileFindsTheSnapshotTheBuilderNamed(t *testing.T) {
 	}
 	built.Status = &snapshotv1.VolumeSnapshotStatus{ReadyToUse: new(true)}
 
-	h := New(fake.NewClientBuilder().WithScheme(scheme).WithObjects(ds, built).Build(), scheme,
-		clocktesting.NewFakePassiveClock(testNow))
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ds, built).Build()
+	h := New(c, c, scheme, clocktesting.NewFakePassiveClock(testNow))
 
 	outcome, err := h.Reconcile(ctx, ds)
 	if err != nil {
@@ -221,6 +221,32 @@ func TestReconcileOutcome(t *testing.T) {
 				t.Errorf("outcome = %+v, want %+v", outcome, tt.want)
 			}
 		})
+	}
+}
+
+// A failure is final, so it is decided on the API server's copy: a cache that still
+// shows the error past the deadline must not fail a snapshot that is already ready.
+func TestReconcileFailsOnlyWhenTheUncachedReadAgrees(t *testing.T) {
+	ctx := context.Background()
+	ds := newDataset()
+	created := testNow.Add(-SnapshotReadyDeadline - time.Minute)
+	stale := existingSnapshot(ds, created, &snapshotv1.VolumeSnapshotStatus{
+		ReadyToUse: new(false),
+		Error:      &snapshotv1.VolumeSnapshotError{Message: new("rpc error: code = Aborted")},
+	})
+	fresh := existingSnapshot(ds, created, &snapshotv1.VolumeSnapshotStatus{ReadyToUse: new(true)})
+
+	s := testScheme(t)
+	cached := fake.NewClientBuilder().WithScheme(s).WithObjects(ds, stale).Build()
+	uncached := fake.NewClientBuilder().WithScheme(s).WithObjects(ds, fresh).Build()
+	h := New(cached, uncached, s, clocktesting.NewFakePassiveClock(testNow))
+
+	outcome, err := h.Reconcile(ctx, ds)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if outcome != (SnapshotOutcome{Phase: SnapshotReady}) {
+		t.Errorf("outcome = %+v, want Ready from the uncached read", outcome)
 	}
 }
 

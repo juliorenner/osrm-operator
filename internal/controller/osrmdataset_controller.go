@@ -394,8 +394,8 @@ func snapshotRetryingMsg(detail string) string {
 }
 
 func snapshotFailedMsg(detail string) string {
-	return withSnapshotDetail(fmt.Sprintf("Snapshot failed: it still reported an error and was not ready "+
-		"%d minutes after its creation", int(snapshot.SnapshotReadyDeadline.Minutes())), detail)
+	return withSnapshotDetail(fmt.Sprintf("Snapshot failed: it reported an error and was not ready "+
+		"more than %d minutes after its creation", int(snapshot.SnapshotReadyDeadline.Minutes())), detail)
 }
 
 // withSnapshotDetail appends the snapshot's own error text when it has one.
