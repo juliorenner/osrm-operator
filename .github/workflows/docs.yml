@@ -1,0 +1,106 @@
+name: Docs
+
+# Builds the documentation site from docs/ with MkDocs, and publishes it to GitHub
+# Pages on a push to main. A pull request only builds it, in strict mode, so a broken
+# link or a page missing from the nav fails the pull request, not the deploy.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'docs/**'
+      - 'mkdocs.yml'
+      - 'hack/docs/**'
+      - 'hack/api-docs/**'
+      - 'api/**'
+      - 'charts/chart/**'
+      - 'config/samples/**'
+      - 'README.md'
+      - 'Makefile'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'mkdocs.yml'
+      - 'hack/docs/**'
+      - 'hack/api-docs/**'
+      - 'api/**'
+      - 'charts/chart/**'
+      - 'config/samples/**'
+      - 'README.md'
+      - 'Makefile'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+# One deploy at a time; a newer push to main replaces a queued one. Pull request runs
+# supersede their own earlier run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      # The API reference page is generated from the Go types. Go Gates checks it on a
+      # code change; this check covers a pull request that touches only the docs or
+      # the reference templates, which Go Gates skips.
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check the API reference is up to date
+        run: |
+          make api-docs
+          # A deleted page comes back untracked, which git diff does not see.
+          if ! git ls-files --error-unmatch docs/reference/api.md >/dev/null ||
+            ! git diff --exit-code docs/reference/api.md; then
+            echo "::error::docs/reference/api.md is out of date. Run 'make api-docs' and commit the result."
+            exit 1
+          fi
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: hack/docs/requirements.txt
+
+      - name: Install MkDocs
+        run: pip install -r hack/docs/requirements.txt
+
+      - name: Build the site
+        env:
+          NO_MKDOCS_2_WARNING: '1'
+        run: mkdocs build --strict
+
+      - name: Upload the site
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

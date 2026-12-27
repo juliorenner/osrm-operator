@@ -2,7 +2,7 @@
 
 Short records of the **binding technical decisions** this codebase commits to — the conventions an agent
 (or human) should follow when extending the operator. Unlike the [proposals](../proposals/) (forward-looking
-*designs*, reviewed before implementation) and the [learning notes](../learning/) (general Go/K8s patterns),
+*designs*, reviewed before implementation) and the [learning notes](https://github.com/juliorenner/osrm-operator/tree/main/docs/learning) (general Go/K8s patterns),
 each ADR documents a decision that is **already shipped** and explains *why*, so new work stays consistent
 with it.
 
