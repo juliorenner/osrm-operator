@@ -19,10 +19,10 @@ Use it to choose a load mode, a memory size, a disk class and a snapshot type. B
 | [Time until a new pod answers fast](#mmap) | `heap`, `mmap` | `heap` | Fast from the first request. `mmap` is ready but cold: its first requests take seconds. |
 | [Memory per pod](#mmap) | `heap`; `mmap` at 100 %, 50 % or less of the data | Depends on the region and on how widely the traffic spreads | `heap` holds 64 to 70 % of the data. `mmap` at 100 % needs more. `mmap` at 50 % matched `heap` in africa only. |
 | [Start time for `heap`, by disk class](#disks) | HDD, balanced, SSD | SSD | HDD was 3.9 times slower than balanced. SSD was about a third faster in two regions. |
-| [Disk class for the `mmap` cold phase](#disks) | balanced, SSD | No winner: SSD did not help | Nothing measured. |
+| [Disk class for the `mmap` cold phase](#disks) | balanced, SSD | No winner: SSD did not help | Nothing: the cold phase was as long or longer on SSD. |
 | [Time to add a replica](#snapshots-standard-against-image) | standard snapshot, image | Image (small and medium regions only) | Disk created in 1 to 3 s instead of 29 to 239 s. |
 | [Adding many replicas at once](#snapshots-standard-against-image) | standard snapshot, image | Image (one run, small disks) | No restore limit hit. All pods ready after 1m59s. |
-| [Build time by disk class](#region-sizes-and-build) | `pd-standard`, `pd-balanced` | No difference seen (one run each, no SSD build) | Nothing measured. |
+| [Build time by disk class](#region-sizes-and-build) | `pd-standard`, `pd-balanced` | No difference seen (one run each, no SSD build) | Nothing: 2h26m against 2h29m (south-america). |
 | [Two pods of one region on one node](#two-pods-of-one-region-on-one-node) | one node, separate nodes | No memory effect. Separate nodes for availability. | One node loss takes only one pod. |
 
 ## Setup
