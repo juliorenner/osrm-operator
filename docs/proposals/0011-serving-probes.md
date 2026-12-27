@@ -219,8 +219,9 @@ With the default period, 1200 gives today's exact template: nothing rolls.
 
 Helm notes:
 
-- Render with the release's own name and values: the output depends on them (with
-  `crd.enabled=false` it is empty).
+- Render with the release's own name and values: the output depends on them. With
+  `crd.enabled=false` the render is empty, because the release does not own the CRDs: apply the
+  new CRD the way you manage it, for example with the kustomize command.
 - Do the three steps back to back. The hand-applied CRD loses Helm's ownership label and
   annotations (`app.kubernetes.io/managed-by`, `meta.helm.sh/release-*`) until the `helm upgrade`
   in step 3 puts them back.
