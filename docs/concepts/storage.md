@@ -164,7 +164,7 @@ of the current version. It cannot be changed in the spec today.
 So a pod whose load takes longer than the window never becomes ready: each restart begins the same
 load again. The rollout deadline of a dataset swap is derived from the same window: 40 minutes plus
 5 minutes for scheduling, disk restore and image pull, so 45 minutes. A swap whose pods need longer
-fails and is reverted ([When a swap fails](../tasks/failed-swaps.md)).
+fails and is reverted ([Recover from a failed swap](../tasks/failed-swaps.md)).
 
 ### What to do
 

@@ -83,11 +83,11 @@ nav:
       - Load modes and algorithm: concepts/load-modes-and-algorithm.md
   - Tasks:
       - Upgrade a dataset: tasks/upgrade-a-dataset.md
-      - Scheduled upgrades: tasks/scheduled-upgrades.md
-      - When a swap fails: tasks/failed-swaps.md
+      - Schedule upgrades: tasks/scheduled-upgrades.md
+      - Recover from a failed swap: tasks/failed-swaps.md
       - Roll back: tasks/rollback.md
       - Scale to zero: tasks/scale-to-zero.md
-      - Autoscaling and disruption budget: tasks/autoscaling.md
+      - Autoscale and set a disruption budget: tasks/autoscaling.md
   - Operations:
       - Conditions and status: operations/conditions.md
       - Metrics: operations/metrics.md

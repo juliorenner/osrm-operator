@@ -76,7 +76,7 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
   condition only shows that the rollout stalled.
 
 During a swap the old pods keep serving through all of this. If the rollout makes no progress for
-45 minutes (in practice, a new pod is not ready within that time), the swap is reverted ([When a swap fails](../tasks/failed-swaps.md)).
+45 minutes (in practice, a new pod is not ready within that time), the swap is reverted ([Recover from a failed swap](../tasks/failed-swaps.md)).
 
 ## An upstream check failed
 
@@ -85,11 +85,11 @@ message names the failure. Serving is not touched. A failed check runs again eve
 up to an hour, unless no dated extract was found at all. From the next release (on `main` now), a
 timeout, a 5xx or a 429 from Geofabrik is also asked again a few times before the check fails. If
 it keeps failing, check that the manager can reach `download.geofabrik.de` on port 443. See
-[Scheduled upgrades](../tasks/scheduled-upgrades.md#when-a-check-fails).
+[Schedule upgrades](../tasks/scheduled-upgrades.md#when-a-check-fails).
 
 ## A swap failed
 
-See [When a swap fails](../tasks/failed-swaps.md#find-the-cause).
+See [Recover from a failed swap](../tasks/failed-swaps.md#find-the-cause).
 
 ## Ready is False with a Conflict reason
 

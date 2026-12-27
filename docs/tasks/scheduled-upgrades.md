@@ -1,4 +1,4 @@
-# Scheduled upgrades
+# Schedule upgrades
 
 A deployment can follow new Geofabrik extracts on its own. It checks upstream on a schedule, and
 when it finds a newer date, it builds it and swaps to it, like any [upgrade](upgrade-a-dataset.md).

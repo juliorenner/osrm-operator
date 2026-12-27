@@ -137,7 +137,7 @@ flowchart LR
 ```
 
 Details: [Upgrade a dataset](../tasks/upgrade-a-dataset.md) and
-[When a swap fails](../tasks/failed-swaps.md).
+[Recover from a failed swap](../tasks/failed-swaps.md).
 
 ## What the operator does not do
 

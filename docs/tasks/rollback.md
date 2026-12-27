@@ -50,7 +50,7 @@ same way. With `limit: 0` it is deleted, and going forward again needs a rebuild
 ## On a tracking deployment, a rollback pins
 
 Setting `sourceDate` on a deployment with `spec.upgrade.schedule` stops scheduled upgrades until you
-remove `sourceDate` ([Scheduled upgrades](scheduled-upgrades.md#pin-and-unpin)). Nothing else pins:
+remove `sourceDate` ([Schedule upgrades](scheduled-upgrades.md#pin-and-unpin)). Nothing else pins:
 a failed check, build or swap never changes the spec.
 
 The risk is a forgotten pin: the region stays on old data, with no error.
@@ -69,4 +69,4 @@ The risk is a forgotten pin: the region stays on old data, with no error.
 - A rollback restores every pod from the kept snapshot, so it is subject to the same restore limits
   as any swap ([Storage limits](../concepts/storage.md#limits-to-know)).
 - There is no automatic rollback after a bad but healthy dataset. The operator only reverts a swap
-  whose pods do not start ([When a swap fails](failed-swaps.md)).
+  whose pods do not start ([Recover from a failed swap](failed-swaps.md)).

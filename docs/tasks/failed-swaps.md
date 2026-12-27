@@ -1,4 +1,4 @@
-# When a swap fails
+# Recover from a failed swap
 
 A swap fails when the rollout makes no progress for 45 minutes: the serving Deployment's progress
 deadline. In practice that is per new pod, not a limit on the whole swap. Then the operator:

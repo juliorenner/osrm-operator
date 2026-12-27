@@ -47,7 +47,7 @@ The OSRMDataset conditions are on [OSRMDataset](../concepts/osrmdataset.md#condi
 ## OSRMDeployment: UpstreamTracking
 
 Present only while `spec.upgrade` is set. See
-[Scheduled upgrades](../tasks/scheduled-upgrades.md#conditions).
+[Schedule upgrades](../tasks/scheduled-upgrades.md#conditions).
 
 ## OSRMDeployment status fields
 
@@ -59,8 +59,8 @@ Present only while `spec.upgrade` is set. See
 | `replicas` | How many serving pods exist. |
 | `selector` | The label selector of the serving pods, for the scale subresource. |
 | `history` | Kept previous datasets, newest first. See [Roll back](../tasks/rollback.md). |
-| `datasetSwap` | A failed swap and its retries. See [When a swap fails](../tasks/failed-swaps.md). |
-| `upgrade` | Upstream tracking state. See [Scheduled upgrades](../tasks/scheduled-upgrades.md). |
+| `datasetSwap` | A failed swap and its retries. See [Recover from a failed swap](../tasks/failed-swaps.md). |
+| `upgrade` | Upstream tracking state. See [Schedule upgrades](../tasks/scheduled-upgrades.md). |
 | `observedGeneration` | The `metadata.generation` the controller last handled. If it is lower than the current generation, the status is not yet about your last edit. |
 
 ## Events
