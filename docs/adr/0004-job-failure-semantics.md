@@ -79,8 +79,8 @@ So a snapshot error follows the same split as a Job failure:
 | VolumeSnapshot | Outcome |
 | --- | --- |
 | `readyToUse: true`, error or not | Ready. A stale error is ignored. |
-| Error, not ready, created less than 2 hours ago | Still `CreatingSnapshot`. The message shows the error. The build PVC is kept. |
-| Error, not ready, created 2 hours ago or more | `SnapshotFailed`, terminal as before. The message relays the error. |
+| Error, not ready, created less than 2 hours ago | Still `CreatingSnapshot`. The message shows the error text, when there is one. The build PVC is kept. |
+| Error, not ready, created 2 hours ago or more | `SnapshotFailed`, terminal as before. The message relays the error text, when there is one. |
 | No error, not ready | `CreatingSnapshot`, with no deadline (unchanged). |
 
 - **The deadline is anchored on the VolumeSnapshot's `creationTimestamp`.** A manager restart does not

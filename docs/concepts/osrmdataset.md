@@ -77,12 +77,12 @@ Read them together:
 | Reason | Kind | What it means |
 | --- | --- | --- |
 | `Compiling` | In progress | The compile Job runs. |
-| `CreatingSnapshot` | In progress | Waiting for the VolumeSnapshot to be ready. If the VolumeSnapshot reports an error, the message shows it. The snapshot controller retries, and the error often clears. |
+| `CreatingSnapshot` | In progress | Waiting for the VolumeSnapshot to be ready. If the VolumeSnapshot reports an error, the message shows its text, when it has one. The snapshot controller retries, and the error often clears. |
 | `Succeeded` | Done | Built. |
 | `SourceNotFound` | Final | Geofabrik answered HTTP 404 for this region and date. |
 | `CompileOOMKilled` | Final | The compile container hit its memory limit (`spec.job.resources.limits.memory`). |
 | `CompileJobFailed` | Final | The Job failed for another reason. The message relays the Job's own reason. |
-| `SnapshotFailed` | Final | The VolumeSnapshot reports an error and is still not ready 2 hours after it was created. The message relays the error. |
+| `SnapshotFailed` | Final | The VolumeSnapshot reports an error and is still not ready 2 hours after it was created. The message relays the error text, when there is one. |
 | `StorageClassNotFound` | Waits | The StorageClass does not exist. Checked again every 5 minutes. |
 | `SnapshotAPIMissing` | Waits | The VolumeSnapshot CRDs are not installed. Checked again every 5 minutes. |
 | `SnapshotClassNotFound` | Waits | The VolumeSnapshotClass, or a default one, does not exist. Checked again every 5 minutes. |

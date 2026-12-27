@@ -42,7 +42,7 @@ and the message relays the dataset's reason.
 | `SourceNotFound` | Geofabrik has no extract for this region and date (HTTP 404). Geofabrik keeps daily extracts about a week, first-of-month extracts a few months, and 1 January extracts for years. | Use a date that exists, or check the region path on [download.geofabrik.de](https://download.geofabrik.de/). |
 | `CompileOOMKilled` | The compile container hit its memory limit. | Raise `spec.dataset.job.resources.limits.memory` on the `OSRMDeployment`. |
 | `CompileJobFailed` | Retries ran out, or the 24-hour limit passed. | Read the logs. Check the node has enough memory and the disk is big enough. |
-| `SnapshotFailed` | The VolumeSnapshot reported an error and was still not ready 2 hours after it was created. | Read the error in the message, then `kubectl describe volumesnapshot <dataset>`. |
+| `SnapshotFailed` | The VolumeSnapshot reported an error and was still not ready 2 hours after it was created. | Read the error in the message, if it has one, then `kubectl describe volumesnapshot <dataset>`. |
 
 A failed dataset is never built again. On an `OSRMDeployment`, a fix in `spec.dataset` gives a new
 dataset name, so a new build starts. The failed dataset stays until the target moves on, so you can

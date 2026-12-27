@@ -89,7 +89,7 @@ The shipped code names the type after its domain, and each constructor takes wha
 | ------------------- | ----------------- | --------------------------------------------- |
 | `internal/storage`  | `StorageHandler`  | `New(client, scheme)`                         |
 | `internal/compiler` | `CompilerHandler` | `New(client, uncached client.Reader, scheme)` |
-| `internal/snapshot` | `SnapshotHandler` | `New(client, scheme)`                         |
+| `internal/snapshot` | `SnapshotHandler` | `New(client, scheme, clock)`                  |
 | `internal/serving`  | `ServingHandler`  | `New(client)`                                 |
 | `internal/upgrade`  | `UpgradeHandler`  | `New(resolver, clock)`                        |
 | `internal/dataset`  | `DatasetHandler`  | `New(client, scheme)`                         |
