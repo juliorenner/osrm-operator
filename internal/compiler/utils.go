@@ -113,9 +113,21 @@ func GetOSRMImage(version string) string {
 // It distinguishes a definitive HTTP 404 (missing/wrong dated extract — exit
 // sourceNotFoundExitCode so the Job fails fast and terminally) from any other failure
 // (5xx, network — non-zero without that code, so backoffLimit retries it as transient).
-// curl without --fail exits 0 for an HTTP error response, so the real status is read
-// from %{http_code}.
+// curl's exit code does not name the HTTP status, so the script reads it from
+// %{http_code}.
+//
+// The build volume outlives a failed pod (backoffLimit retries run in the same Job,
+// ADR-0004), so a retry reuses a .pbf that already matches its checksum and resumes a
+// partial one instead of fetching it again from the start: a continent is tens of GB,
+// and the extract server asks clients not to download the same large files again.
 func buildDownloadScript() string {
+	return renderDownloadScript(dataMountPath, GeofabrikBaseURL)
+}
+
+// renderDownloadScript is buildDownloadScript with the data directory and the
+// download server as parameters, so a test can run the real script against a local
+// server in a temporary directory.
+func renderDownloadScript(dataDir, baseURL string) string {
 	return fmt.Sprintf(`set -eu
 cd %[1]s
 
@@ -125,23 +137,48 @@ cd %[1]s
 BASENAME="${%[2]s##*/}-${%[3]s}"
 PBF="${BASENAME}.osm.pbf"
 
+# fetch URL FILE [CURL_FLAGS...] leaves curl's exit code in curl_exit. --fail keeps an
+# HTTP error page out of FILE, which may hold a partial download worth keeping.
 fetch() {
-  url="$1"; out="$2"
-  if ! code="$(curl -sSL --retry 3 --retry-connrefused -o "$out" -w '%%{http_code}' "$url")"; then
-    echo "transport error fetching $url" >&2
+  url="$1"; out="$2"; shift 2
+  curl_exit=0
+  code="$(curl -fsSL --retry 3 --retry-connrefused "$@" -o "$out" -w '%%{http_code}' "$url")" || curl_exit=$?
+  if [ "$code" = 404 ]; then
+    echo "source extract not found (HTTP 404): $url" >&2
+    exit %[5]d
+  fi
+  if [ "$curl_exit" -ne 0 ]; then
+    echo "could not fetch $url (curl exit $curl_exit, HTTP $code)" >&2
     return 1
   fi
-  case "$code" in
-    200) return 0 ;;
-    404) echo "source extract not found (HTTP 404): $url" >&2; exit %[5]d ;;
-    *)   echo "unexpected HTTP $code fetching $url" >&2; return 1 ;;
-  esac
 }
 
-fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf"     "${PBF}"
+# The checksum first: it is small, and it decides whether a .pbf on the volume is usable.
 fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf.md5" "${PBF}.md5"
+
+# A .pbf here can only come from an earlier pod of this same Job: the compile script
+# deletes it when the build ends, so nothing carries over to a later build.
+if [ -f "${PBF}" ] && md5sum -c "${PBF}.md5" >/dev/null 2>&1; then
+  echo "${PBF} from an earlier attempt matches its checksum, skipping the download"
+  exit 0
+fi
+
+if [ -f "${PBF}" ]; then
+  echo "resuming ${PBF} from an earlier attempt"
+  # curl takes HTTP 416 (the file is already full length) as success, so the checksum
+  # decides. curl exits 33 when the server ignores the range.
+  if fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf" "${PBF}" -C - && md5sum -c "${PBF}.md5"; then
+    exit 0
+  fi
+  # Any other failure is transient: keep the partial file for the next retry.
+  [ "$curl_exit" -eq 0 ] || [ "$curl_exit" -eq 33 ] || exit 1
+  echo "downloading ${PBF} again from the start"
+  rm -f "${PBF}"
+fi
+
+fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf" "${PBF}"
 md5sum -c "${PBF}.md5"
-`, dataMountPath, envRegion, envSourceDate, GeofabrikBaseURL, sourceNotFoundExitCode)
+`, dataDir, envRegion, envSourceDate, baseURL, sourceNotFoundExitCode)
 }
 
 // buildCompileScript returns the POSIX sh script run by the main compile container.
