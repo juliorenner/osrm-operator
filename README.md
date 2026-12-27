@@ -151,7 +151,7 @@ The site at <https://juliorenner.github.io/osrm-operator/> is built from [`docs/
 | Start here | Page |
 | --- | --- |
 | Try it on Kind | [Getting started](https://juliorenner.github.io/osrm-operator/getting-started/) |
-| How it works | [Architecture](https://juliorenner.github.io/osrm-operator/concepts/architecture/), [How storage works](https://juliorenner.github.io/osrm-operator/concepts/storage/) |
+| How it works | [Architecture](https://juliorenner.github.io/osrm-operator/concepts/architecture/), [Storage](https://juliorenner.github.io/osrm-operator/concepts/storage/) |
 | Every field | [API reference](https://juliorenner.github.io/osrm-operator/reference/api/) |
 | Something is wrong | [Troubleshooting](https://juliorenner.github.io/osrm-operator/operations/troubleshooting/) |
 | Why it is built this way | [Design decisions](https://juliorenner.github.io/osrm-operator/design/decisions/), [ADRs](./docs/adr/), [proposals](./docs/proposals/) |

@@ -1,4 +1,4 @@
-# How storage works
+# Storage
 
 The operator uses one storage model, called **snapshot per pod**:
 

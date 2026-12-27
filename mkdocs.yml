@@ -32,6 +32,7 @@ hooks:
 theme:
   name: material
   features:
+    - navigation.tabs
     - navigation.sections
     - navigation.indexes
     - navigation.top
@@ -75,7 +76,7 @@ nav:
   - Install: install.md
   - Concepts:
       - Architecture: concepts/architecture.md
-      - How storage works: concepts/storage.md
+      - Storage: concepts/storage.md
       - OSRMDeployment: concepts/osrmdeployment.md
       - OSRMDataset: concepts/osrmdataset.md
       - Serving pods: concepts/serving-pods.md
