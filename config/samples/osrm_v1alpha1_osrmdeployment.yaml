@@ -64,6 +64,13 @@ spec:
     # are rejected at admission. osrm-routed caps /table requests at 100
     # coordinates by default; matrix workloads raise it here.
     # extraArgs: ["--max-table-size", "8000"]
+    # Probe timings, with Kubernetes probe field names. An unset field keeps
+    # its default. A new pod gets periodSeconds x failureThreshold of startup
+    # to load the dataset (default 2 x 450 = 15 minutes) and is restarted
+    # after that; a restart begins the load again, so a large dataset on a
+    # slow disk needs a longer window. Edits roll every serving pod.
+    # probes:
+    #   startup: {failureThreshold: 1200}   # 40 minutes
     # Optional serving-pod scheduling. Reconciles in place (rolling update, never a
     # dataset swap). A selector that no node satisfies leaves the new pod Pending
     # while old pods keep serving — a stalled rollout surfaces as

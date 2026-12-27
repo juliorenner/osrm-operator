@@ -51,31 +51,6 @@ const (
 	// healthzPath is the probe endpoint: a trivial nearest-neighbor query that only
 	// answers once the dataset is loaded.
 	healthzPath = "/nearest/v1/healthz/0,0"
-
-	// The startup window must cover dataset load PLUS lazy snapshot hydration —
-	// restored cloud disks pull blocks on first read at ~50-100 MB/s — so the
-	// ceiling is generous: 2s * 1200 = 40 minutes. A continent-sized dataset
-	// needs tens of minutes for the load alone. The period is short because the kubelet notices a
-	// started server only on the next tick, and a tick costs one refused
-	// connection while the server is still loading. Liveness and readiness only
-	// run after startup passes.
-	startupProbePeriodSeconds    int32 = 2
-	startupProbeFailureThreshold int32 = 1200
-	probePeriodSeconds           int32 = 10
-
-	// osrm-routed answers probes on its request threads, so a busy or cold pod
-	// answers late. Readiness takes such a pod out of the Service after ~30s,
-	// which sheds its load; 2s rather than 1s keeps a briefly busy pod in rotation.
-	readinessProbeTimeoutSeconds   int32 = 2
-	readinessProbeFailureThreshold int32 = 3
-
-	// Liveness kills only a pod silent for ~5 minutes (30 x 10s, 5s each to answer).
-	// The old shared 1s x 3 probe killed healthy pods on a GKE cluster: cold mmap
-	// pods at normal load and heap pods at their CPU limit, each kill a full reload.
-	// A pod failing readiness is already out of the Service, so waiting costs
-	// capacity, not errors, and a cold mmap pod was seen silent for minutes.
-	livenessProbeTimeoutSeconds   int32 = 5
-	livenessProbeFailureThreshold int32 = 30
 )
 
 const (
@@ -229,12 +204,9 @@ func servingContainer(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.Serving
 			WithName(dataVolumeName).
 			WithMountPath(dataMountPath).
 			WithReadOnly(true)).
-		// See startupProbePeriodSeconds for why the startup window is this wide.
-		WithStartupProbe(probe(startupProbePeriodSeconds, startupProbeFailureThreshold)).
-		WithLivenessProbe(probe(probePeriodSeconds, livenessProbeFailureThreshold).
-			WithTimeoutSeconds(livenessProbeTimeoutSeconds)).
-		WithReadinessProbe(probe(probePeriodSeconds, readinessProbeFailureThreshold).
-			WithTimeoutSeconds(readinessProbeTimeoutSeconds))
+		WithStartupProbe(probe(startupProbeTiming(serving.Probes))).
+		WithLivenessProbe(probe(livenessProbeTiming(serving.Probes))).
+		WithReadinessProbe(probe(readinessProbeTiming(serving.Probes)))
 }
 
 // servingCommand is the osrm-routed command line. The algorithm comes from the
@@ -263,13 +235,14 @@ func servingCommand(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.ServingSp
 
 // probe returns an HTTP probe against osrm-routed's health endpoint: a trivial
 // nearest query that only answers once the dataset is loaded.
-func probe(periodSeconds, failureThreshold int32) *corev1ac.ProbeApplyConfiguration {
+func probe(timing probeTiming) *corev1ac.ProbeApplyConfiguration {
 	return corev1ac.Probe().
 		WithHTTPGet(corev1ac.HTTPGetAction().
 			WithPath(healthzPath).
 			WithPort(intstr.FromInt32(servingPort))).
-		WithPeriodSeconds(periodSeconds).
-		WithFailureThreshold(failureThreshold)
+		WithPeriodSeconds(timing.periodSeconds).
+		WithTimeoutSeconds(timing.timeoutSeconds).
+		WithFailureThreshold(timing.failureThreshold)
 }
 
 // podSecurityContext runs the serving pods as a fixed non-root identity (the

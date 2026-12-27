@@ -299,6 +299,75 @@ type ServingSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(a, !(a in ['--algorithm', '-a', '--mmap', '-m', '--memory_file', '--shared-memory', '-s', '--dataset-name', '--port', '-p', '--ip', '-i', '--trial', '-t', '--help', '-h', '--version', '-v']) && !a.startsWith('--algorithm=') && !a.startsWith('--mmap=') && !a.startsWith('--memory_file=') && !a.startsWith('--shared-memory=') && !a.startsWith('--dataset-name=') && !a.startsWith('--port=') && !a.startsWith('--ip=') && !a.startsWith('--trial=') && !a.endsWith('.osrm'))",message="extraArgs must not set an argument the operator owns (algorithm, mmap/memory_file, shared-memory, dataset-name, port, ip, trial, help, version) or a dataset path"
 	// +optional
 	ExtraArgs []string `json:"extraArgs,omitempty"`
+
+	// Probes tunes the health checks of the serving pods. Every field is
+	// optional, and an unset field keeps its default.
+	// +optional
+	Probes ServingProbesSpec `json:"probes,omitempty"`
+}
+
+// ServingProbesSpec tunes the three health checks of the serving pods. They
+// keep their endpoint, a small routing query that answers only once the
+// dataset is loaded; only their timing can be set. An edit that changes a
+// resulting value rolls every serving pod, and each new pod loads the dataset
+// again; it never rebuilds or swaps the dataset.
+type ServingProbesSpec struct {
+	// The rule repeats the startup defaults: a CEL rule cannot read the operator's.
+	// +kubebuilder:validation:XValidation:rule="[has(self.periodSeconds) ? self.periodSeconds : 2, has(self.timeoutSeconds) ? self.timeoutSeconds : 1].max() * (has(self.failureThreshold) ? self.failureThreshold : 450) <= 86400",message="the longer of periodSeconds and timeoutSeconds, times failureThreshold, must be at most 86400 (24 hours)"
+
+	// Startup gives a new pod time to load the dataset. In heap load mode the
+	// port stays closed while it loads, so each check fails at once and the
+	// pod is restarted after periodSeconds times failureThreshold: the
+	// startup window. A check that hangs, as it can in mmap mode, lasts up
+	// to timeoutSeconds. A restart begins the load again, so a window shorter
+	// than the load never succeeds: the old pods keep serving while the new
+	// pod restarts, until the rollout gives up. The longest window is the
+	// longer of periodSeconds and timeoutSeconds, times failureThreshold; it
+	// must be at most 24 hours. The rollout gives up after the longest window
+	// plus 5 minutes without progress. Each pod that becomes available starts
+	// that time again; a pod restart does not. The 5 minutes also cover the
+	// wait for a node and for the disk before the container starts.
+	// Defaults: periodSeconds 2, timeoutSeconds 1, failureThreshold 450, a
+	// 15-minute window.
+	// +optional
+	Startup *ServingProbeSpec `json:"startup,omitempty"`
+
+	// Readiness takes a loaded pod out of the Service while it does not
+	// answer, and puts it back once it does. It never restarts the pod.
+	// Defaults: periodSeconds 10, timeoutSeconds 2, failureThreshold 3.
+	// +optional
+	Readiness *ServingProbeSpec `json:"readiness,omitempty"`
+
+	// Liveness restarts a loaded pod that stops answering. A short setting
+	// restarts a pod that is only busy, and every restart loads the whole
+	// dataset again, which can take minutes. Defaults: periodSeconds 10,
+	// timeoutSeconds 5, failureThreshold 30, about 5 minutes of silence.
+	// +optional
+	Liveness *ServingProbeSpec `json:"liveness,omitempty"`
+}
+
+// ServingProbeSpec is the timing of one health check, with the meaning these
+// fields have on a Kubernetes container probe. An unset field keeps that
+// probe's default.
+type ServingProbeSpec struct {
+	// PeriodSeconds is how often the check runs. 1 to 300.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=300
+	// +optional
+	PeriodSeconds *int32 `json:"periodSeconds,omitempty"`
+
+	// TimeoutSeconds is how long one check waits for an answer. 1 to 300.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=300
+	// +optional
+	TimeoutSeconds *int32 `json:"timeoutSeconds,omitempty"`
+
+	// FailureThreshold is how many checks in a row must fail before the probe
+	// acts. 1 to 43200.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=43200
+	// +optional
+	FailureThreshold *int32 `json:"failureThreshold,omitempty"`
 }
 
 // UpgradeSpec opts the deployment in to scheduled upstream checks. On each

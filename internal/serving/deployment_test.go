@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/utils/ptr"
 )
@@ -48,29 +49,67 @@ func TestBuildServingDeploymentReplicasAndStrategy(t *testing.T) {
 // kubectl-rollout-undo path, which could resurrect a pod template pointing at an
 // already-garbage-collected snapshot (operator rollback is a spec edit that rebuilds
 // desired state, so retained ReplicaSets serve no purpose). The progress deadline must
-// be explicit and clear the startup-probe ceiling — the 600s API default is far below
-// the 40-minute startup window, so every healthy swap would be stamped
-// ProgressDeadlineExceeded.
+// be explicit and follow the startup probe — the 600s API default is below even the
+// 15-minute default window, so every healthy swap would be stamped
+// ProgressDeadlineExceeded. A non-default startup threshold proves the spec's probes,
+// not the defaults, reach the deadline.
 func TestBuildServingDeploymentRolloutMechanics(t *testing.T) {
-	obj := buildDeployment(t, newDeployment(), newBuiltDataset())
+	dep := newDeployment()
+	dep.Spec.Serving.Probes.Startup = &osrmv1alpha1.ServingProbeSpec{FailureThreshold: ptr.To[int32](900)}
+	obj := buildDeployment(t, dep, newBuiltDataset())
 
 	if obj.Spec.RevisionHistoryLimit == nil || *obj.Spec.RevisionHistoryLimit != 0 {
 		t.Errorf("revisionHistoryLimit = %v, want 0", obj.Spec.RevisionHistoryLimit)
 	}
+	want := servingProgressDeadlineSeconds(dep.Spec.Serving.Probes)
+	if obj.Spec.ProgressDeadlineSeconds == nil || *obj.Spec.ProgressDeadlineSeconds != want {
+		t.Errorf("progressDeadlineSeconds = %d, want %d", ptr.Deref(obj.Spec.ProgressDeadlineSeconds, -1), want)
+	}
+}
 
-	// Ceiling spelled with the same literals the probe test pins (2s * 1200), so a
-	// probe change that silently outgrows the deadline fails here.
-	const startupCeilingSeconds = int32(2 * 1200)
-	if servingProgressDeadlineSeconds < startupCeilingSeconds {
-		t.Errorf("servingProgressDeadlineSeconds = %d, want >= startup-probe ceiling %d",
-			servingProgressDeadlineSeconds, startupCeilingSeconds)
-	}
-	if obj.Spec.ProgressDeadlineSeconds == nil {
-		t.Fatal("progressDeadlineSeconds must be set explicitly (the 600s default is below the startup window)")
-	}
-	if *obj.Spec.ProgressDeadlineSeconds != servingProgressDeadlineSeconds {
-		t.Errorf("progressDeadlineSeconds = %d, want %d",
-			*obj.Spec.ProgressDeadlineSeconds, servingProgressDeadlineSeconds)
+// The deadline is the longest the startup checks can run plus the 5-minute margin.
+// Refused checks are period apart; a check that hangs lasts its timeout, so the longer
+// of the two counts. Readiness and liveness never move it. A threshold of 1200 at the
+// default period gives back the 2700 s deadline from before the probe fields existed.
+func TestServingProgressDeadlineSeconds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		probes osrmv1alpha1.ServingProbesSpec
+		want   int32
+	}{
+		{name: "default 15-minute window", want: 1200},
+		{name: "the window before the fields existed",
+			probes: osrmv1alpha1.ServingProbesSpec{
+				Startup: &osrmv1alpha1.ServingProbeSpec{FailureThreshold: ptr.To[int32](1200)}},
+			want: 2700},
+		{name: "a longer period moves it",
+			probes: osrmv1alpha1.ServingProbesSpec{
+				Startup: &osrmv1alpha1.ServingProbeSpec{PeriodSeconds: ptr.To[int32](4)}},
+			want: 2100},
+		{name: "the 24-hour admission maximum",
+			probes: osrmv1alpha1.ServingProbesSpec{
+				Startup: &osrmv1alpha1.ServingProbeSpec{FailureThreshold: ptr.To[int32](43200)}},
+			want: 86700},
+		{name: "a timeout longer than the default period counts instead",
+			probes: osrmv1alpha1.ServingProbesSpec{
+				Startup: &osrmv1alpha1.ServingProbeSpec{TimeoutSeconds: ptr.To[int32](5)}},
+			want: 2550},
+		{name: "period and timeout both set, the timeout longer",
+			probes: osrmv1alpha1.ServingProbesSpec{
+				Startup: &osrmv1alpha1.ServingProbeSpec{PeriodSeconds: ptr.To[int32](5),
+					TimeoutSeconds: ptr.To[int32](10), FailureThreshold: ptr.To[int32](100)}},
+			want: 1300},
+		{name: "readiness and liveness do not move it",
+			probes: osrmv1alpha1.ServingProbesSpec{
+				Readiness: &osrmv1alpha1.ServingProbeSpec{PeriodSeconds: ptr.To[int32](300)},
+				Liveness:  &osrmv1alpha1.ServingProbeSpec{FailureThreshold: ptr.To[int32](43200)}},
+			want: 1200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := servingProgressDeadlineSeconds(tc.probes); got != tc.want {
+				t.Errorf("servingProgressDeadlineSeconds = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -1,7 +1,8 @@
 # Roadmap
 
-There is no committed plan or date. This page lists only what the project's own docs name as
-open or future work. Each item is **being considered**: it may change, or not happen.
+There is no committed plan or date. This page lists what the project's own docs name as open or
+future work. Each item in a **Being considered** table may change, or not happen. One section lists
+work that is done on `main` but not yet in a release.
 
 The project is alpha. The API may still change between releases.
 
@@ -36,10 +37,16 @@ The project is alpha. The API may still change between releases.
 
 | Being considered | Source |
 | --- | --- |
-| Configurable probes (`spec.serving.probes`). | [Proposal 0006](../proposals/0006-production-config-surface.md#open-questions-and-future-work) |
+| A separate, longer margin for the wait for a node and a disk, apart from the startup window. | [Proposal 0011](../proposals/0011-serving-probes.md#open-questions-and-future-work) |
 | Configurable autoscaler behaviour, and `topologySpreadConstraints`. | [Proposal 0006](../proposals/0006-production-config-surface.md#open-questions-and-future-work) |
 | Memory guidance for `mmap` pods. | [Proposal 0004](../proposals/0004-load-modes-and-algorithm.md#open-questions-and-future-work) |
 | Example manifests for exposing the Service (Ingress, Gateway API). The operator itself will not create them. | [Proposal 0001](../proposals/0001-osrm-operator.md#open-questions-and-future-work), [ADR-0010](../adr/0010-exposure-stops-at-the-service.md) |
+
+## Done on `main`, not yet released
+
+| Done | Source |
+| --- | --- |
+| Configurable probes (`spec.serving.probes`), with a 15-minute default startup window. See [Give pods more time to start](../tasks/slow-start.md). | [Proposal 0011](../proposals/0011-serving-probes.md) |
 
 ## Observability and install
 

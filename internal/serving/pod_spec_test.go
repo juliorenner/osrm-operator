@@ -130,11 +130,14 @@ func TestBuildServingDeploymentPodSecurity(t *testing.T) {
 	}
 }
 
+// Every probe hits the operator's endpoint: a trivial nearest query that answers only
+// once the dataset is loaded.
 func TestBuildServingDeploymentProbes(t *testing.T) {
 	c := servingContainerOf(t, buildDeployment(t, newDeployment(), newBuiltDataset()))
 
-	checkHTTPGet := func(t *testing.T, name string, p *corev1.Probe) {
-		t.Helper()
+	for name, p := range map[string]*corev1.Probe{
+		"startup": c.StartupProbe, "readiness": c.ReadinessProbe, "liveness": c.LivenessProbe,
+	} {
 		if p == nil {
 			t.Fatalf("%s probe must be set", name)
 		}
@@ -148,51 +151,60 @@ func TestBuildServingDeploymentProbes(t *testing.T) {
 			t.Errorf("%s port = %v, want 5000", name, p.HTTPGet.Port)
 		}
 	}
-
-	// The startup window must cover dataset load plus lazy snapshot hydration:
-	// 2s * 1200 = a 40-minute ceiling, with a short period so a fast load is
-	// noticed within seconds, not on a 10s tick.
-	checkHTTPGet(t, "startup", c.StartupProbe)
-	if c.StartupProbe.PeriodSeconds != 2 {
-		t.Errorf("startup periodSeconds = %d, want 2", c.StartupProbe.PeriodSeconds)
-	}
-	if c.StartupProbe.FailureThreshold != 1200 {
-		t.Errorf("startup failureThreshold = %d, want 1200", c.StartupProbe.FailureThreshold)
-	}
-
-	checkHTTPGet(t, "readiness", c.ReadinessProbe)
-	checkHTTPGet(t, "liveness", c.LivenessProbe)
 }
 
-// Readiness and liveness hit the same endpoint but do different jobs: readiness takes a
-// slow pod out of the Service quickly, liveness kills only a pod that stays silent for
-// about five minutes, so a busy or cold pod is drained instead of restarted.
-func TestBuildServingDeploymentProbeTimings(t *testing.T) {
-	c := servingContainerOf(t, buildDeployment(t, newDeployment(), newBuiltDataset()))
-
+// The pod template carries each probe's resolved timing. Startup has a short period
+// so a fast load is noticed within seconds. Readiness takes a slow pod out of the
+// Service quickly; liveness kills only a pod silent for about five minutes, so a busy
+// or cold pod is drained instead of restarted.
+func TestBuildServingDeploymentProbeTiming(t *testing.T) {
 	for _, tc := range []struct {
-		name                                            string
-		probe                                           *corev1.Probe
-		periodSeconds, timeoutSeconds, failureThreshold int32
+		name                                 string
+		probes                               osrmv1alpha1.ServingProbesSpec
+		wantStartup, wantReadiness, wantLive probeTiming
 	}{
-		{name: "readiness", probe: c.ReadinessProbe, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3},
-		{name: "liveness", probe: c.LivenessProbe, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 30},
+		{
+			name:          "defaults",
+			wantStartup:   probeTiming{periodSeconds: 2, timeoutSeconds: 1, failureThreshold: 450},
+			wantReadiness: probeTiming{periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3},
+			wantLive:      probeTiming{periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 30},
+		},
+		{
+			name: "overrides",
+			probes: osrmv1alpha1.ServingProbesSpec{
+				Startup:   &osrmv1alpha1.ServingProbeSpec{FailureThreshold: ptr.To[int32](900)},
+				Readiness: &osrmv1alpha1.ServingProbeSpec{TimeoutSeconds: ptr.To[int32](4)},
+				Liveness:  &osrmv1alpha1.ServingProbeSpec{PeriodSeconds: ptr.To[int32](20)},
+			},
+			wantStartup:   probeTiming{periodSeconds: 2, timeoutSeconds: 1, failureThreshold: 900},
+			wantReadiness: probeTiming{periodSeconds: 10, timeoutSeconds: 4, failureThreshold: 3},
+			wantLive:      probeTiming{periodSeconds: 20, timeoutSeconds: 5, failureThreshold: 30},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.probe == nil {
-				t.Fatalf("%s probe must be set", tc.name)
+			dep := newDeployment()
+			dep.Spec.Serving.Probes = tc.probes
+			c := servingContainerOf(t, buildDeployment(t, dep, newBuiltDataset()))
+
+			if got := timingOf(c.StartupProbe); got != tc.wantStartup {
+				t.Errorf("startup = %+v, want %+v", got, tc.wantStartup)
 			}
-			if tc.probe.PeriodSeconds != tc.periodSeconds {
-				t.Errorf("periodSeconds = %d, want %d", tc.probe.PeriodSeconds, tc.periodSeconds)
+			if got := timingOf(c.ReadinessProbe); got != tc.wantReadiness {
+				t.Errorf("readiness = %+v, want %+v", got, tc.wantReadiness)
 			}
-			if tc.probe.TimeoutSeconds != tc.timeoutSeconds {
-				t.Errorf("timeoutSeconds = %d, want %d", tc.probe.TimeoutSeconds, tc.timeoutSeconds)
-			}
-			if tc.probe.FailureThreshold != tc.failureThreshold {
-				t.Errorf("failureThreshold = %d, want %d", tc.probe.FailureThreshold, tc.failureThreshold)
+			if got := timingOf(c.LivenessProbe); got != tc.wantLive {
+				t.Errorf("liveness = %+v, want %+v", got, tc.wantLive)
 			}
 		})
 	}
+}
+
+func timingOf(p *corev1.Probe) probeTiming {
+	if p == nil {
+		return probeTiming{}
+	}
+	return probeTiming{periodSeconds: p.PeriodSeconds, timeoutSeconds: p.TimeoutSeconds,
+		failureThreshold: p.FailureThreshold}
 }
 
 // The serve command takes --algorithm from the DATASET (the effective value, never
