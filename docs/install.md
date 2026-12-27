@@ -1,7 +1,11 @@
 # Install
 
 The operator installs with Helm. Each GitHub release also attaches an `install.yaml` for
-`kubectl apply`.
+`kubectl apply` ([below](#install-with-installyaml)).
+
+Before any command on this page, check that `kubectl config current-context` prints the cluster you
+mean. `helm` and `kubectl` act on the current context. To try the operator on a local Kind cluster,
+see [Getting started](getting-started.md#try-the-released-chart).
 
 ## Before you install
 
@@ -25,7 +29,23 @@ helm install osrm-operator oci://ghcr.io/juliorenner/charts/osrm-operator --vers
 - `<version>` is a [release](https://github.com/juliorenner/osrm-operator/releases) without its
   `v`. Release `v0.2.0` is chart `0.2.0`.
 - The chart runs the image of the same version: `ghcr.io/juliorenner/osrm-operator:<version>`.
-- Install one release per namespace.
+- Install one release per namespace, and give each release its own name
+  ([several namespaces](#watch-all-namespaces-or-one)).
+
+### Install with install.yaml
+
+```bash
+kubectl apply -f https://github.com/juliorenner/osrm-operator/releases/download/v<version>/install.yaml
+```
+
+It installs the CRDs, the RBAC and the manager in the namespace `osrm-operator-system`, with the
+image of the same version. It has no values: it watches all namespaces and creates no snapshot
+class.
+
+!!! warning
+    `kubectl delete -f install.yaml` also deletes both CRDs. That deletes every `OSRMDeployment` and
+    `OSRMDataset` in the cluster, and with them their pods, disks and snapshots. Helm keeps the CRDs
+    by default; this file does not.
 
 ### A cluster with no VolumeSnapshotClass
 
@@ -53,9 +73,19 @@ In both modes the metrics auth ClusterRoles stay cluster-wide: token and access 
 namespace. The namespace in `watchNamespace` must exist.
 
 To scope several namespaces, install one release per namespace, each with its own
-`watchNamespace`. Set `crd.enabled=false` on all releases but one. The snapshot class is
-cluster-wide too: set `snapshotClass.create=true` on one release only, or give each release its own
-`snapshotClass.name`.
+`watchNamespace`. Set `crd.enabled=false` on all releases but one.
+
+Give each release its own name. Some ClusterRoles are named after the release, so a second release
+with the same name fails to install, even in another namespace:
+
+```bash
+helm install osrm-operator-team-a oci://ghcr.io/juliorenner/charts/osrm-operator --version <version> \
+  --namespace osrm-operator-team-a --create-namespace \
+  --set watchNamespace=team-a --set crd.enabled=false
+```
+
+The snapshot class is cluster-wide too: set `snapshotClass.create=true` on one release only, or
+give each release its own `snapshotClass.name`.
 
 The manager only gets the permissions it needs: what its code calls, plus what Kubernetes requires
 for owner references and events ([ADR-0006](adr/0006-rbac-least-privilege.md)).
@@ -71,6 +101,21 @@ authorization.
   `kubectl get clusterrole | grep metrics-reader`.
 - Set `prometheus.enabled=true` to create a ServiceMonitor. It needs the prometheus-operator CRDs.
 
+To check the endpoint by hand, with the release name `osrm-operator` used above:
+
+```bash
+kubectl create serviceaccount metrics-check -n osrm-operator-system
+kubectl create clusterrolebinding metrics-check --clusterrole=osrm-operator-metrics-reader \
+  --serviceaccount=osrm-operator-system:metrics-check
+kubectl port-forward -n osrm-operator-system svc/osrm-operator-controller-manager-metrics-service 8443:8443 &
+curl -k -H "Authorization: Bearer $(kubectl create token metrics-check -n osrm-operator-system)" \
+  https://localhost:8443/metrics
+```
+
+With no token the endpoint answers `401`, and with a token that has no binding it answers `403`.
+`-k` skips the certificate check: the manager serves a self-signed certificate by default. When
+done, stop the port-forward (`kill %1`) and delete the binding and the ServiceAccount.
+
 The metrics are listed on [Metrics](operations/metrics.md).
 
 ## Upgrade and uninstall
@@ -82,6 +127,21 @@ The metrics are listed on [Metrics](operations/metrics.md).
 - A snapshot class the chart created also stays when the CRDs are kept or `crd.enabled=false`.
 - The leader-election Lease outlives the release: the manager creates it, not Helm. Delete the
   release namespace to remove it.
+
+### Remove everything
+
+```bash
+helm uninstall osrm-operator --namespace osrm-operator-system
+kubectl delete crd osrmdeployments.osrm.juliorenner osrmdatasets.osrm.juliorenner
+kubectl delete namespace osrm-operator-system
+```
+
+- Deleting the CRDs deletes every `OSRMDeployment` and `OSRMDataset` in the cluster. Kubernetes
+  then deletes the objects they own: pods, disks, Jobs and snapshots. Do this only if you want all
+  the data gone.
+- A snapshot class the chart created stays: `kubectl delete volumesnapshotclass osrm-snapshots`
+  (or the `snapshotClass.name` you set). Delete it last, once the snapshots are gone.
+- Remove any binding you made to the metrics reader role yourself.
 
 ## All chart values
 
