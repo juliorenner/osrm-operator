@@ -37,7 +37,8 @@ For measurements of both modes, see [Measured results](../operations/measured-re
   `spec.storage` is immutable, so choose it when you create the `OSRMDeployment`.
 - An `mmap` pod that fails to start leaves the old pods serving. With no old pod, `Ready` reads
   `Deploying` or `Unavailable` ([Troubleshooting](../operations/troubleshooting.md#pods-are-slow-to-start-or-never-become-ready)).
-- How much memory an `mmap` pod needed in our runs: [Measured results](../operations/measured-results.md#less-memory-than-the-data).
+- The `mmap` memory sizes we tried and how each did, not a sizing recommendation:
+  [Measured results](../operations/measured-results.md#less-memory-than-the-data).
 
 ## Example
 
