@@ -1,6 +1,8 @@
 package serving
 
 import (
+	"fmt"
+
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
@@ -55,8 +57,14 @@ func RolloutStalled(deploy *appsv1.Deployment) bool {
 // owner for the lookup, so the stall predicate and the message explaining it can never
 // end up matching different conditions.
 func progressingCondition(deploy *appsv1.Deployment) *appsv1.DeploymentCondition {
+	return deploymentCondition(deploy, appsv1.DeploymentProgressing)
+}
+
+// deploymentCondition returns the Deployment's condition of type condType, or nil.
+func deploymentCondition(deploy *appsv1.Deployment,
+	condType appsv1.DeploymentConditionType) *appsv1.DeploymentCondition {
 	for i := range deploy.Status.Conditions {
-		if deploy.Status.Conditions[i].Type == appsv1.DeploymentProgressing {
+		if deploy.Status.Conditions[i].Type == condType {
 			return &deploy.Status.Conditions[i]
 		}
 	}
@@ -76,6 +84,22 @@ func RolloutProgress(deploy *appsv1.Deployment) (reason, message string) {
 		return cond.Reason, cond.Message
 	}
 	return "", ""
+}
+
+// ReplicaFailure returns the Deployment's ReplicaFailure condition as "Reason: Message"
+// while it is True, and "" otherwise. The Deployment controller copies it from a
+// ReplicaSet the cluster refuses pods to (a ResourceQuota, an admission policy), which
+// RolloutStalled cannot see: with no pod created the rollout never counts as stalled.
+// Nil-safe: no Deployment has no failure to relay.
+func ReplicaFailure(deploy *appsv1.Deployment) string {
+	if deploy == nil {
+		return ""
+	}
+	cond := deploymentCondition(deploy, appsv1.DeploymentReplicaFailure)
+	if cond == nil || cond.Status != corev1.ConditionTrue {
+		return ""
+	}
+	return fmt.Sprintf("%s: %s", cond.Reason, cond.Message)
 }
 
 // DesiredReplicas returns the Deployment's desired replica count, defaulting a nil

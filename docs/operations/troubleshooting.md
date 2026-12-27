@@ -42,7 +42,7 @@ and the message relays the dataset's reason.
 | `SourceNotFound` | Geofabrik has no extract for this region and date (HTTP 404). Geofabrik keeps daily extracts about a week, first-of-month extracts a few months, and 1 January extracts for years. | Use a date that exists, or check the region path on [download.geofabrik.de](https://download.geofabrik.de/). |
 | `CompileOOMKilled` | The compile container hit its memory limit. | Raise `spec.dataset.job.resources.limits.memory` on the `OSRMDeployment`. |
 | `CompileJobFailed` | Retries ran out, or the 24-hour limit passed. | Read the logs. Check the node has enough memory and the disk is big enough. |
-| `SnapshotFailed` | The VolumeSnapshot still had an error [2 hours](../concepts/osrmdataset.md#reasons) after it was created. | Read the error in the message, if it has one, then `kubectl describe volumesnapshot <dataset>`. |
+| `SnapshotFailed` | The VolumeSnapshot still had an error [2 hours](../concepts/osrmdataset.md#reasons) after it was created. In `v0.5.0` and earlier, the first error fails the build. | Read the error in the message, if it has one, then `kubectl describe volumesnapshot <dataset>`. |
 
 A failed dataset is never built again. On an `OSRMDeployment`, a fix in `spec.dataset` gives a new
 dataset name, so a new build starts. The failed dataset stays until the target moves on, so you can
@@ -73,6 +73,11 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
   ([Storage limits](../concepts/storage.md#limits-to-know)), or a PriorityClass that does not exist.
 - **The pod is OOM-killed.** In `heap` mode `limits.memory` must be above the dataset's size in
   memory. Raise `spec.serving.resources.limits.memory`.
+- **No new pod is created at all.** A ResourceQuota, an admission policy or a pod-security rule
+  refuses it. The swap is not reverted: the old pods keep serving, and the rollout goes on by itself
+  once the block is lifted. From the next release (on `main` now), the `DatasetUpToDate` message
+  (or `Ready`, outside a swap) relays the Deployment's replica failure, for example
+  `FailedCreate: … exceeded quota …`.
 - **The pod crash-loops right away.** A flag in `spec.serving.extraArgs` may be rejected by
   `osrm-routed`. Read the new pod's logs and events. The serving Deployment's `Progressing`
   condition only shows that the rollout stalled.

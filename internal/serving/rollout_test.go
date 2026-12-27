@@ -188,3 +188,36 @@ func TestRolloutStalled(t *testing.T) {
 		})
 	}
 }
+
+// ReplicaFailure relays the Deployment's own ReplicaFailure condition only while it
+// is True: a False or absent condition means the Deployment can create its pods.
+func TestReplicaFailure(t *testing.T) {
+	replicaFailure := func(status corev1.ConditionStatus) appsv1.DeploymentStatus {
+		return appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
+			Type:    appsv1.DeploymentReplicaFailure,
+			Status:  status,
+			Reason:  "FailedCreate",
+			Message: `pods "osrm-abc-" is forbidden: exceeded quota: serving`,
+		}}}
+	}
+
+	tests := []struct {
+		name   string
+		deploy *appsv1.Deployment
+		want   string
+	}{
+		{"True: relayed as reason and message", servingDeployment(2, replicaFailure(corev1.ConditionTrue)),
+			`FailedCreate: pods "osrm-abc-" is forbidden: exceeded quota: serving`},
+		{"False: nothing to relay", servingDeployment(2, replicaFailure(corev1.ConditionFalse)), ""},
+		{"absent: nothing to relay", servingDeployment(2, appsv1.DeploymentStatus{}), ""},
+		{"no serving Deployment at all", nil, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ReplicaFailure(tt.deploy); got != tt.want {
+				t.Errorf("ReplicaFailure = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

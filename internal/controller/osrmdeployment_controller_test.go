@@ -1117,6 +1117,170 @@ func TestDeployMidLifePartialCapacityStaysReady(t *testing.T) {
 	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
 }
 
+// quotaReplicaFailure is the ReplicaFailure condition the Deployment controller copies
+// from a ReplicaSet whose pod creation a ResourceQuota refused.
+func quotaReplicaFailure() appsv1.DeploymentCondition {
+	return appsv1.DeploymentCondition{
+		Type:    appsv1.DeploymentReplicaFailure,
+		Status:  corev1.ConditionTrue,
+		Reason:  "FailedCreate",
+		Message: `pods "osrm-abc-" is forbidden: exceeded quota: serving`,
+	}
+}
+
+// A swap whose new pods the cluster refuses to create is not stalled (no updated
+// replica exists), so it stays RollingOut; the Deployment's ReplicaFailure is relayed
+// so the reason shows on the OSRMDeployment. Ready keeps the old pods' verdict.
+func TestDeploySwapRollingOutRelaysReplicaFailure(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	targetDS := builtDataset(dep)
+	live.Status = appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           1,
+		UpdatedReplicas:    0,
+		AvailableReplicas:  1,
+		Conditions:         []appsv1.DeploymentCondition{quotaReplicaFailure()},
+	}
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+	want := fmt.Sprintf(`Rolling out target dataset %q; the serving Deployment reports a replica failure `+
+		`(FailedCreate: pods "osrm-abc-" is forbidden: exceeded quota: serving)`, targetDS.Name)
+	if cond.Message != want {
+		t.Errorf("DatasetUpToDate message = %q, want %q", cond.Message, want)
+	}
+	if ready := assertDeployReadyTrue(t, c, dep); ready.Message != fmt.Sprintf("Serving dataset %q", servedDS.Name) {
+		t.Errorf("Ready message = %q, want the served dataset alone", ready.Message)
+	}
+	assertNoEvent(t, rec)
+}
+
+// Without a ReplicaFailure the RollingOut message is the plain one.
+func TestDeploySwapRollingOutWithoutReplicaFailure(t *testing.T) {
+	dep, servedDS, live := swapFixture()
+	targetDS := builtDataset(dep)
+	live.Status = appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           1,
+		UpdatedReplicas:    0,
+		AvailableReplicas:  1,
+	}
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), servedDS, targetDS, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	cond := assertDatasetUpToDate(t, c, dep, metav1.ConditionFalse, osrmv1alpha1.DeployReasonRollingOut)
+	if want := fmt.Sprintf("Rolling out target dataset %q", targetDS.Name); cond.Message != want {
+		t.Errorf("DatasetUpToDate message = %q, want %q", cond.Message, want)
+	}
+}
+
+// A steady-state scale-up the cluster refuses is the same block outside a swap: the
+// Ready shortfall message relays the Deployment's ReplicaFailure.
+func TestDeployMidLifePartialCapacityRelaysReplicaFailure(t *testing.T) {
+	dep := unitOSRMDeployment()
+	dep.Spec.Serving.Replicas = ptr.To(int32(3))
+	ds := builtDataset(dep)
+	markServed(dep, ds)
+	live := liveServingDeployment(dep, ds, 3, appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Replicas:           1,
+		UpdatedReplicas:    1,
+		AvailableReplicas:  1,
+		Conditions:         []appsv1.DeploymentCondition{quotaReplicaFailure()},
+	})
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), ds, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	cond := assertDeployReadyTrue(t, c, dep)
+	want := fmt.Sprintf(`Serving dataset %q with 1/3 desired replicas available; the serving Deployment `+
+		`reports a replica failure (FailedCreate: pods "osrm-abc-" is forbidden: exceeded quota: serving)`, ds.Name)
+	if cond.Message != want {
+		t.Errorf("Ready message = %q, want %q", cond.Message, want)
+	}
+	assertDatasetUpToDate(t, c, dep, metav1.ConditionTrue, osrmv1alpha1.DeployReasonUpToDate)
+}
+
+// A first deploy whose pods the cluster refuses relays the ReplicaFailure on Ready
+// too, so it reads the same as a refused scale-up.
+func TestDeployFirstDeployRelaysReplicaFailure(t *testing.T) {
+	dep := unitOSRMDeployment()
+	ds := builtDataset(dep)
+	live := liveServingDeployment(dep, ds, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Conditions:         []appsv1.DeploymentCondition{quotaReplicaFailure()},
+	})
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), ds, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonDeploying)
+	want := `Waiting for the serving Deployment to become available; the serving Deployment reports a ` +
+		`replica failure (FailedCreate: pods "osrm-abc-" is forbidden: exceeded quota: serving)`
+	if cond := deployReadyCondition(t, c, dep); cond.Message != want {
+		t.Errorf("Ready message = %q, want %q", cond.Message, want)
+	}
+}
+
+// With no serving replica left, Unavailable relays the same ReplicaFailure.
+func TestDeployMidLifeUnavailableRelaysReplicaFailure(t *testing.T) {
+	dep := unitOSRMDeployment()
+	ds := builtDataset(dep)
+	markServed(dep, ds)
+	live := liveServingDeployment(dep, ds, 1, appsv1.DeploymentStatus{
+		ObservedGeneration: 999,
+		Conditions:         []appsv1.DeploymentCondition{quotaReplicaFailure()},
+	})
+
+	s := deployUnitScheme(t)
+	rec := events.NewFakeRecorder(10)
+	c := deployFakeClientBuilder(s).
+		WithObjects(dep, wffcStorageClass(), defaultSnapshotClass(), ds, live).
+		Build()
+
+	if _, err := reconcileDeploy(t, newDeployReconciler(c, s, rec), dep); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertDeployReadyFalse(t, c, dep, osrmv1alpha1.DeployReasonUnavailable)
+	want := `No serving replicas are available; the serving Deployment reports a replica failure ` +
+		`(FailedCreate: pods "osrm-abc-" is forbidden: exceeded quota: serving)`
+	if cond := deployReadyCondition(t, c, dep); cond.Message != want {
+		t.Errorf("Ready message = %q, want %q", cond.Message, want)
+	}
+}
+
 // Serving-side conflict mid-swap: ownership of the serving Deployment is unclear, so
 // the Ready=False conflict semantics are preserved even while a swap is pending —
 // the single exception to keeping target-side state off Ready.
