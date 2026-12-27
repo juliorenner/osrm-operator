@@ -85,14 +85,14 @@ The shape the August amendment describes is unchanged, which is the point: both 
 The Decision above says each package "exposes a `Handler`" with a `New(client, scheme)` constructor.
 The shipped code names the type after its domain, and each constructor takes what that domain needs:
 
-| Package             | Exported type     | Constructor                                   |
-| ------------------- | ----------------- | --------------------------------------------- |
-| `internal/storage`  | `StorageHandler`  | `New(client, scheme)`                         |
-| `internal/compiler` | `CompilerHandler` | `New(client, uncached client.Reader, scheme)` |
-| `internal/snapshot` | `SnapshotHandler` | `New(client, scheme, clock)`                  |
-| `internal/serving`  | `ServingHandler`  | `New(client)`                                 |
-| `internal/upgrade`  | `UpgradeHandler`  | `New(resolver, clock)`                        |
-| `internal/dataset`  | `DatasetHandler`  | `New(client, scheme)`                         |
+| Package             | Exported type     | Constructor                                          |
+| ------------------- | ----------------- | ---------------------------------------------------- |
+| `internal/storage`  | `StorageHandler`  | `New(client, scheme)`                                |
+| `internal/compiler` | `CompilerHandler` | `New(client, uncached client.Reader, scheme)`        |
+| `internal/snapshot` | `SnapshotHandler` | `New(client, uncached client.Reader, scheme, clock)` |
+| `internal/serving`  | `ServingHandler`  | `New(client, uncached client.Reader, clock)`         |
+| `internal/upgrade`  | `UpgradeHandler`  | `New(resolver, clock)`                               |
+| `internal/dataset`  | `DatasetHandler`  | `New(client, scheme)`                                |
 
 The rule is the domain-qualified name. Six packages all exporting `Handler` would make the name
 answer nothing when searched, and ADR-0012 §2 asks for names a project-wide search answers. The

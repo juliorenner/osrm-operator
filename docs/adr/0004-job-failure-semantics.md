@@ -79,6 +79,8 @@ continent (about 95 GiB) takes about 25 minutes, so 2 hours is about 5 times the
 - **The deadline is anchored on the VolumeSnapshot's `creationTimestamp`**, so a restart does not
   reset it (ADR-0001, 2026-12-27 amendment).
 - **The build PVC is kept while waiting.** It is the only copy of the data.
+- **A failure is decided on an uncached read.** The handler re-reads the VolumeSnapshot past the
+  cache before it returns `SnapshotFailed`, as ADR-0001's 2026-12-25 amendment does for swaps.
 - **Deleting and recreating the snapshot was rejected.** The snapshot controller already retries the
   same object; a second retry loop would race it.
 
