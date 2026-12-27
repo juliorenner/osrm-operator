@@ -25,6 +25,8 @@ the value the pods run.
 
 ## Load mode
 
+For measurements of both modes, see [Measured results](../operations/measured-results.md).
+
 | Value | What `osrm-routed` does | Memory | Disk |
 | --- | --- | --- | --- |
 | `heap` | Loads the whole dataset into process memory at start. | About the size of the dataset, per pod. | Read once at start. |
@@ -35,8 +37,7 @@ the value the pods run.
   `spec.storage` is immutable, so choose it when you create the `OSRMDeployment`.
 - An `mmap` pod that fails to start leaves the old pods serving. With no old pod, `Ready` reads
   `Deploying` or `Unavailable` ([Troubleshooting](../operations/troubleshooting.md#pods-are-slow-to-start-or-never-become-ready)).
-- How much memory to request for an `mmap` pod is not measured yet
-  ([proposal 0006](../proposals/0006-production-config-surface.md#open-questions-and-future-work)).
+- How much memory an `mmap` pod needed in our runs: [Measured results](../operations/measured-results.md#less-memory-than-the-data).
 
 ## Example
 

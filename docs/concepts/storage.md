@@ -150,6 +150,8 @@ until the pod is ready depends mostly on how fast its disk can read, not on CPU.
   on your instance." Its per-GiB throughput figures are lower for standard (HDD) disks than for
   balanced or SSD disks.
 
+Measured load times by disk class: [Measured results: Disks](../operations/measured-results.md#disks).
+
 A pod whose load takes longer than its startup window is restarted each time and never becomes ready.
 [Give pods more time to start](../tasks/slow-start.md) explains the window and how to raise it.
 
