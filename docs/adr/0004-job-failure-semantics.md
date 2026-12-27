@@ -60,6 +60,35 @@ terminal failure after the Job's TTL deletes it.
 - The distinction is only as precise as the script's exit codes — extend the script (not the controller) to
   classify new permanent failures.
 
+## Amendment (2026-12-27): a snapshot error is transient until a deadline
+
+A VolumeSnapshot's `status.error` can be transient: the snapshot controller retries and clears it
+once the snapshot is ready. The build used to fail on the first error. On a cluster whose
+VolumeSnapshotClass made the CSI driver build a disk image, a retried CreateSnapshot call collided
+with itself and set the error; the snapshot was ready two minutes later, but the dataset had failed.
+The deadline is 2 hours. One measured image of a 25 GB disk took 6m36s; at that rate the largest
+continent (about 95 GiB) takes about 25 minutes, so 2 hours is about 5 times the estimate.
+
+| VolumeSnapshot | Outcome |
+| --- | --- |
+| `readyToUse: true`, error or not | Ready. A stale error is ignored. |
+| Error, not ready, created less than 2 hours ago | `CreatingSnapshot`. The message shows the error text, when there is one. |
+| Error, not ready, created 2 hours ago or more | `SnapshotFailed`. The message relays the error text, when there is one. |
+| No error, not ready | `CreatingSnapshot`, with no deadline (unchanged). |
+
+- **The deadline is anchored on the VolumeSnapshot's `creationTimestamp`**, so a restart does not
+  reset it (ADR-0001, 2026-12-27 amendment).
+- **The build PVC is kept while waiting.** It is the only copy of the data.
+- **A failure is decided on an uncached read.** The handler re-reads the VolumeSnapshot past the
+  cache before it returns `SnapshotFailed`, as ADR-0001's 2026-12-25 amendment does for swaps.
+- **Deleting and recreating the snapshot was rejected.** The snapshot controller already retries the
+  same object; a second retry loop would race it.
+
+Known edge, accepted: an error that first appears after the deadline fails at once. The driver's
+retry error shows within minutes, and an anchor on the error's time would reset on every retry.
+
+`SnapshotFailed` stays terminal; only its trigger moved.
+
 ## References
 
 - `internal/compiler/kubernetes.go` (`compilePodFailurePolicy`), `internal/compiler/utils.go`

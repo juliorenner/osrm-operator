@@ -18,16 +18,30 @@ import (
 
 type k8sHandler struct {
 	client client.Client
-	scheme *runtime.Scheme
+	// uncached reads straight from the API server (the manager's APIReader). It guards
+	// the one terminal decision: a stale cached copy must not fail a snapshot that is
+	// already ready.
+	uncached client.Reader
+	scheme   *runtime.Scheme
 }
 
-func newK8sHandler(c client.Client, s *runtime.Scheme) *k8sHandler {
-	return &k8sHandler{c, s}
+func newK8sHandler(c client.Client, uncached client.Reader, s *runtime.Scheme) *k8sHandler {
+	return &k8sHandler{c, uncached, s}
 }
 
 func (k *k8sHandler) getSnapshot(ctx context.Context, key client.ObjectKey) (*snapshotv1.VolumeSnapshot, bool, error) {
+	return readSnapshot(ctx, k.client, key)
+}
+
+func (k *k8sHandler) getSnapshotUncached(ctx context.Context,
+	key client.ObjectKey) (*snapshotv1.VolumeSnapshot, bool, error) {
+	return readSnapshot(ctx, k.uncached, key)
+}
+
+func readSnapshot(ctx context.Context, r client.Reader,
+	key client.ObjectKey) (*snapshotv1.VolumeSnapshot, bool, error) {
 	snap := &snapshotv1.VolumeSnapshot{}
-	err := k.client.Get(ctx, key, snap)
+	err := r.Get(ctx, key, snap)
 
 	if err != nil {
 		if apierrors.IsNotFound(err) {
