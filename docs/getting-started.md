@@ -57,7 +57,8 @@ This builds the operator image `osrm-operator:dev` and loads it into the Kind cl
 context.
 
 It also writes the image name into `config/manager/kustomization.yaml` in your checkout. Do not
-commit that change. To undo it:
+commit that change. `git diff config/manager/kustomization.yaml` shows it. If it is your only change
+to that file, undo it with:
 
 ```bash
 git checkout config/manager/kustomization.yaml

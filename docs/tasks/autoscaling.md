@@ -27,7 +27,7 @@ spec:
 
 The autoscaler reads pod CPU from the resource metrics API, which
 [metrics-server](https://github.com/kubernetes-sigs/metrics-server) usually provides. Without it,
-`kubectl get hpa` shows the CPU target as `<unknown>` and nothing scales. Kind has no
+`kubectl get hpa` shows the CPU target as `<unknown>` and the autoscaler cannot scale on CPU. Kind has no
 metrics-server by default.
 
 How it scales:

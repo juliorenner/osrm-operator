@@ -43,9 +43,9 @@ image of the same version. It has no values: it watches all namespaces and creat
 class.
 
 !!! warning
-    `kubectl delete -f install.yaml` also deletes both CRDs. That deletes every `OSRMDeployment` and
-    `OSRMDataset` in the cluster, and with them their pods, disks and snapshots. Helm keeps the CRDs
-    by default; this file does not.
+    Deleting what this file installed (`kubectl delete -f` with the same URL) also deletes both
+    CRDs. That deletes every `OSRMDeployment` and `OSRMDataset` in the cluster, and with them their
+    pods, disks and snapshots. Helm keeps the CRDs by default; this file does not.
 
 ### A cluster with no VolumeSnapshotClass
 
@@ -130,6 +130,8 @@ The metrics are listed on [Metrics](operations/metrics.md).
 
 ### Remove everything
 
+After a Helm install:
+
 ```bash
 helm uninstall osrm-operator --namespace osrm-operator-system
 kubectl delete crd osrmdeployments.osrm.juliorenner osrmdatasets.osrm.juliorenner
@@ -142,6 +144,13 @@ kubectl delete namespace osrm-operator-system
 - A snapshot class the chart created stays: `kubectl delete volumesnapshotclass osrm-snapshots`
   (or the `snapshotClass.name` you set). Delete it last, once the snapshots are gone.
 - Remove any binding you made to the metrics reader role yourself.
+
+After an `install.yaml` install, one command removes everything it installed, the namespace and the
+CRDs included, so every `OSRMDeployment` and `OSRMDataset` goes too:
+
+```bash
+kubectl delete -f https://github.com/juliorenner/osrm-operator/releases/download/v<version>/install.yaml
+```
 
 ## All chart values
 

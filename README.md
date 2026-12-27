@@ -107,7 +107,7 @@ kubectl port-forward svc/monaco 8080:80 &
 curl 'http://localhost:8080/route/v1/driving/7.4197,43.7307;7.4283,43.7420'
 
 # Teardown
-kill %1                                       # stop the port-forward
+kill %1                                       # stop the port-forward (same shell as step 6)
 kubectl delete osrmdeployment monaco
 make kind-undeploy
 kind delete cluster --name osrm-dev           # removes everything, snapshot stack included
@@ -117,7 +117,8 @@ Notes on the steps:
 
 1. `kind-deploy` loads the image into the Kind cluster named in `DEV_KIND_CLUSTER` (default `kind`),
    then installs with `kubectl` into the current kube context. It also writes the image into
-   `config/manager/kustomization.yaml`; undo with `git checkout config/manager/kustomization.yaml`.
+   `config/manager/kustomization.yaml`. If that is your only change to the file, undo it with
+   `git checkout config/manager/kustomization.yaml`.
 2. **Required.** Without the VolumeSnapshot CRDs the manager crash-loops, and the default
    `local-path` StorageClass cannot snapshot. This step installs into the current kube context:
    external-snapshotter, `csi-driver-host-path`, the `csi-hostpath-sc` StorageClass and the
