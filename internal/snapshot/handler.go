@@ -36,25 +36,16 @@ const (
 )
 
 // SnapshotReadyDeadline is how long after its creation a snapshot that reports an error
-// may still become ready before the build fails. Kubernetes documents status.error as
-// possibly transient: a CSI driver that builds a disk image blocks CreateSnapshot until
-// the image exists, the call times out after a few minutes, and the retry reports an
-// error while the first call still finishes. One measured image of a 25 GB disk took
-// 6m36s, about 4 GB a minute; that single measurement is the only rate we have. The
-// largest continent compiles to about 95 GiB, so about 25 minutes at that rate
-// (ADR-0004, 2026-12-27 amendment). Two hours is about 5 times that estimate, room for
-// a slower driver or a bigger disk; the cost of waiting is only a late report of a real
-// failure.
+// may still become ready: status.error can be transient. Sizing: ADR-0004, 2026-12-27 amendment.
 const SnapshotReadyDeadline = 2 * time.Hour
 
 // SnapshotOutcome pairs the snapshot's phase with what the caller needs for the
 // condition message and the next wake.
 type SnapshotOutcome struct {
 	Phase SnapshotPhase
-	// ErrorMessage is the VolumeSnapshot's status.error.message, when it reports one.
-	ErrorMessage string
-	// WakeAfter is the time left before a snapshot that reports an error fails; zero
-	// otherwise.
+	// FailureDetail is the VolumeSnapshot's status.error.message, when it reports one.
+	FailureDetail string
+	// WakeAfter is the time left to the deadline; the controller does not read the VolumeSnapshot.
 	WakeAfter time.Duration
 }
 
@@ -117,7 +108,7 @@ func snapshotOutcome(snap *snapshotv1.VolumeSnapshot, now time.Time) SnapshotOut
 	message := ptr.Deref(status.Error.Message, "")
 	left := snap.CreationTimestamp.Add(SnapshotReadyDeadline).Sub(now)
 	if left <= 0 {
-		return SnapshotOutcome{Phase: SnapshotFailed, ErrorMessage: message}
+		return SnapshotOutcome{Phase: SnapshotFailed, FailureDetail: message}
 	}
-	return SnapshotOutcome{Phase: SnapshotRetrying, ErrorMessage: message, WakeAfter: left}
+	return SnapshotOutcome{Phase: SnapshotRetrying, FailureDetail: message, WakeAfter: left}
 }

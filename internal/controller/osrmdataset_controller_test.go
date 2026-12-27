@@ -636,8 +636,12 @@ func TestReconcileSnapshotErrorWaitsUntilDeadline(t *testing.T) {
 			defaultSnapshotClass()).
 		Build()
 
-	result := mustReconcileDataset(t, newFakeReconciler(c, s, events.NewFakeRecorder(10)), ds)
+	rec := events.NewFakeRecorder(10)
+	result := mustReconcileDataset(t, newFakeReconciler(c, s, rec), ds)
 
+	if e := drainEvent(rec); e != "" {
+		t.Errorf("event %q, want none while the snapshot can still become ready", e)
+	}
 	if want := snapshot.SnapshotReadyDeadline - age; result.RequeueAfter != want {
 		t.Errorf("RequeueAfter = %v, want %v (the deadline)", result.RequeueAfter, want)
 	}
@@ -713,6 +717,9 @@ func TestReconcileSnapshotFailedReclaimsBuildPVC(t *testing.T) {
 	}
 	if !strings.Contains(cond.Message, snapshotDriverError) {
 		t.Errorf("Ready message = %q, want it to carry the driver error %q", cond.Message, snapshotDriverError)
+	}
+	if e := drainEvent(rec); !strings.Contains(e, string(EventSnapshotFailed)) {
+		t.Errorf("event %q should mention %q", e, EventSnapshotFailed)
 	}
 	assertFinished(t, c, ds, metav1.ConditionTrue)
 	assertBuildPVCGone(t, c, ds)

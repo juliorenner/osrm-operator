@@ -245,11 +245,11 @@ func (r *OSRMDatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		// The build PVC stays: it is the only copy of the data until the snapshot is ready.
 		// The wake makes the deadline fire even when no watch event comes.
 		r.setReady(ds, metav1.ConditionFalse, osrmv1alpha1.ReasonCreatingSnapshot,
-			snapshotRetryingMsg(snapOutcome.ErrorMessage))
+			snapshotRetryingMsg(snapOutcome.FailureDetail))
 		return ctrl.Result{RequeueAfter: snapOutcome.WakeAfter}, nil
 	case snapshot.SnapshotFailed:
 		return ctrl.Result{}, r.failBuild(ctx, ds, osrmv1alpha1.ReasonSnapshotFailed, EventSnapshotFailed,
-			snapshotFailedMsg(snapOutcome.ErrorMessage))
+			snapshotFailedMsg(snapOutcome.FailureDetail))
 	}
 
 	// Step 4 — Snapshot is readyToUse, so the data is durably captured and independent of the
@@ -387,23 +387,23 @@ func compileJobFailedMsg(detail string) string {
 
 // snapshotRetryingMsg shows the error the snapshot reports while it is still waited
 // for, so a person can see why the snapshot is slow.
-func snapshotRetryingMsg(errorMessage string) string {
-	return withSnapshotError(fmt.Sprintf("Waiting for the snapshot to be ready; the build fails if it "+
-		"is still not ready %.0f hours after its creation. The snapshot reports an error",
-		snapshot.SnapshotReadyDeadline.Hours()), errorMessage)
+func snapshotRetryingMsg(detail string) string {
+	return withSnapshotDetail(fmt.Sprintf("Waiting for the snapshot to be ready; it reports an error, "+
+		"and the build fails if it still does %d minutes after its creation",
+		int(snapshot.SnapshotReadyDeadline.Minutes())), detail)
 }
 
-func snapshotFailedMsg(errorMessage string) string {
-	return withSnapshotError(fmt.Sprintf("Snapshot failed: not ready %.0f hours after its creation",
-		snapshot.SnapshotReadyDeadline.Hours()), errorMessage)
+func snapshotFailedMsg(detail string) string {
+	return withSnapshotDetail(fmt.Sprintf("Snapshot failed: it still reported an error and was not ready "+
+		"%d minutes after its creation", int(snapshot.SnapshotReadyDeadline.Minutes())), detail)
 }
 
-// withSnapshotError appends the snapshot's own error text when it has one.
-func withSnapshotError(msg, errorMessage string) string {
-	if errorMessage == "" {
+// withSnapshotDetail appends the snapshot's own error text when it has one.
+func withSnapshotDetail(msg, detail string) string {
+	if detail == "" {
 		return msg
 	}
-	return msg + ": " + errorMessage
+	return msg + ": " + detail
 }
 
 // snapshotClassNotFoundMsg names the missing VolumeSnapshotClass precisely: the
