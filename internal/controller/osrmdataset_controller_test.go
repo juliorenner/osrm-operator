@@ -41,6 +41,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/clock"
+	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -76,7 +78,7 @@ var _ = Describe("OSRMDataset Controller", func() {
 				APIReader:       k8sClient,
 				StorageHandler:  storage.New(k8sClient, k8sClient.Scheme()),
 				CompilerHandler: compiler.New(k8sClient, k8sClient, k8sClient.Scheme()),
-				SnapshotHandler: snapshot.New(k8sClient, k8sClient.Scheme()),
+				SnapshotHandler: snapshot.New(k8sClient, k8sClient.Scheme(), clock.RealClock{}),
 				Recorder:        events.NewFakeRecorder(10),
 				Metrics:         metrics.New(prometheus.NewRegistry()),
 			}
@@ -471,6 +473,9 @@ func unitScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
+// datasetTestNow is the snapshot handler's clock in the fake-client tests.
+var datasetTestNow = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
 func unitDataset() *osrmv1alpha1.OSRMDataset {
 	return &osrmv1alpha1.OSRMDataset{
 		ObjectMeta: metav1.ObjectMeta{Name: "ds", Namespace: resourceNamespace, UID: "uid"},
@@ -493,7 +498,7 @@ func newFakeReconciler(c client.Client, s *runtime.Scheme, rec events.EventRecor
 		APIReader:       c,
 		StorageHandler:  storage.New(c, s),
 		CompilerHandler: compiler.New(c, c, s),
-		SnapshotHandler: snapshot.New(c, s),
+		SnapshotHandler: snapshot.New(c, s, clocktesting.NewFakePassiveClock(datasetTestNow)),
 		Recorder:        rec,
 		Metrics:         metrics.New(prometheus.NewRegistry()),
 	}
@@ -580,19 +585,112 @@ func assertBuildPVCGone(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMData
 	}
 }
 
-// failedSnapshot is the dataset's VolumeSnapshot after the CSI driver reported an error.
-func failedSnapshot(ds *osrmv1alpha1.OSRMDataset) *snapshotv1.VolumeSnapshot {
+// snapshotDriverError is the error text a CSI driver left on a VolumeSnapshot whose
+// CreateSnapshot call timed out and was retried while the first call still ran.
+const snapshotDriverError = "rpc error: code = Aborted desc = An operation with the given Volume ID already exists"
+
+// erroringSnapshot is the dataset's VolumeSnapshot, created age before datasetTestNow,
+// not ready and reporting a driver error.
+func erroringSnapshot(ds *osrmv1alpha1.OSRMDataset, age time.Duration) *snapshotv1.VolumeSnapshot {
 	snap := readySnapshot(ds)
-	snap.Status = &snapshotv1.VolumeSnapshotStatus{Error: &snapshotv1.VolumeSnapshotError{
-		Message: ptr.To("snapshot controller: failed to create snapshot content"),
-	}}
+	snap.CreationTimestamp = metav1.NewTime(datasetTestNow.Add(-age))
+	snap.Status = &snapshotv1.VolumeSnapshotStatus{
+		ReadyToUse: ptr.To(false),
+		Error:      &snapshotv1.VolumeSnapshotError{Message: ptr.To(snapshotDriverError)},
+	}
 	return snap
 }
 
-// A failed snapshot is terminal like a failed compile, and reclaims the build PVC the
-// same way.
-func TestReconcileSnapshotFailedReclaimsBuildPVC(t *testing.T) {
+func mustReconcileDataset(t *testing.T, r *OSRMDatasetReconciler, ds *osrmv1alpha1.OSRMDataset) ctrl.Result {
+	t.Helper()
+	result, err := reconcileDataset(r, ds)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return result
+}
+
+// assertBuildPVCKept checks the build PVC still exists: while the snapshot can still
+// become ready, it is the only copy of the compiled data.
+func assertBuildPVCKept(t *testing.T, c client.Client, ds *osrmv1alpha1.OSRMDataset) {
+	t.Helper()
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := c.Get(context.Background(),
+		types.NamespacedName{Name: storage.GetBuildStorageName(ds.Name), Namespace: ds.Namespace}, pvc); err != nil {
+		t.Errorf("build PVC should be kept while the snapshot can still become ready, get err = %v", err)
+	}
+}
+
+// A snapshot error inside the deadline is waited out: the dataset keeps CreatingSnapshot,
+// shows the driver's text, keeps the build PVC, and wakes at the deadline even if no
+// watch event comes.
+func TestReconcileSnapshotErrorWaitsUntilDeadline(t *testing.T) {
+	ds := unitDataset()
+	age := 10 * time.Minute
+
+	s := unitScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds), erroringSnapshot(ds, age), ownedBuildPVC(ds), wffcStorageClass(),
+			defaultSnapshotClass()).
+		Build()
+
+	result := mustReconcileDataset(t, newFakeReconciler(c, s, events.NewFakeRecorder(10)), ds)
+
+	if want := snapshot.SnapshotReadyDeadline - age; result.RequeueAfter != want {
+		t.Errorf("RequeueAfter = %v, want %v (the deadline)", result.RequeueAfter, want)
+	}
+	cond := readyCondition(t, c, ds)
+	if cond.Reason != string(osrmv1alpha1.ReasonCreatingSnapshot) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, osrmv1alpha1.ReasonCreatingSnapshot)
+	}
+	if !strings.Contains(cond.Message, snapshotDriverError) {
+		t.Errorf("Ready message = %q, want it to carry the driver error %q", cond.Message, snapshotDriverError)
+	}
+	assertFinished(t, c, ds, metav1.ConditionFalse)
+	assertBuildPVCKept(t, c, ds)
+}
+
+// The case seen on a real cluster: the snapshot reports an error, then the driver
+// finishes, the error is cleared and the snapshot becomes ready. The build succeeds.
+func TestReconcileSnapshotErrorClearedThenReadySucceeds(t *testing.T) {
 	ctx := context.Background()
+	ds := unitDataset()
+
+	s := unitScheme(t)
+	snap := erroringSnapshot(ds, 5*time.Minute)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
+		WithObjects(ds, succeededJob(ds), snap, ownedBuildPVC(ds), wffcStorageClass(), defaultSnapshotClass()).
+		Build()
+	r := newFakeReconciler(c, s, events.NewFakeRecorder(10))
+
+	mustReconcileDataset(t, r, ds)
+	assertFinished(t, c, ds, metav1.ConditionFalse)
+	assertBuildPVCKept(t, c, ds)
+
+	if err := c.Get(ctx, client.ObjectKeyFromObject(snap), snap); err != nil {
+		t.Fatalf("get snapshot: %v", err)
+	}
+	snap.Status = &snapshotv1.VolumeSnapshotStatus{ReadyToUse: ptr.To(true)}
+	if err := c.Update(ctx, snap); err != nil {
+		t.Fatalf("mark snapshot ready: %v", err)
+	}
+
+	mustReconcileDataset(t, r, ds)
+
+	if cond := readyCondition(t, c, ds); cond.Reason != string(osrmv1alpha1.ReasonSucceeded) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, osrmv1alpha1.ReasonSucceeded)
+	}
+	assertFinished(t, c, ds, metav1.ConditionTrue)
+	assertBuildPVCGone(t, c, ds)
+}
+
+// A snapshot still not ready at the deadline is terminal like a failed compile, carries
+// the driver's text, and reclaims the build PVC the same way.
+func TestReconcileSnapshotFailedReclaimsBuildPVC(t *testing.T) {
 	ds := unitDataset()
 
 	s := unitScheme(t)
@@ -600,20 +698,21 @@ func TestReconcileSnapshotFailedReclaimsBuildPVC(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&osrmv1alpha1.OSRMDataset{}).
-		WithObjects(ds, succeededJob(ds), failedSnapshot(ds), ownedBuildPVC(ds), wffcStorageClass(), defaultSnapshotClass()).
+		WithObjects(ds, succeededJob(ds), erroringSnapshot(ds, snapshot.SnapshotReadyDeadline+time.Minute),
+			ownedBuildPVC(ds), wffcStorageClass(), defaultSnapshotClass()).
 		Build()
 
-	result, err := newFakeReconciler(c, s, rec).Reconcile(ctx, ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: ds.Name, Namespace: ds.Namespace},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	result := mustReconcileDataset(t, newFakeReconciler(c, s, rec), ds)
+
 	if result != (ctrl.Result{}) {
 		t.Errorf("result = %+v, want no requeue (terminal failure)", result)
 	}
-	if reason := readyReason(t, c, ds); reason != string(osrmv1alpha1.ReasonSnapshotFailed) {
-		t.Errorf("Ready reason = %q, want %q", reason, osrmv1alpha1.ReasonSnapshotFailed)
+	cond := readyCondition(t, c, ds)
+	if cond.Reason != string(osrmv1alpha1.ReasonSnapshotFailed) {
+		t.Errorf("Ready reason = %q, want %q", cond.Reason, osrmv1alpha1.ReasonSnapshotFailed)
+	}
+	if !strings.Contains(cond.Message, snapshotDriverError) {
+		t.Errorf("Ready message = %q, want it to carry the driver error %q", cond.Message, snapshotDriverError)
 	}
 	assertFinished(t, c, ds, metav1.ConditionTrue)
 	assertBuildPVCGone(t, c, ds)
@@ -807,13 +906,16 @@ func succeededJob(ds *osrmv1alpha1.OSRMDataset) *batchv1.Job {
 	}
 }
 
+// readySnapshot was created a minute before datasetTestNow, the snapshot handler's clock
+// in the unit tests.
 func readySnapshot(ds *osrmv1alpha1.OSRMDataset) *snapshotv1.VolumeSnapshot {
 	ready := true
 	return &snapshotv1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            ds.Name,
-			Namespace:       ds.Namespace,
-			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
+			Name:              ds.Name,
+			Namespace:         ds.Namespace,
+			OwnerReferences:   []metav1.OwnerReference{datasetOwnerRef(ds)},
+			CreationTimestamp: metav1.NewTime(datasetTestNow.Add(-time.Minute)),
 		},
 		Status: &snapshotv1.VolumeSnapshotStatus{ReadyToUse: &ready},
 	}

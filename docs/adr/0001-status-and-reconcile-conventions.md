@@ -177,6 +177,22 @@ amendment carry over:
 (the failed dataset, the attempts count and the times) in the same status step. It is that object's only
 writer. `setDatasetUpToDate` stays the only writer of `DatasetUpToDate`.
 
+## Amendment (2026-12-27): a snapshot error's deadline is a time-based requeue on the OSRMDataset
+
+ADR-0004's amendment of the same date waits out a VolumeSnapshot error for 3 hours before
+`SnapshotFailed`. The snapshot controller may never write the VolumeSnapshot again, so no watch
+event is sure to come at the deadline. The OSRMDataset controller requeues for it. The rules of the
+2026-09-11 amendment carry over:
+
+- **The wake is derived from persisted state.** The VolumeSnapshot's `creationTimestamp` plus
+  `snapshot.SnapshotReadyDeadline` is the deadline. The snapshot handler returns the time left, and the
+  controller returns it as `RequeueAfter`. A restart loses nothing.
+- **The clock is injected** into the snapshot handler, as into the serving and upgrade handlers.
+
+While waiting, the dataset stays `CreatingSnapshot`, not terminal, and writes no warning event; the
+condition message carries the error. A watch event that comes first, such as the error clearing, runs
+the pass as before.
+
 ## References
 
 - `internal/controller/osrmdataset_controller.go` (`Reconcile`, `setReady`, `isTerminal`, the deferred patch).

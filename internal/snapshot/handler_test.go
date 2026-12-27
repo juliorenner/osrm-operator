@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	osrmv1alpha1 "github.com/juliorenner/osrm-operator/api/v1alpha1"
 	"github.com/juliorenner/osrm-operator/internal/storage"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -29,16 +31,19 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
+// testNow is the handler's clock in every test; snapshots are created relative to it.
+var testNow = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
 func setup(t *testing.T, objs ...client.Object) *SnapshotHandler {
 	s := testScheme(t)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
-	return New(c, s)
+	return New(c, s, clocktesting.NewFakePassiveClock(testNow))
 }
 
 func setupWithInterceptor(t *testing.T, fns interceptor.Funcs, objs ...client.Object) *SnapshotHandler {
 	s := testScheme(t)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithInterceptorFuncs(fns).Build()
-	return New(c, s)
+	return New(c, s, clocktesting.NewFakePassiveClock(testNow))
 }
 
 func newDataset() *osrmv1alpha1.OSRMDataset {
@@ -57,12 +62,14 @@ func newDataset() *osrmv1alpha1.OSRMDataset {
 	}
 }
 
-func existingSnapshot(ds *osrmv1alpha1.OSRMDataset, status *snapshotv1.VolumeSnapshotStatus) *snapshotv1.VolumeSnapshot {
+func existingSnapshot(ds *osrmv1alpha1.OSRMDataset, created time.Time,
+	status *snapshotv1.VolumeSnapshotStatus) *snapshotv1.VolumeSnapshot {
 	return &snapshotv1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            GetSnapshotName(ds.Name),
-			Namespace:       ds.Namespace,
-			OwnerReferences: []metav1.OwnerReference{datasetOwnerRef(ds)},
+			Name:              GetSnapshotName(ds.Name),
+			Namespace:         ds.Namespace,
+			OwnerReferences:   []metav1.OwnerReference{datasetOwnerRef(ds)},
+			CreationTimestamp: metav1.NewTime(created),
 		},
 		Spec: snapshotv1.VolumeSnapshotSpec{
 			Source: snapshotv1.VolumeSnapshotSource{
@@ -106,11 +113,11 @@ func TestReconcileCreates(t *testing.T) {
 
 	h := setup(t, ds)
 
-	phase, err := h.Reconcile(ctx, ds)
+	outcome, err := h.Reconcile(ctx, ds)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if phase != SnapshotPending {
+	if phase := outcome.Phase; phase != SnapshotPending {
 		t.Errorf("phase = %q, want %q", phase, SnapshotPending)
 	}
 
@@ -146,44 +153,68 @@ func TestReconcileFindsTheSnapshotTheBuilderNamed(t *testing.T) {
 	}
 	built.Status = &snapshotv1.VolumeSnapshotStatus{ReadyToUse: new(true)}
 
-	h := New(fake.NewClientBuilder().WithScheme(scheme).WithObjects(ds, built).Build(), scheme)
+	h := New(fake.NewClientBuilder().WithScheme(scheme).WithObjects(ds, built).Build(), scheme,
+		clocktesting.NewFakePassiveClock(testNow))
 
-	phase, err := h.Reconcile(ctx, ds)
+	outcome, err := h.Reconcile(ctx, ds)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if phase != SnapshotReady {
+	if phase := outcome.Phase; phase != SnapshotReady {
 		t.Errorf("phase = %q, want %q — the lookup must find the snapshot BuildSnapshot named %q",
 			phase, SnapshotReady, built.Name)
 	}
 }
 
-func TestReconcilePhase(t *testing.T) {
+// The snapshot controller retries a snapshot that reports an error and clears the error
+// when it succeeds, so an error only fails the build once the snapshot is still not
+// ready SnapshotReadyDeadline after it was created.
+func TestReconcileOutcome(t *testing.T) {
 	ctx := context.Background()
 	ready, notReady := true, false
+	driverError := func() *snapshotv1.VolumeSnapshotError {
+		return &snapshotv1.VolumeSnapshotError{Message: new("rpc error: code = Aborted desc = operation already exists")}
+	}
 
 	tests := []struct {
 		name   string
+		age    time.Duration
 		status *snapshotv1.VolumeSnapshotStatus
-		want   SnapshotPhase
+		want   SnapshotOutcome
 	}{
-		{"ready", &snapshotv1.VolumeSnapshotStatus{ReadyToUse: &ready}, SnapshotReady},
-		{"failed", &snapshotv1.VolumeSnapshotStatus{Error: &snapshotv1.VolumeSnapshotError{}}, SnapshotFailed},
-		{"pending - not ready", &snapshotv1.VolumeSnapshotStatus{ReadyToUse: &notReady}, SnapshotPending},
-		{"pending - nil status", nil, SnapshotPending},
+		{"ready", time.Minute,
+			&snapshotv1.VolumeSnapshotStatus{ReadyToUse: &ready},
+			SnapshotOutcome{Phase: SnapshotReady}},
+		{"ready wins over a stale error", time.Minute,
+			&snapshotv1.VolumeSnapshotStatus{ReadyToUse: &ready, Error: driverError()},
+			SnapshotOutcome{Phase: SnapshotReady}},
+		{"error inside the deadline is retried", 10 * time.Minute,
+			&snapshotv1.VolumeSnapshotStatus{ReadyToUse: &notReady, Error: driverError()},
+			SnapshotOutcome{Phase: SnapshotRetrying, ErrorMessage: *driverError().Message,
+				WakeAfter: SnapshotReadyDeadline - 10*time.Minute}},
+		{"error at the deadline fails", SnapshotReadyDeadline,
+			&snapshotv1.VolumeSnapshotStatus{ReadyToUse: &notReady, Error: driverError()},
+			SnapshotOutcome{Phase: SnapshotFailed, ErrorMessage: *driverError().Message}},
+		{"error past the deadline without a message fails", SnapshotReadyDeadline + time.Minute,
+			&snapshotv1.VolumeSnapshotStatus{Error: &snapshotv1.VolumeSnapshotError{}},
+			SnapshotOutcome{Phase: SnapshotFailed}},
+		{"not ready past the deadline without an error keeps waiting", SnapshotReadyDeadline + time.Minute,
+			&snapshotv1.VolumeSnapshotStatus{ReadyToUse: &notReady},
+			SnapshotOutcome{Phase: SnapshotPending}},
+		{"nil status", time.Minute, nil, SnapshotOutcome{Phase: SnapshotPending}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ds := newDataset()
-			h := setup(t, ds, existingSnapshot(ds, tt.status))
+			h := setup(t, ds, existingSnapshot(ds, testNow.Add(-tt.age), tt.status))
 
-			phase, err := h.Reconcile(ctx, ds)
+			outcome, err := h.Reconcile(ctx, ds)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if phase != tt.want {
-				t.Errorf("phase = %q, want %q", phase, tt.want)
+			if outcome != tt.want {
+				t.Errorf("outcome = %+v, want %+v", outcome, tt.want)
 			}
 		})
 	}
@@ -215,11 +246,11 @@ func TestReconcileClassPresent(t *testing.T) {
 
 	h := setup(t, ds, class)
 
-	phase, err := h.Reconcile(ctx, ds)
+	outcome, err := h.Reconcile(ctx, ds)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if phase != SnapshotPending {
+	if phase := outcome.Phase; phase != SnapshotPending {
 		t.Errorf("phase = %q, want %q (proceeds to create once the class exists)", phase, SnapshotPending)
 	}
 }
