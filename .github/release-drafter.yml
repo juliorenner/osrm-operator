@@ -1,23 +1,9 @@
 # The draft release is named and tagged with the next version, worked out from the
-# labels of the merged PRs. Before v1 a breaking change raises the minor version;
-# move `breaking` to `major` when v1.0.0 ships.
+# labels of the merged PRs: a breaking or feature PR raises the minor version, any
+# other PR the patch version. Before v1 a breaking change raises the minor version;
+# set its category's `semver-increment` to `major` when v1.0.0 ships.
 name-template: "v$RESOLVED_VERSION"
 tag-template: "v$RESOLVED_VERSION"
-
-version-resolver:
-  minor:
-    labels:
-      - "breaking"
-      - "feature"
-  patch:
-    labels:
-      - "fix"
-      - "bugfix"
-      - "bug"
-      - "docs"
-      - "refactor"
-      - "chore"
-  default: patch
 
 template: |
   ## What's Changed
@@ -48,17 +34,27 @@ template: |
 # A PR lands in the first category whose label it carries, so `breaking` comes first.
 categories:
   - title: "⚠️ Breaking Changes"
-    label: "breaking"
+    semver-increment: minor
+    when:
+      labels:
+        - "breaking"
   - title: "🚀 Features"
-    label: "feature"
+    semver-increment: minor
+    when:
+      labels:
+        - "feature"
   - title: "🐛 Bug Fixes"
-    labels:
-      - "fix"
-      - "bugfix"
-      - "bug"
+    when:
+      labels:
+        - "fix"
+        - "bugfix"
+        - "bug"
   - title: "📚 Documentation"
-    label: "docs"
+    when:
+      labels:
+        - "docs"
   - title: "🔧 Maintenance"
-    labels:
-      - "refactor"
-      - "chore"
+    when:
+      labels:
+        - "refactor"
+        - "chore"
