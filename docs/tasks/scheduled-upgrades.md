@@ -41,8 +41,8 @@ spec:
    - A redirect (301, 302, 303, 307 or 308) to a file with the same dated name means the extract
      exists. A redirect to another name fails the check.
    - A timeout, a network error, a 5xx or a 429 is asked again for the same date: up to 3 attempts,
-     2 seconds apart. If the date still fails, the check fails. This retry is on `main` and comes
-     with the next release. In `v0.4.0` the first such answer fails the check.
+     2 seconds apart. If the date still fails, the check fails. This retry came in `v0.5.0`. In
+     `v0.4.0` the first such answer fails the check.
    - A date that fails is never skipped, because the check could then settle on an older extract
      than the newest.
    - Any other answer fails the check at once.

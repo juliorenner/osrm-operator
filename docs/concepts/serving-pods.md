@@ -35,7 +35,7 @@ query that only answers once the dataset is loaded.
 - The startup window is `periodSeconds` × `failureThreshold`. In `heap` mode the port stays closed
   while the data loads, so each check fails at once. A longer `timeoutSeconds` only stretches checks
   that hang, as they can in `mmap` mode.
-- The probe fields are on `main` and come with the next release. In `v0.4.0` the probes are fixed
+- The probe fields came in `v0.5.0`. In `v0.4.0` the probes are fixed
   and the startup probe allows 1200 failures: 40 minutes.
 - How fast a pod loads depends on its disk class. See
   [Disk speed and pod start time](storage.md#disk-speed-and-pod-start-time).

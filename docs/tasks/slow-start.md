@@ -4,7 +4,7 @@ A new serving pod restores its disk and loads the dataset. The startup probe giv
 default. A pod that has not answered by then is restarted, and the load starts again from zero. So
 a region that needs longer than 15 minutes to load never becomes ready. Raise the limit.
 
-The probe fields are on `main` and come with the next release. In `v0.4.0` the probes are fixed:
+The probe fields came in `v0.5.0`. In `v0.4.0` the probes are fixed:
 40 minutes to start, a 45-minute progress deadline.
 
 ## Raise the startup limit
@@ -35,7 +35,7 @@ spec:
 `readiness` and `liveness` take the same three fields. Their defaults are in
 [Serving pods](../concepts/serving-pods.md#probes).
 
-## Upgrading to the release with these fields
+## Upgrading from `v0.4.0`
 
 The default startup window drops from 40 to 15 minutes, and the startup probe is part of the pod
 template. So the upgrade rolls every serving pod of every `OSRMDeployment` that keeps the default,
