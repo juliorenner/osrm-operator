@@ -153,7 +153,7 @@ Do the three steps back to back:
    drops them. After a Helm install, render it with the release's own name and values:
 
     ```bash
-    helm get values <release> --namespace osrm-operator-system -o yaml > values.yaml
+    helm get values <release> --namespace <release-namespace> -o yaml > values.yaml
     helm template <release> oci://ghcr.io/juliorenner/charts/osrm-operator --version 0.5.0 -f values.yaml \
       --show-only templates/crd/osrmdeployments.osrm.juliorenner.yaml \
       | kubectl apply --server-side --field-manager=helm -f -

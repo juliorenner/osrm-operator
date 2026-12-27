@@ -58,7 +58,8 @@ Removing the `autoscaling` block deletes the autoscaler. The pod count stays whe
 
 Once `autoscaling` is set, the autoscaler owns `spec.serving.replicas`. A GitOps tool that applies
 the value from Git again on each sync fights it: the count is pushed back, and the autoscaler
-corrects it at 1 pod per 10 minutes, with a disk restore for each pod it adds.
+corrects it, 1 pod per 10 minutes, or at once up to `minReplicas` when the value from Git is below
+it. Each pod it adds restores a disk.
 
 Leave the field out of the sync. In Argo CD that takes `ignoreDifferences` on
 `/spec/serving/replicas` and the `RespectIgnoreDifferences=true` sync option, so the field is

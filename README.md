@@ -31,8 +31,8 @@ It stops at the ClusterIP Service. Ingress, Gateway, DNS and TLS stay with your 
 
 ## Install with Helm
 
-The cluster needs the VolumeSnapshot CRDs, the snapshot controller and a CSI StorageClass that can
-take snapshots. Then:
+The cluster needs the VolumeSnapshot CRDs, the snapshot controller, a CSI StorageClass that can take
+snapshots, and a VolumeSnapshotClass (or `--set snapshotClass.create=true`). Then:
 
 ```bash
 helm install osrm-operator oci://ghcr.io/juliorenner/charts/osrm-operator --version 0.5.1 \

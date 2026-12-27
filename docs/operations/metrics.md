@@ -33,7 +33,7 @@ Notes:
 - Prometheus adds its own `namespace` label to each scraped series, so the metrics' `namespace`
   label arrives as `exported_namespace`. To keep it as `namespace`, set `honorLabels: true` on the
   ServiceMonitor endpoint (`honor_labels: true` in a plain scrape config). The chart's
-  ServiceMonitor does not set it.
+  ServiceMonitor does not set it. The expressions on this page assume `namespace`.
 
 ## Alerts to start with
 
