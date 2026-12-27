@@ -25,6 +25,11 @@ spec:
 | `replicas` must not be above `maxReplicas` | The autoscaler would scale back down, and each extra pod would restore a disk for nothing. |
 | `maxReplicas` must not be below `minReplicas` | |
 
+The autoscaler reads pod CPU from the resource metrics API, which
+[metrics-server](https://github.com/kubernetes-sigs/metrics-server) usually provides. Without it,
+`kubectl get hpa` shows the CPU target as `<unknown>` and nothing scales. Kind has no
+metrics-server by default.
+
 How it scales:
 
 - On **CPU only**. Memory follows the dataset, not the request rate, so more pods do not lower the

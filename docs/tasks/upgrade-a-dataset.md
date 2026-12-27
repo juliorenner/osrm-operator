@@ -16,8 +16,12 @@ Edit one of these fields:
 
 ```bash
 kubectl patch osrmdeployment monaco --type merge \
-  -p '{"spec":{"dataset":{"sourceDate":"260901"}}}'
+  -p '{"spec":{"dataset":{"sourceDate":"<YYMMDD>"}}}'
 ```
+
+Replace `<YYMMDD>` with a newer date that Geofabrik publishes for the region. Daily extracts stay
+about a week, first-of-month extracts a few months. A date with no extract fails the build with
+`SourceNotFound`, and the old dataset keeps serving.
 
 A deployment that follows upstream starts the same upgrade on its own when its schedule finds a
 newer date. On a deployment with no `sourceDate`, a `backendVersion` edit also runs an upstream

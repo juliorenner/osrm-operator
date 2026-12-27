@@ -27,7 +27,7 @@ spec:
     snapshotClassName: csi-hostpath-snapclass
     size: 2Gi
   job:                      # optional: the compile pod
-    resources:
+    resources:              # example values for a large region; Monaco needs far less
       requests: {cpu: "2", memory: 8Gi}
       limits: {cpu: "4", memory: 16Gi}
 ```

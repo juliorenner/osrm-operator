@@ -22,7 +22,7 @@ spec:
 
 | Field | Rules |
 | --- | --- |
-| `schedule` | A five-field cron expression, or `@daily`, `@weekly`, `@monthly`, `@yearly`. The minute and hour fields take one number each, so a schedule runs at most once a day. The day, month and weekday fields take the full cron syntax. A `TZ=` or `CRON_TZ=` prefix is rejected: use `timeZone`. |
+| `schedule` | A five-field cron expression, or one of `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`. The minute and hour fields take one number each, so a schedule runs at most once a day (`*/5` or `@hourly` is rejected). The day, month and weekday fields take `*`, numbers, names (`jan`, `mon`), ranges, lists and steps. A `TZ=` or `CRON_TZ=` prefix is rejected: use `timeZone`. A rejected schedule shows the validation pattern itself, not a sentence: check the minute and hour fields first. |
 | `timeZone` | An IANA zone name such as `UTC` or `Europe/Berlin`. `Local` and fixed offsets are rejected. Default `UTC`. |
 
 ## Three modes

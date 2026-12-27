@@ -1,8 +1,9 @@
 # Conditions and status
 
 Both resources report their state with standard Kubernetes conditions (`status.conditions`). Each
-condition has a status (`True`, `False` or `Unknown`), a reason and a message. The message says what
-to do.
+condition has a status (`True`, `False` or `Unknown`), a reason and a message. The message names
+the cause, and most messages also say what to do. For the `Conflict` reasons, see
+[Troubleshooting](troubleshooting.md#ready-is-false-with-a-conflict-reason).
 
 ```bash
 kubectl get osrmdeployment monaco -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'

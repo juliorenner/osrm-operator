@@ -64,7 +64,7 @@ Each failed attempt also records a `SwapReverted` warning event and adds one to
 | To | Do this |
 | --- | --- |
 | Turn retries off | Set `spec.swapRetry.limit: 0`. The first failure is final (`SwapFailed`). |
-| Retry now, with no rebuild | Fix the cause. Then raise `spec.swapRetry.limit` to at least `status.datasetSwap.attempts`. The retry is due `interval` after the last failure, so at once if that time has passed. |
+| Retry, with no rebuild | Fix the cause. Then raise `spec.swapRetry.limit` to at least `status.datasetSwap.attempts`. The retry is due `interval` after the last failure (6 hours by default). To retry now, also set `interval` below the time since `status.datasetSwap.lastFailureTime`. |
 | Retry with a rebuild | Fix the cause. Then delete the failed `OSRMDataset` while pods are running. It is built again and swapped to. Do not do this at zero replicas: there, the rebuilt dataset would start every pod, with nothing to fall back to. |
 | Retry sooner | Shorten `spec.swapRetry.interval`. The next retry is due `interval` after the last failure, so at once if that time has passed. |
 | Go to other data | Change `spec.dataset`, or wait for a newer date on a tracking deployment. |
