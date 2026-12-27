@@ -832,8 +832,10 @@ failed attempt. Expect no `forbidden` in the manager log (section 5): the featur
 ## 4k. Exercise it — serving probe settings (proposal 0011)
 
 `spec.serving.probes.{startup,readiness,liveness}` take `periodSeconds`, `timeoutSeconds` and
-`failureThreshold`. An unset field keeps its default. The Deployment's progress deadline is the
-startup window (the longer of `periodSeconds` and `timeoutSeconds`, x `failureThreshold`) plus 300 s.
+`failureThreshold`. An unset field keeps its default. The startup window is `periodSeconds` x
+`failureThreshold`: while the dataset loads, each check is refused at once. A longer `timeoutSeconds`
+only stretches checks that hang. The Deployment's progress deadline is the longest the startup checks
+can run (the longer of `periodSeconds` and `timeoutSeconds`, x `failureThreshold`) plus 300 s.
 An edit that changes a resulting value rolls every serving pod; setting a field to its default does not.
 
 ```bash
@@ -847,9 +849,20 @@ show osrmdeployment-sample
 | --- | --- | --- |
 | a. Defaults | nothing set | `1200 startup=2x450/1 readiness=10x3/2 liveness=10x30/5` |
 | b. One override per probe | patch `{"startup":{"periodSeconds":3,"failureThreshold":400},"readiness":{"timeoutSeconds":4},"liveness":{"periodSeconds":20,"failureThreshold":15}}` under `spec.serving.probes` | `1500 startup=3x400/1 readiness=10x3/4 liveness=20x15/5`; a new ReplicaSet and a new pod (`kubectl get rs,pods`) |
-| c. Invalid values | `liveness.periodSeconds: 0`; `readiness.failureThreshold: 43201`; `startup.periodSeconds: 300` (300 x the default 450 is over a day) | each rejected at admission, the object unchanged |
+| c. Invalid values | `liveness.periodSeconds: 0`; `readiness.failureThreshold: 43201`; `startup.periodSeconds: 300` (300 x 400 from case b is over a day) | each rejected at admission, the object unchanged |
 | d. Remove the overrides | patch `{"spec":{"serving":{"probes":null}}}` | back to case a, another roll |
-| e. Operator upgrade | from a release without the fields: one CR left alone, one set to `startup.failureThreshold: 1200` after applying the new CRD and before the new manager runs | the first rolls (new ReplicaSet, startup `2x450`, deadline 1200); the second keeps its ReplicaSet and pod (`2x1200`, 2700) |
+| e. Operator upgrade | from a release without the fields: one CR left alone, one set to `startup.failureThreshold: 1200` after applying the new CRD and before the new manager runs. With Helm, render the CRD from the new chart (`helm template ... --show-only templates/crd/osrmdeployments.osrm.juliorenner.yaml`) and apply it with `kubectl apply --server-side --force-conflicts` | the first rolls (new ReplicaSet, startup `2x450`, deadline 1200); the second keeps its ReplicaSet and pod (`2x1200`, 2700) |
+
+To see the window on its own, run a Pod whose port stays closed, with a startup probe of period 2,
+timeout 10 and threshold 15. The kubelet restarts it about 30 s after it starts (2 x 15), not 150 s:
+
+```bash
+kubectl --context kind-<name> run startup-window --image=busybox:1.37 --restart=Always \
+  --overrides='{"spec":{"containers":[{"name":"startup-window","image":"busybox:1.37","command":["sleep","3600"],"startupProbe":{"httpGet":{"port":5000,"path":"/"},"periodSeconds":2,"timeoutSeconds":10,"failureThreshold":15}}]}}'
+kubectl --context kind-<name> get events --field-selector involvedObject.name=startup-window -w
+# the "failed startup probe, will be restarted" event about 30 s after "Started"
+kubectl --context kind-<name> delete pod startup-window
+```
 
 Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
 

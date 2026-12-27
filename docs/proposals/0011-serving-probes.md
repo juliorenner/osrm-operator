@@ -20,9 +20,12 @@
 - **Every field is optional.** An unset field keeps its default, field by field.
 - **Readiness and liveness defaults do not change.** The startup default window goes from
   40 minutes to **15 minutes** (threshold 1200 → 450 at the same 2 s period).
-- **The progress deadline stays derived**: the startup window + 300 s. The window is
-  `failureThreshold` × the longer of `periodSeconds` and `timeoutSeconds`.
-  The default deadline goes from 45 to **20 minutes**.
+- **The startup window is `periodSeconds` × `failureThreshold`.** While the dataset loads the
+  port is closed, so each check is refused at once. A longer `timeoutSeconds` only stretches
+  checks that hang.
+- **The progress deadline stays derived**: the longest the startup checks can run (the longer of
+  `periodSeconds` and `timeoutSeconds`, × `failureThreshold`) + 300 s. The default deadline goes
+  from 45 to **20 minutes** without progress.
 - **An edit that changes a probe value rolls every serving pod**, and so does **the operator upgrade** for every
   OSRMDeployment that keeps the startup default (see [Compatibility](#compatibility-and-rollout)).
 - No new condition, event, metric or RBAC verb.
@@ -98,44 +101,54 @@ One struct type for the three probes, with only these three fields, so the handl
 | `periodSeconds` (each probe) | integer, 1 to 300 | `0`, `301` | `1`, `300` |
 | `timeoutSeconds` (each probe) | integer, 1 to 300 | `0`, `301` | `1`, `300` |
 | `failureThreshold` (each probe) | integer, 1 to 43200 | `0`, `43201` | `1`, `43200` |
-| startup window: the longer of `periodSeconds` and `timeoutSeconds`, × `failureThreshold` | at most 86400 (24 h); an unset field counts at its default (2, 1, 450) | threshold `43201`; period `300` alone (300 × 450); timeout `200` alone (200 × 450) | threshold `43200`; period `192` alone; timeout `192` alone |
+| startup: the longer of `periodSeconds` and `timeoutSeconds`, × `failureThreshold` | at most 86400 (24 h); an unset field counts at its default (2, 1, 450) | threshold `43201`; period `193` alone (193 × 450); timeout `193` alone | threshold `43200`; period `192` alone; timeout `192` alone; `startup: {}` |
 
 Why these bounds:
 
 - **1 minimum**: what Kubernetes itself requires of each field.
 - **300 s for period and timeout**: a check less often than every 5 minutes is not a health check.
 - **43200 threshold**: 24 h at the 2 s default period, the longest window the product rule allows.
-- **24 h startup window**: a load longer than a day is a broken disk, not a large dataset, and a
-  stuck rollout should not go unseen for longer. It keeps the deadline (at most 86700 s) far inside
-  an int32. The code still caps the deadline at the int32 maximum for a value that skipped admission.
+- **24 h for the startup checks**: a load longer than a day is a broken disk, not a large dataset,
+  and a stuck rollout should not go unseen for longer. It keeps the deadline (at most 86700 s) far
+  inside an int32, so the code needs no overflow cap.
 - **No rule on `timeoutSeconds` against `periodSeconds`.** Kubernetes accepts a timeout above the
-  period (checked on the API server), so the operator does not invent a rule. Instead the window
-  counts the longer of the two: the kubelet runs the next check only once the last one ended, so a
-  check that times out takes its timeout. With a timeout above the period, the deadline grows with
-  it. The deadline still counts from the rollout's start, so the fixed 5-minute margin is all the
-  time it leaves for the wait for a node, the disk and the image.
+  period (checked on the API server). So the operator does not add a rule.
+
+How `timeoutSeconds` counts. The kubelet starts a check every `periodSeconds`. A check that is
+still running when the next one is due delays it; the next one then starts at once.
+
+| Check | Time per failed check | Window |
+| --- | --- | --- |
+| Refused (port closed while the dataset loads: the normal case) | `periodSeconds` | `periodSeconds` × `failureThreshold` |
+| Hangs until its timeout | the longer of `periodSeconds` and `timeoutSeconds` | at most that × `failureThreshold` |
+
+Example: period 2, timeout 10, threshold 180. A pod that is still loading is restarted after about
+6 minutes, not 30. The deadline and the 24 h rule use the upper bound (30 minutes), so a slow but
+healthy load is never cut short by the deadline.
 
 Why defaults in code and not in the schema: one struct type serves three probes with three default
 sets, and a schema default on a nested optional object does not apply when its parent is absent.
-The defaults are stated in each field's CRD description. The window rule repeats the three startup
-defaults, because a rule cannot read them; `TestStartupWindowRuleRepeatsTheDefaults` compares the
-generated rule with the code's defaults.
+The defaults are stated in each field's CRD description. The 24 h rule sits on the `startup`
+field and repeats the three startup defaults, because a rule cannot read them;
+`TestStartupWindowRuleRepeatsTheDefaults` compares the whole generated rule with one built from
+the code's defaults. The rule uses `.max()` on a list, from the Kubernetes CEL list library; the
+CRD already needs a newer library (`quantity()`), so it adds no new version floor.
 
 ## Rules
 
 | # | Rule | Where | Pinned by |
 | --- | --- | --- | --- |
-| 1 | Each probe field the spec sets replaces that field's default; the others keep theirs | `serving.probeTimings.overriddenBy` | `TestProbeTimings` |
-| 2 | Defaults: startup 2 / 1 / 450, readiness 10 / 2 / 3, liveness 10 / 5 / 30 (period / timeout / threshold) | `serving.default*ProbeTimings` | `TestProbeTimings`, `TestBuildServingDeploymentProbeTimings` |
-| 3 | `progressDeadlineSeconds` = startup threshold × the longer of period and timeout + 300, capped at the int32 maximum | `serving.servingProgressDeadlineSeconds` | `TestServingProgressDeadlineSeconds`, `TestBuildServingDeploymentRolloutMechanics` |
+| 1 | Each probe field the spec sets replaces that field's default; the others keep theirs | `serving.probeTiming.overriddenBy` | `TestProbeTiming` |
+| 2 | Defaults: startup 2 / 1 / 450, readiness 10 / 2 / 3, liveness 10 / 5 / 30 (period / timeout / threshold) | `serving.default*ProbeTiming` | `TestProbeTiming`, `TestBuildServingDeploymentProbeTiming` |
+| 3 | `progressDeadlineSeconds` = startup threshold × the longer of period and timeout + 300 | `serving.servingProgressDeadlineSeconds`, `serving.longestStartupWindowSeconds` | `TestServingProgressDeadlineSeconds`, `TestBuildServingDeploymentRolloutMechanics` |
 | 4 | Readiness and liveness never move the deadline | same | `TestServingProgressDeadlineSeconds` |
-| 5 | The pod template and the Deployment carry the resolved values on every pass | `servingContainer`, `BuildServingDeployment` | `TestBuildServingDeploymentCarriesTheProbeSettings` |
-| 6 | An edit of `spec.serving.probes` that changes a resulting value changes the pod template, so it rolls every serving pod; it never rebuilds or swaps the dataset. Setting a field to its default changes nothing | Kubernetes, the normal serving apply | Kind run, case b |
+| 5 | The pod template and the Deployment carry the resolved values on every pass | `servingContainer`, `BuildServingDeployment` | `TestBuildServingDeploymentProbeTiming`, `TestBuildServingDeploymentRolloutMechanics` |
+| 6 | An edit of `spec.serving.probes` that changes a resulting value changes the pod template, so it rolls every serving pod; it never rebuilds or swaps the dataset. Setting a field to its default changes nothing | Kubernetes, the normal serving apply | Kind only: runbook section 4k, case b |
 
 **What a restart does (rule 6 and the field docs).** A pod that fails its startup probe is
 restarted, and the load begins again from the start. A window shorter than the load never
-succeeds. The rollout's progress deadline does not reset when a pod restarts: once it passes, the
-rollout is given up on.
+succeeds. The progress deadline counts time without progress: each pod that becomes available
+starts it again, a pod restart does not. So it gives up on one stalled pod, not on the whole roll.
 
 ## Status and reporting
 
@@ -160,39 +173,48 @@ flowchart LR
 | # | Invariant |
 | --- | --- |
 | I-P1 | `progressDeadlineSeconds` is always derived from the startup probe in the same pod template; there is no way to set one without the other |
-| I-P2 | With `spec.serving.probes` unset, readiness and liveness are exactly the values before this proposal |
-| I-P3 | The probe endpoint is always the operator's: a probe passes only once the dataset is loaded |
+| I-P2 | With `spec.serving.probes` unset, readiness and liveness are exactly the values before this proposal (`TestBuildServingDeploymentProbeTiming`, row "defaults") |
+| I-P3 | The probe endpoint is always the operator's: a probe passes only once the dataset is loaded (`TestBuildServingDeploymentProbes`) |
 
-Test rows: `internal/serving/probes_test.go` (`TestProbeTimings`, `TestServingProgressDeadlineSeconds`,
-`TestBuildServingDeploymentCarriesTheProbeSettings`, `TestStartupWindowRuleRepeatsTheDefaults`); updated pins in `pod_spec_test.go`,
-`deployment_test.go`, `handler_test.go`. Envtest rows in `osrmdeployment_api_test.go`: each field at
-min and max accepted, min − 1 and max + 1 rejected; the 24 h startup rule with unset fields at
-their defaults; a timeout above the period accepted; an edit accepted.
+Test rows:
+
+| File | Tests |
+| --- | --- |
+| `internal/serving/probes_test.go` | `TestProbeTiming`, `TestStartupWindowRuleRepeatsTheDefaults` |
+| `internal/serving/pod_spec_test.go` | `TestBuildServingDeploymentProbes`, `TestBuildServingDeploymentProbeTiming` |
+| `internal/serving/deployment_test.go` | `TestServingProgressDeadlineSeconds`, `TestBuildServingDeploymentRolloutMechanics` |
+| `internal/controller/osrmdeployment_api_test.go` (envtest) | each field at min and max accepted, min − 1 and max + 1 rejected; the 24 h rule at each boundary, unset fields at their defaults; `probes: {}` and `startup: {}` accepted; a timeout above the period accepted; an edit accepted |
+| `internal/controller/osrmdeployment_controller_test.go` (envtest) | a serving Deployment applied as before the fields (threshold 1200, no `timeoutSeconds`): pinning 1200 leaves its `generation` alone; the default moves it |
 
 ## Compatibility and rollout
 
 **The operator upgrade rolls every serving pod of every OSRMDeployment that keeps the startup
-default.** The startup threshold is part of the pod template. The new manager reconciles every
-OSRMDeployment when it starts and applies the template with threshold 450 instead of 1200. A new
-template is a rolling update: one new pod at a time (`maxSurge` 1, `maxUnavailable` 0), each
-restoring its disk and loading the whole dataset, while the old pods keep serving. It happens once.
-The deadline change alone would not roll (it is not in the pod template), and the readiness and
-liveness probes are unchanged. Proven on Kind (see [Verification record](#verification-record)).
+default.** It happens once.
+
+| What changes | In the pod template? | Rolls the pods? |
+| --- | --- | --- |
+| Startup threshold 1200 → 450 | yes | yes |
+| Progress deadline 2700 → 1200 | no | no |
+| Startup `timeoutSeconds: 1`, now written | yes, but equal to the stored default | no |
+| Readiness and liveness | no change | no |
+
+The new manager reconciles every OSRMDeployment when it starts. A new template is a rolling update:
+one new pod at a time (`maxSurge` 1, `maxUnavailable` 0). Each new pod restores its disk and loads
+the whole dataset. The old pods keep serving.
 
 **A dataset that takes more than 15 minutes to load must get a longer window before the new
-manager runs.** Otherwise that roll never finishes: each new pod is restarted after 15 minutes,
-starts the load again, and after 20 minutes the rollout is given up on. The old pods keep serving.
-To keep today's 40-minute window and avoid the roll entirely:
+manager runs.** Otherwise each new pod is restarted after 15 minutes and starts the load again.
+After 20 minutes without progress the rollout is given up on. The old pods keep serving.
 
-1. Apply the new OSRMDeployment CRD on its own (for example
-   `kubectl apply --server-side -f config/crd/bases/osrm.juliorenner_osrmdeployments.yaml` from the
-   new release). The old CRD does not know the field and drops it.
-2. Set `spec.serving.probes.startup.failureThreshold: 1200` on those OSRMDeployments. With the
-   default period that is today's exact template: nothing rolls.
-3. Upgrade the operator.
+To keep today's 40-minute window and avoid the roll:
 
-Step 1 with a Helm install is not verified: `helm upgrade` applies the CRD and the manager in one
-release, so the CRD must still go first by hand.
+| Step | kustomize install | Helm install |
+| --- | --- | --- |
+| 1. Apply the new OSRMDeployment CRD on its own. The old CRD does not know the field and drops it | `kubectl apply --server-side -f config/crd/bases/osrm.juliorenner_osrmdeployments.yaml` from the new release | `helm template osrm-operator <new chart> --show-only templates/crd/osrmdeployments.osrm.juliorenner.yaml \| kubectl apply --server-side --force-conflicts -f -`. `--force-conflicts` because Helm owns the CRD's fields; the next `helm upgrade` applies the same CRD |
+| 2. Set `spec.serving.probes.startup.failureThreshold: 1200` on those OSRMDeployments | same | same |
+| 3. Upgrade the operator | `make deploy` / the install bundle | `helm upgrade` |
+
+With the default period, 1200 gives today's exact template: nothing rolls.
 
 **If the roll stalls anyway** (not raised in time): raise the threshold. The new template starts
 a new rollout. Until then, a pre-existing issue shows: the operator reads the stalled roll as a
@@ -200,19 +222,24 @@ failed swap of the served dataset onto itself. It emits one `SwapReverted` warni
 `status.datasetSwap` naming the served dataset, while `Ready` and `DatasetUpToDate` stay True. Seen
 in a unit-level run, not on Kind; it is not changed here.
 
-**The default rollout deadline shrinks from 45 to 20 minutes.** That deadline covers everything
-before a new pod is available: the wait for a node (a scale-up of the node pool), the wait for its
-restored disk, the image pull, and the load. The 5-minute margin was sized for the first three on a
-ready cluster. A healthy swap that waits too long for a node is now given up on sooner. With the
-swap retry (proposal 0010) on (`spec.swapRetry.limit` above 0; default 3), it is marked
-`SwapRetryPending` and retried after `spec.swapRetry.interval`, reusing the built dataset, until the
-limit is used up: no rebuild, and the old pods serve throughout. With `limit: 0` the first failure
-is final. A deployment whose nodes
-are slow to arrive raises the startup threshold.
+**The default progress deadline shrinks from 45 to 20 minutes.** It is time without progress. Each
+pod that becomes available starts it again, so it applies to one stalled pod, not to the whole
+roll. For one new pod it covers everything before that pod is available:
 
-**Readiness and liveness**: same values as before, now written explicitly. Startup's
-`timeoutSeconds: 1` is the Kubernetes default, now written explicitly; the stored template does
-not change from it.
+- the wait for a node (a scale-up of the node pool);
+- the wait for its restored disk and the image pull;
+- the load.
+
+The 5-minute margin was sized for the first two on a ready cluster. So a healthy swap that waits
+long for a node is now given up on sooner. What happens then depends on the swap retry (proposal
+0010):
+
+| `spec.swapRetry.limit` | Result |
+| --- | --- |
+| above 0 (default 3) | `SwapRetryPending`, retried after `spec.swapRetry.interval` with the built dataset, until the limit is used up. No rebuild; the old pods serve throughout |
+| 0 | the first failure is final |
+
+A deployment whose nodes are slow to arrive raises the startup threshold.
 
 ## Alternatives considered
 
@@ -244,18 +271,21 @@ not change from it.
 
 ## Verification record
 
-Kind (single node, Kubernetes v1.37.0), `europe/monaco` `261225`, 2026-12-26.
+Kind (single node, Kubernetes v1.37.0), `europe/monaco` `261225`, 2026-12-26. Operator image built
+from commit `0e76756`; later commits change only tests and docs.
 
 | Case | What happened | Result |
 | --- | --- | --- |
-| Upgrade, default | operator from `main` (startup 2 × 1200, deadline 2700), then this branch | new ReplicaSet and pod; startup `2x450`, deadline 1200; readiness `10x3/2`, liveness `10x30/5` unchanged |
-| Upgrade, pinned | new CRD applied first, `startup.failureThreshold: 1200` set, then this branch | same ReplicaSet and pod, `generation` 1: no roll; startup `2x1200`, deadline 2700 |
+| Upgrade, default (kustomize) | operator from `main` (startup 2 × 1200, deadline 2700), then this branch | new ReplicaSet and pod; startup `2x450`, deadline 1200; readiness `10x3/2`, liveness `10x30/5` unchanged |
+| Upgrade, pinned (kustomize) | new CRD applied first, `startup.failureThreshold: 1200` set, then this branch | same ReplicaSet and pod UID, `generation` 1: no roll; startup `2x1200`, deadline 2700 |
+| Upgrade, plain `helm upgrade` | published chart `0.4.0`, then this branch's chart | the CRD is upgraded with the release; both OSRMDeployments roll once to `2x450`, deadline 1200 |
+| Upgrade, pinned (Helm) | after `helm rollback` to `0.4.0`: new CRD rendered from the chart and applied with `--force-conflicts`, threshold pinned to 1200, then `helm upgrade` | pinned: same pod UID, `generation` unchanged, `2x1200`, 2700. Unpinned: rolled to `2x450`, 1200 |
 | Override each probe | startup `3 × 400`, readiness timeout 4, liveness `20 × 15` | template `3x400/1`, `10x3/4`, `20x15/5`, deadline 1500; a new ReplicaSet and pod |
+| Timeout above period | startup timeout 193 on top of `3 × 400` | accepted (193 × 400 ≤ 86400); deadline 77500 = 193 × 400 + 300 |
+| Invalid values | liveness period 0; readiness threshold 43201; startup period 300 or timeout 300 (× 400) | each rejected at admission with its message |
+| A field set to its default | startup period 2, readiness timeout 2 on the pinned deployment | `generation` unchanged, no roll |
 | Remove the overrides | `probes: null` | back to the defaults and deadline 1200 |
-| Invalid values | liveness period 0; readiness threshold 43201; startup period 300 alone | each rejected at admission with its message |
-| Timeout above period | a Pod with liveness period 5, timeout 10, server dry run | accepted by the API server |
-| RBAC | manager log, whole run | no `forbidden` |
-
-The Kind run predates counting `timeoutSeconds` in the window (a review fix). With the default
-timeout of 1 s below every period, the values above are unchanged by it; the timeout case is
-covered by `TestServingProgressDeadlineSeconds` and the envtest rows.
+| Startup window, refused checks | a Pod with a closed port, startup period 2, timeout 10, threshold 15 | restarted 30 s after it started (2 × 15), not 150 s |
+| Startup window, hanging checks | the same probe against a port that accepts and never answers | restarted about 155 s after it started (10 × 15) |
+| osrm-routed while loading | a real serving pod's startup probe | `connect: connection refused` until loaded |
+| RBAC | both manager logs, whole run | no `forbidden` |
