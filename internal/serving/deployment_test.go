@@ -63,7 +63,7 @@ func TestBuildServingDeploymentRolloutMechanics(t *testing.T) {
 	}
 	want := servingProgressDeadlineSeconds(dep.Spec.Serving.Probes)
 	if obj.Spec.ProgressDeadlineSeconds == nil || *obj.Spec.ProgressDeadlineSeconds != want {
-		t.Errorf("progressDeadlineSeconds = %v, want %d", obj.Spec.ProgressDeadlineSeconds, want)
+		t.Errorf("progressDeadlineSeconds = %d, want %d", ptr.Deref(obj.Spec.ProgressDeadlineSeconds, -1), want)
 	}
 }
 
