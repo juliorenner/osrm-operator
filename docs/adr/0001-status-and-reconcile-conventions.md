@@ -177,9 +177,9 @@ amendment carry over:
 (the failed dataset, the attempts count and the times) in the same status step. It is that object's only
 writer. `setDatasetUpToDate` stays the only writer of `DatasetUpToDate`.
 
-## Amendment (2026-12-27): a snapshot error's deadline is a time-based requeue on the OSRMDataset
+## Amendment (2026-12-27): the snapshot error deadline is a time-based requeue
 
-ADR-0004's amendment of the same date waits out a VolumeSnapshot error for 2 hours before
+ADR-0004's amendment of the same date waits out a VolumeSnapshot error until a deadline before
 `SnapshotFailed`. The snapshot controller may never write the VolumeSnapshot again, so no watch
 event is sure to come at the deadline. The OSRMDataset controller requeues for it. The rules of the
 2026-09-11 amendment carry over:

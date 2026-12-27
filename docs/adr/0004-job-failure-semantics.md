@@ -62,40 +62,30 @@ terminal failure after the Job's TTL deletes it.
 
 ## Amendment (2026-12-27): a snapshot error is transient until a deadline
 
-The Decision lists `SnapshotFailed` as terminal, and the code failed the build on the first
-`status.error` a VolumeSnapshot reported. No ADR, no proposal and not PR #4, which added the
-snapshot step, gives a reason for failing on the first error. Kubernetes
-documents `status.error` as possibly transient: the snapshot controller keeps retrying and clears the
-error once the snapshot is ready.
-
-It failed a good build on a cluster whose VolumeSnapshotClass made the CSI driver build a disk image.
-The driver's CreateSnapshot call blocked until the image was built. The call was retried after 5
-minutes and collided with itself (`Aborted ... operation ... already exists`), so `status.error` was
-set. The snapshot was `readyToUse` about two minutes later and the error was cleared. The dataset had
-already failed for good.
-
-So a snapshot error follows the same split as a Job failure:
+A VolumeSnapshot's `status.error` can be transient: the snapshot controller retries and clears it
+once the snapshot is ready. The build used to fail on the first error. On a cluster whose
+VolumeSnapshotClass made the CSI driver build a disk image, a retried CreateSnapshot call collided
+with itself and set the error; the snapshot was ready two minutes later, but the dataset had failed.
+The deadline is 2 hours. One measured image of a 25 GB disk took 6m36s; at that rate the largest
+continent (about 95 GiB) takes about 25 minutes, so 2 hours is about 5 times the estimate.
 
 | VolumeSnapshot | Outcome |
 | --- | --- |
 | `readyToUse: true`, error or not | Ready. A stale error is ignored. |
-| Error, not ready, created less than 2 hours ago | Still `CreatingSnapshot`. The message shows the error text, when there is one. The build PVC is kept. |
-| Error, not ready, created 2 hours ago or more | `SnapshotFailed`, terminal as before. The message relays the error text, when there is one. |
+| Error, not ready, created less than 2 hours ago | `CreatingSnapshot`. The message shows the error text, when there is one. |
+| Error, not ready, created 2 hours ago or more | `SnapshotFailed`. The message relays the error text, when there is one. |
 | No error, not ready | `CreatingSnapshot`, with no deadline (unchanged). |
 
-- **The deadline is anchored on the VolumeSnapshot's `creationTimestamp`.** A manager restart does not
-  reset it. ADR-0001's 2026-12-27 amendment covers the wake that fires it.
-- **2 hours is generous on purpose.** One measured disk image of 25 GB took 6m36s; that one
-  measurement is the only rate we have. The largest continent compiles to about 95 GiB, about 25
-  minutes at that rate, so 2 hours is about 5 times the estimate. Extra time in the build phase costs
-  little; a failed good build costs a whole rebuild.
-- **The build PVC is kept while the snapshot can still become ready.** It is the only copy of the data.
-  ADR-0009's delete runs only on `Ready` or on `SnapshotFailed`, as before.
+- **The deadline is anchored on the VolumeSnapshot's `creationTimestamp`**, so a restart does not
+  reset it (ADR-0001, 2026-12-27 amendment).
+- **The build PVC is kept while waiting.** It is the only copy of the data.
 - **Deleting and recreating the snapshot was rejected.** The snapshot controller already retries the
-  same object, and this ADR keeps retries out of the controller: a second retry loop would only race
-  the first.
+  same object; a second retry loop would race it.
 
-`SnapshotFailed` stays terminal (`Finished=True`). Only when it is reached changes.
+Known edge, accepted: an error that first appears after the deadline fails at once. The driver's
+retry error shows within minutes, and an anchor on the error's time would reset on every retry.
+
+`SnapshotFailed` stays terminal; only its trigger moved.
 
 ## References
 

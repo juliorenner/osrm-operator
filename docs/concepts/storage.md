@@ -67,7 +67,7 @@ The operator checks these and reports a named reason when one is missing. It doe
 | The `snapshot.storage.k8s.io` CRDs are installed | OSRMDataset | `SnapshotAPIMissing` |
 | The snapshot controller runs | Not checked: without it the VolumeSnapshot never becomes ready | Reason stays `CreatingSnapshot` |
 | The VolumeSnapshotClass in `spec.storage.snapshotClassName` exists, or, when the field is not set, the cluster has a default class | OSRMDataset | `SnapshotClassNotFound` |
-| The CSI driver can take a snapshot and restore a disk from it | Not checked: a failure shows on the VolumeSnapshot or the pod | `SnapshotFailed` if the snapshot still reports an error and is not ready 2 hours after its creation, or a pod stuck `Pending` |
+| The CSI driver can take a snapshot and restore a disk from it | Not checked: a failure shows on the VolumeSnapshot or the pod | `SnapshotFailed` if the snapshot still has an error after [2 hours](osrmdataset.md#reasons), or a pod stuck `Pending` |
 
 Why `WaitForFirstConsumer`: each serving disk is restored where its pod lands. With `Immediate`
 binding the disk can be created in a zone the pod cannot reach. A standalone `OSRMDataset` does not
@@ -76,8 +76,8 @@ need it, because only serving restores disks.
 A default VolumeSnapshotClass is one with the annotation
 `snapshot.storage.kubernetes.io/is-default-class: "true"`. The default applies to volumes of the
 class's CSI driver only. The operator's check accepts any class with that annotation, whatever its
-driver. So a default class for another driver passes the check, and the snapshot can still fail
-later (`SnapshotFailed`). If your cluster has no class, the Helm chart can create one
+driver. So a default class for another driver passes the check, and the snapshot fails later:
+`SnapshotFailed` once the [deadline](osrmdataset.md#reasons) passes. If your cluster has no class, the Helm chart can create one
 ([Install](../install.md#a-cluster-with-no-volumesnapshotclass)).
 
 All disks use the access mode `ReadWriteOnce`.
