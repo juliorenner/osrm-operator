@@ -27,10 +27,11 @@ flowchart TD
 
     subgraph serving [Serving]
         svc[Service<br/>ClusterIP, port 80] -->|routes to| pods[Deployment<br/>osrm-routed pods]
-        hpa[HorizontalPodAutoscaler<br/>optional] -.->|scales| dep
+        hpa[HorizontalPodAutoscaler<br/>optional]
         pdb[PodDisruptionBudget<br/>optional] -.->|protects| pods
     end
 
+    hpa -.->|scales| dep
     pods -->|each pod restores its own disk from| snap
 ```
 
