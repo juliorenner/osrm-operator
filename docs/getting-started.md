@@ -155,4 +155,3 @@ Then go on with step 5. To remove it, see [Install](install.md#remove-everything
 - Start with a small region on Kind. A large region needs much more memory to compile than a
   Kind node has.
 - To install on a real cluster, see [Install](install.md).
-- For a full local test plan, see the [local testing runbook](local-testing.md).

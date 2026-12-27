@@ -30,6 +30,10 @@ Notes:
 - The build metrics have no dataset name label, so the number of series stays bounded per region
   and profile.
 - When an `OSRMDeployment` is deleted, its series are removed. The build counters stay.
+- Prometheus adds its own `namespace` label to each scraped series, so the metrics' `namespace`
+  label arrives as `exported_namespace`. To keep it as `namespace`, set `honorLabels: true` on the
+  ServiceMonitor endpoint (`honor_labels: true` in a plain scrape config). The chart's
+  ServiceMonitor does not set it.
 
 ## Alerts to start with
 

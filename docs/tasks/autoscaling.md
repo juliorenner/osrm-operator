@@ -54,6 +54,38 @@ Removing the `autoscaling` block deletes the autoscaler. The pod count stays whe
     set. Two autoscalers would select the same pods, and both stop with `AmbiguousSelector`. Scale
     with this block, or with your own autoscaler aimed at the `OSRMDeployment`, never both.
 
+### If a GitOps tool applies the OSRMDeployment
+
+Once `autoscaling` is set, the autoscaler owns `spec.serving.replicas`. A GitOps tool that applies
+the value from Git again on each sync fights it: the count is pushed back, and the autoscaler
+corrects it at 1 pod per 10 minutes, with a disk restore for each pod it adds.
+
+Leave the field out of the sync. In Argo CD that takes `ignoreDifferences` on
+`/spec/serving/replicas` and the `RespectIgnoreDifferences=true` sync option, so the field is
+neither compared nor applied:
+
+```yaml
+# Argo CD Application: ignoreDifferences is spec.ignoreDifferences, the option is in
+# spec.syncPolicy.syncOptions. Put the option anywhere else and it is ignored.
+spec:
+  ignoreDifferences:
+    - group: osrm.juliorenner
+      kind: OSRMDeployment
+      jsonPointers: ["/spec/serving/replicas"]
+  syncPolicy:
+    syncOptions: ["RespectIgnoreDifferences=true"]
+```
+
+The annotation `argocd.argoproj.io/compare-options: IgnoreExtraneous` does not leave a field out.
+It looks like it works, but it does not.
+
+### Raise minReplicas in steps
+
+When the pod count is below `minReplicas`, the autoscaler adds the missing pods at once, not 1 per
+10 minutes. Raising `minReplicas` from 2 to 8 starts six restores of one snapshot together, which
+the cloud may rate-limit ([Storage limits](../concepts/storage.md#limits-to-know)). Raise it a few
+pods at a time.
+
 ## Disruption budget
 
 ```yaml
