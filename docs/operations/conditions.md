@@ -37,7 +37,7 @@ The OSRMDataset conditions are on [OSRMDataset](../concepts/osrmdataset.md#condi
 | --- | --- | --- |
 | `True` | `UpToDate` | The pods serve the target dataset. At `replicas: 0`: the pod template is on it. |
 | `False` | `BuildingDataset` | The target dataset is building. |
-| `False` | `RollingOut` | The pods are rolling to the target dataset, or a retry of a failed swap is rolling out. |
+| `False` | `RollingOut` | The pods are rolling to the target dataset, or a retry of a failed swap is rolling out. From the next release (on `main` now), if the cluster refuses the new pods (a quota, an admission policy), the message relays why. |
 | `False` | `TargetDatasetFailed` | The target dataset failed to build. If a dataset is already served, it keeps serving. |
 | `False` | `SwapRetryPending` | A swap failed and a retry is planned (`status.datasetSwap.nextRetryTime`). |
 | `False` | `SwapFailed` | A swap failed with no retry left. Alert on this. |
