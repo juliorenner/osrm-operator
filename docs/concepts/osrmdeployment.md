@@ -26,6 +26,8 @@ spec:
   serving:                    # how to serve it
     replicas: 2               # default 1; 0 scales to zero
     loadMode: heap            # heap (default) or mmap
+    probes:                   # optional; see "Serving pods"
+      startup: {failureThreshold: 900}   # 2 s x 900 = 30 minutes to load
     resources:
       requests: {cpu: 500m, memory: 1Gi}
       limits: {memory: 4Gi}
@@ -48,7 +50,7 @@ comments. Every field is in the [API reference](../reference/api.md#osrmdeployme
 | Group | What it holds |
 | --- | --- |
 | `spec.dataset` | What data to build: region, profile, source date, backend version, algorithm, and the compile pod settings (`job`). |
-| `spec.serving` | How to serve it: replicas, load mode, resources, scheduling, autoscaling, disruption budget, extra `osrm-routed` flags. |
+| `spec.serving` | How to serve it: replicas, load mode, resources, scheduling, autoscaling, disruption budget, extra `osrm-routed` flags, probe timing. See [Serving pods](serving-pods.md). |
 | `spec.storage` | The StorageClass, VolumeSnapshotClass and disk size. See [Storage](storage.md). |
 | `spec.upgrade` | An optional schedule to follow new upstream dates. See [Schedule upgrades](../tasks/scheduled-upgrades.md). |
 | `spec.history` | How many previous datasets to keep for rollback. See [Roll back](../tasks/rollback.md). |
@@ -63,7 +65,7 @@ comments. Every field is in the [API reference](../reference/api.md#osrmdeployme
 | `spec.dataset.sourceDate`, `backendVersion`, `algorithm`, `job` | With no `sourceDate`, the deployment takes the newest upstream date. It moves to newer dates on the `spec.upgrade` schedule, and also when you change `backendVersion`: that edit runs an upstream check at once. A new dataset builds while the old one serves. Then the pods swap to it. At `replicas: 0` the pod template moves to it once built, with no swap ([Scale to zero](../tasks/scale-to-zero.md)). See [Upgrade a dataset](../tasks/upgrade-a-dataset.md). |
 | `spec.serving.replicas` | The pod count changes. No rebuild. |
 | `spec.serving.autoscaling`, `disruptionBudget` | Only the autoscaler or the budget changes. No rollout. |
-| Other `spec.serving` fields | The serving Deployment rolls its pods in place. No rebuild and no dataset swap. Each new pod restores its disk again, so the rollout takes as long as a restore. |
+| Other `spec.serving` fields | The serving Deployment rolls its pods in place. No rebuild and no dataset swap. Each new pod restores its disk again, so the rollout takes as long as a restore. A `probes` edit that changes no resulting value (a field set to its default) rolls nothing. |
 | `spec.upgrade`, `spec.history` | No rebuild and no swap by themselves. |
 | `spec.swapRetry` | No rebuild. After a failed swap, raising `limit` or shortening `interval` can make a retry due at once. |
 

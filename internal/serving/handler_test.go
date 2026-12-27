@@ -312,10 +312,9 @@ func TestReconcileNoOpKeepsDeploymentStable(t *testing.T) {
 	if first.Spec.RevisionHistoryLimit == nil || *first.Spec.RevisionHistoryLimit != 0 {
 		t.Errorf("stored revisionHistoryLimit = %v, want 0", first.Spec.RevisionHistoryLimit)
 	}
-	if first.Spec.ProgressDeadlineSeconds == nil ||
-		*first.Spec.ProgressDeadlineSeconds != servingProgressDeadlineSeconds {
-		t.Errorf("stored progressDeadlineSeconds = %v, want %d",
-			first.Spec.ProgressDeadlineSeconds, servingProgressDeadlineSeconds)
+	if want := servingProgressDeadlineSeconds(dep.Spec.Serving.Probes); first.Spec.ProgressDeadlineSeconds == nil ||
+		*first.Spec.ProgressDeadlineSeconds != want {
+		t.Errorf("stored progressDeadlineSeconds = %v, want %d", first.Spec.ProgressDeadlineSeconds, want)
 	}
 
 	if _, err := reconcileServing(ctx, t, h, dep, ds); err != nil {

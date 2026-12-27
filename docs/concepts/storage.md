@@ -152,26 +152,29 @@ until the pod is ready depends mostly on how fast its disk can read, not on CPU.
 
 ### The startup window
 
-Each serving pod has a fixed startup window: the startup probe runs every 2 seconds and allows
-1200 failures, so a pod has **40 minutes** to answer its first health check. This is a fixed value
-of the current version. It cannot be changed in the spec today.
+Each serving pod has a startup window: the startup probe runs every 2 seconds and allows 450
+failures, so by default a pod has **15 minutes** to answer its first health check. Raise it with
+`spec.serving.probes.startup.failureThreshold` ([Give pods more time to start](../tasks/slow-start.md)).
+The probe fields are on `main` and come with the next release; in `v0.4.0` the window is fixed at
+40 minutes.
 
 | What happens | Effect |
 | --- | --- |
-| The pod answers within 40 minutes | The startup probe passes once. Only then do the liveness and readiness probes start. |
-| The pod does not answer within 40 minutes | Kubernetes restarts the container. The load starts again from zero. |
+| The pod answers within the window | The startup probe passes once. Only then do the liveness and readiness probes start. |
+| The pod does not answer within the window | Kubernetes restarts the container. The load starts again from zero. |
 
 So a pod whose load takes longer than the window never becomes ready: each restart begins the same
-load again. The rollout deadline of a dataset swap is derived from the same window: 40 minutes plus
-5 minutes for scheduling, disk restore and image pull, so 45 minutes. A swap whose pods need longer
-fails and is reverted ([Recover from a failed swap](../tasks/failed-swaps.md)).
+load again. The rollout deadline of a dataset swap is derived from the same window, plus 5 minutes
+for scheduling, disk restore and image pull: 20 minutes by default (45 minutes in `v0.4.0`). A swap
+whose pods need longer fails and is reverted ([Recover from a failed swap](../tasks/failed-swaps.md)).
 
 ### What to do
 
 - Choose a StorageClass with enough read throughput for the size of the region. `spec.storage` is
   immutable, so this choice is made when you create the resource.
 - If a large region starts slowly, or never passes its startup probe, look at the disk class and
-  the disk size first.
+  the disk size first. A region that needs more than 15 minutes to load needs a larger
+  `spec.serving.probes.startup.failureThreshold`.
 - `mmap` mode does not read the files up front. Its startup probe passes almost at once, while its
   page cache is still cold: the first real queries then read from disk. In `mmap` mode the disk
   stays in the hot path for the life of the pod, so it needs a fast disk too

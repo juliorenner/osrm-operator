@@ -64,7 +64,9 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
 ## Pods are slow to start, or never become ready
 
 - **The disk is slow.** In `heap` mode a pod reads the whole dataset before it answers. A pod has
-  40 minutes; after that it is restarted and the load begins again. See
+  15 minutes by default (40 minutes in `v0.4.0`); after that it is restarted and the load begins
+  again. Raise `spec.serving.probes.startup.failureThreshold`
+  ([Give pods more time to start](../tasks/slow-start.md)). See
   [Disk speed and pod start time](../concepts/storage.md#disk-speed-and-pod-start-time).
 - **The pod is `Pending`.** Check `kubectl describe pod`. Common causes: no node with enough memory
   or CPU, a `nodeSelector` or toleration that matches no node, a disk restore limit of the cloud
@@ -76,7 +78,8 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
   condition only shows that the rollout stalled.
 
 During a swap the old pods keep serving through all of this. If the rollout makes no progress for
-45 minutes (in practice, a new pod is not ready within that time), the swap is reverted ([Recover from a failed swap](../tasks/failed-swaps.md)).
+the progress deadline (20 minutes by default, 45 minutes in `v0.4.0`; in practice, a new pod is not
+ready within that time), the swap is reverted ([Recover from a failed swap](../tasks/failed-swaps.md)).
 
 ## An upstream check failed
 

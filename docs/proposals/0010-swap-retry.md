@@ -298,7 +298,7 @@ Envtest rows (`osrmdeployment_api_test.go`): `spec.swapRetry` defaults to limit 
 ## Verification record
 
 Kind (single node), `europe/monaco`, `spec.swapRetry` limit 2, interval 2m (4m for d and e), 2026-12-25.
-Dev build only: `startupProbeFailureThreshold` 30 and `servingProgressDeadlineMarginSeconds` 30, a
+Dev build only: `startupProbeFailureThreshold` 30 (a constant then; now `spec.serving.probes.startup.failureThreshold`) and `servingProgressDeadlineMarginSeconds` 30, a
 90 s progress deadline; both reverted. A swap is stalled by tainting the node; the compile Job and the
 manager tolerate the taint. Every `/route` call below answered `Ok`; the serving pod stayed on the
 served dataset through every failed attempt.

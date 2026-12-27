@@ -90,6 +90,7 @@ nav:
       - Roll back: tasks/rollback.md
       - Scale to zero: tasks/scale-to-zero.md
       - Autoscale and set a disruption budget: tasks/autoscaling.md
+      - Give pods more time to start: tasks/slow-start.md
   - Operations:
       - Conditions and status: operations/conditions.md
       - Metrics: operations/metrics.md
@@ -127,5 +128,6 @@ nav:
           - 0008 Dataset history and rollback: proposals/0008-dataset-history-rollback.md
           - 0009 Scale to zero: proposals/0009-scale-to-zero.md
           - 0010 Swap retry: proposals/0010-swap-retry.md
+          - 0011 Serving probes: proposals/0011-serving-probes.md
   - Contributing:
       - Local testing: local-testing.md

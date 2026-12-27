@@ -1148,7 +1148,7 @@ trade (see open question 7).
    scale-down cannot have it. The shape would be a pass-through under `autoscaling`, additive
    whenever it is wanted. Open only as "when does someone ask", not as a design question.
 2. **`topologySpreadConstraints`.** The better spreading primitive; deferred (Alternative 6).
-3. **Probes** (`spec.serving.probes`) — reserved by 0003, still unspecified.
+3. **Probes** (`spec.serving.probes`) — reserved by 0003; specified by [proposal 0011](./0011-serving-probes.md).
 4. **Documenting VPA as supported.** It works by omission today. Worth a runbook section rather than
    API surface?
 5. **`spec.storage` edit class** — 0003's open question, unchanged here. A `serveSize` split would

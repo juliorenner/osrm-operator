@@ -22,14 +22,21 @@ query that only answers once the dataset is loaded.
 
 | Probe | Period | Timeout | Failures | In effect |
 | --- | --- | --- | --- | --- |
-| Startup | 2 s | 1 s (Kubernetes default) | 1200 | Up to 40 minutes to restore the disk and load the data. |
+| Startup | 2 s | 1 s | 450 | 15 minutes to load the data. |
 | Readiness | 10 s | 2 s | 3 | A pod that does not answer for about 30 s leaves the Service. |
 | Liveness | 10 s | 5 s | 30 | A pod is restarted only after about 5 minutes of silence. |
 
 - `osrm-routed` answers probes on its request threads, so a busy pod answers late. Readiness takes
   it out of the Service first; liveness waits much longer, because a restart means a full reload.
 - Liveness and readiness start only after the startup probe passes.
-- The probes cannot be changed in the spec today.
+- Each probe can be tuned in `spec.serving.probes.startup`, `readiness` and `liveness`, with
+  `periodSeconds`, `timeoutSeconds` and `failureThreshold`. An unset field keeps its default. See
+  [Give pods more time to start](../tasks/slow-start.md).
+- The startup window is `periodSeconds` × `failureThreshold`. In `heap` mode the port stays closed
+  while the data loads, so each check fails at once. A longer `timeoutSeconds` only stretches checks
+  that hang, as they can in `mmap` mode.
+- The probe fields are on `main` and come with the next release. In `v0.4.0` the probes are fixed
+  and the startup probe allows 1200 failures: 40 minutes.
 - How fast a pod loads depends on its disk class. See
   [Disk speed and pod start time](storage.md#disk-speed-and-pod-start-time).
 
@@ -38,7 +45,7 @@ query that only answers once the dataset is loaded.
 | Setting | Value | Why |
 | --- | --- | --- |
 | Strategy | `RollingUpdate`, `maxSurge: 1`, `maxUnavailable: 0` | Never lose serving capacity. One extra disk at a time. |
-| `progressDeadlineSeconds` | 2700 (45 minutes) | The 40-minute startup window plus 5 minutes for scheduling, disk restore and image pull. |
+| `progressDeadlineSeconds` | 1200 (20 minutes) by default | The longest startup window (the longer of `periodSeconds` and `timeoutSeconds`, × `failureThreshold`) plus 5 minutes for scheduling, disk restore and image pull. It follows `spec.serving.probes.startup`. In `v0.4.0`: 2700 (45 minutes). |
 | `revisionHistoryLimit` | 0 | `kubectl rollout undo` could bring back a template whose snapshot is gone. Roll back with a spec edit instead ([Roll back](../tasks/rollback.md)). |
 
 When a dataset swap passes the progress deadline, the operator points the pods back at the served
