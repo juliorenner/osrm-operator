@@ -67,7 +67,7 @@ The operator checks these and reports a named reason when one is missing. It doe
 | The `snapshot.storage.k8s.io` CRDs are installed | OSRMDataset | `SnapshotAPIMissing` |
 | The snapshot controller runs | Not checked: without it the VolumeSnapshot never becomes ready | Reason stays `CreatingSnapshot` |
 | The VolumeSnapshotClass in `spec.storage.snapshotClassName` exists, or, when the field is not set, the cluster has a default class | OSRMDataset | `SnapshotClassNotFound` |
-| The CSI driver can take a snapshot and restore a disk from it | Not checked: a failure shows on the VolumeSnapshot or the pod | `SnapshotFailed` if the snapshot still has an error after [2 hours](osrmdataset.md#reasons), or a pod stuck `Pending` |
+| The CSI driver can take a snapshot and restore a disk from it | Not checked: a failure shows on the VolumeSnapshot or the pod | `SnapshotFailed` if the snapshot still has an error [2 hours after it was created](osrmdataset.md#reasons) (at the first error in `v0.5.0` and earlier), or a pod stuck `Pending` |
 
 Why `WaitForFirstConsumer`: each serving disk is restored where its pod lands. With `Immediate`
 binding the disk can be created in a zone the pod cannot reach. A standalone `OSRMDataset` does not
@@ -155,8 +155,7 @@ until the pod is ready depends mostly on how fast its disk can read, not on CPU.
 Each serving pod has a startup window: the startup probe runs every 2 seconds and allows 450
 failures, so by default a pod has **15 minutes** to answer its first health check. Raise it with
 `spec.serving.probes.startup.failureThreshold` ([Give pods more time to start](../tasks/slow-start.md)).
-The probe fields are on `main` and come with the next release; in `v0.4.0` the window is fixed at
-40 minutes.
+The probe fields came in `v0.5.0`; in `v0.4.0` the window is fixed at 40 minutes.
 
 | What happens | Effect |
 | --- | --- |
