@@ -94,7 +94,7 @@ spec:
     backendVersion: v6.0.0
     # sourceDate unset: track the newest upstream date
   upgrade:
-    schedule: "0 3 * * *"        # required inside the group; at most once a day
+    schedule: "0 3 * * *"        # required inside the group; at most once a day (now once a month: see the 2026-12-28 amendment)
     timeZone: America/Vancouver  # optional IANA name; default UTC
   serving: {...}
   storage: {...}
