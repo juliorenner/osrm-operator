@@ -31,9 +31,9 @@ extract.
 
 ## What to do
 
-- **Schedule in weeks, not days, for a large region.** Geofabrik publishes new extracts about every
-  day, so a daily schedule downloads the whole region about every day. Twice a month
-  (`"0 3 1,15 * *"`) or monthly (`"0 3 1 * *"`) is enough for most uses.
+- **Schedule a large region monthly.** Geofabrik publishes new extracts about every day, so a daily
+  schedule downloads the whole region about every day. Monthly (`"0 3 1 * *"`, the 1st of every
+  month at 03:00) is enough for most uses.
 - **Test with a small region,** such as `europe/monaco`.
 - **Do not build large regions in CI.** A pipeline that creates a deployment on each run downloads
   the region on each run.

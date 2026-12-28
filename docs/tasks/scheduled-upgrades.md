@@ -16,7 +16,7 @@ spec:
     backendVersion: v6.0.0
     # no sourceDate: follow upstream
   upgrade:
-    schedule: "0 3 1,15 * *"     # 03:00 on the 1st and the 15th
+    schedule: "0 3 1 * *"        # the 1st of every month at 03:00
     timeZone: Europe/Berlin      # default UTC
 ```
 
