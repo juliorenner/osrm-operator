@@ -107,6 +107,26 @@ func TestNextIsZeroWhenNoSlotExists(t *testing.T) {
 	}
 }
 
+// A day some months lack is skipped in those months, not moved to their last day.
+func TestNextSkipsMonthsWithoutTheDay(t *testing.T) {
+	the31st := mustParse(t, "0 3 31 * *", "")
+	first := the31st.Next(time.Date(2026, 1, 31, 4, 0, 0, 0, time.UTC))
+	if want := time.Date(2026, 3, 31, 3, 0, 0, 0, time.UTC); !first.Equal(want) {
+		t.Errorf("Next after 31 January = %s, want %s", first, want)
+	}
+	if got, want := the31st.Next(first), time.Date(2026, 5, 31, 3, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("Next after 31 March = %s, want %s", got, want)
+	}
+
+	the29thOfFebruary := mustParse(t, "0 3 29 2 *", "")
+	if got, want := the29thOfFebruary.Next(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), time.Date(2028, 2, 29, 3, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("Next for 29 February = %s, want the next leap year's %s", got, want)
+	}
+	if got := mustParse(t, "0 3 30 2 *", "").Next(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)); !got.IsZero() {
+		t.Errorf("Next for 30 February = %s, want the zero time", got)
+	}
+}
+
 func TestParseScheduleAcceptsDescriptorsInAnyCase(t *testing.T) {
 	for _, schedule := range []string{"@Daily", "@WEEKLY", "@monthly", "@Yearly"} {
 		s := mustParse(t, schedule, "")
