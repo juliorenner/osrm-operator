@@ -398,6 +398,9 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				{Schedule: "0 3 29 * *"},
 				{Schedule: "0 3 30 * *"},
 				{Schedule: "0 3 31 * *"},
+				// A leading zero on the day, as the cron parser reads it.
+				{Schedule: "0 3 01 * *"},
+				{Schedule: "0 3 09 * *"},
 				{Schedule: "@monthly"},
 				{Schedule: "@yearly"},
 				{Schedule: "@annually"},
@@ -420,7 +423,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				"0 3 * * *", "@daily", "@midnight", "@weekly", "0 3 */15 * *", "0 3 1,16 * *",
 				"0 3 1-5 * *", "0 3 ? * *", "0 3 * * 1", "0 3 1 * mon", "0 3 1 * 1", "0 3 1 * ?",
 				// Not a day of the month.
-				"0 3 0 * *", "0 3 32 * *",
+				"0 3 0 * *", "0 3 00 * *", "0 3 32 * *",
 			} {
 				deployment := newDeployment(fmt.Sprintf("bad-schedule-%d", i))
 				deployment.Spec.Upgrade = &osrmv1alpha1.UpgradeSpec{Schedule: schedule}

@@ -388,11 +388,9 @@ type UpgradeSpec struct {
 	// takes only *. The month field takes the full cron syntax: *, numbers,
 	// names, ranges, lists and steps. A day some months lack, such as 31,
 	// fires only in the months that have it. Evaluated in TimeZone. A TZ= or
-	// CRON_TZ= prefix is not accepted: the zone is a separate field. A daily or
-	// weekly value saved before this limit keeps firing at its old rate until it
-	// is edited.
+	// CRON_TZ= prefix is not accepted: the zone is a separate field.
 	// +kubebuilder:validation:MaxLength=128
-	// +kubebuilder:validation:Pattern=`^(?i)(@(yearly|annually|monthly)|([0-5]?[0-9]) ([01]?[0-9]|2[0-3]) ([1-9]|[12][0-9]|3[01]) ((\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/(0*[1-9][0-9]*))?)(,(\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/(0*[1-9][0-9]*))?)* \*)$`
+	// +kubebuilder:validation:Pattern=`^(?i)(@(yearly|annually|monthly)|([0-5]?[0-9]) ([01]?[0-9]|2[0-3]) (0?[1-9]|[12][0-9]|3[01]) ((\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/(0*[1-9][0-9]*))?)(,(\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/(0*[1-9][0-9]*))?)* \*)$`
 	// +required
 	Schedule string `json:"schedule"`
 

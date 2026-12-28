@@ -478,7 +478,8 @@ The validation table above changes in one row:
 
 - **Days 29 to 31 are accepted.** The cron library skips a month that lacks the day: `0 3 31 * *`
   fires on 31 January, then 31 March. A day no month has, such as `0 3 30 2 *`, has no slot within
-  five years and reports `InvalidSchedule`, as before. That stays the one case CEL cannot see.
+  five years and reports `InvalidSchedule`, as before. The API check cannot see that case, nor a
+  month range that goes backward, such as `nov-feb`, which also reports `InvalidSchedule`.
 - **The rule is the field's pattern, not a CEL rule.** A CEL rule gives a readable message, but
   Kubernetes 1.30 to 1.32 apply it to status writes of an object saved under the old rule, so the
   controller could no longer write status there. The pattern does not have that problem. A rejected
