@@ -14,11 +14,12 @@ this operator was tested, a cluster was blocked after it downloaded more than 16
 | --- | --- |
 | A dataset build | One `.pbf` of the whole region, plus its small `.md5`. The `download` init container of the compile Job fetches them. |
 | A retried build pod | In `v0.5.1` and earlier, the whole `.pbf` again. From the next release (on `main` now), it keeps a `.pbf` that matches its checksum and resumes a partial one. |
-| An upstream check ([scheduled upgrades](../tasks/scheduled-upgrades.md)) | Small `HEAD` requests for up to 10 dated file names. A build, and so a full download, follows only when a newer date exists. |
+| An upstream check ([scheduled upgrades](../tasks/scheduled-upgrades.md)) | Small `HEAD` requests for up to 10 dated file names. A build, and so a full download, follows when a newer date exists, or when a new deployment has nothing to serve yet. |
 | Starting, restarting or scaling serving pods | None. Each pod restores the compiled data from a VolumeSnapshot. |
-| A rollback to a kept dataset, scale to zero and back | None. The kept snapshot is used. |
+| A rollback to a kept dataset, scale to zero and back | None by itself. The kept snapshot is used. A schedule slot missed at zero is checked on the scale-up, and a newer date then builds. |
 
-Every new dataset is a full download. That includes:
+Every new dataset is a full download. A spec that matches a kept dataset (a rollback) reuses its
+snapshot instead. A new dataset comes from:
 
 - a new `OSRMDeployment`, or one deleted and created again;
 - an edit of `sourceDate`, `backendVersion`, `algorithm` or `job` (raising the build memory after an
