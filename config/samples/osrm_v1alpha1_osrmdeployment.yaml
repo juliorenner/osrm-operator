@@ -38,8 +38,9 @@ spec:
   # Optional scheduled upgrade, only meaningful with sourceDate unset: on each slot
   # the controller asks Geofabrik for the newest dated snapshot and, when it is
   # newer than the served one, builds it and swaps with the safe swap. At most
-  # once a day (single minute and hour values); timeZone is an IANA name, default
-  # UTC. Editing this block never rebuilds or swaps by itself.
+  # once a month (single minute, hour and day of the month, * for the weekday);
+  # timeZone is an IANA name, default UTC. Editing this block never rebuilds or
+  # swaps by itself.
   # upgrade:
   #   schedule: "0 3 1 * *"   # the 1st of every month at 03:00
   #   timeZone: America/Vancouver

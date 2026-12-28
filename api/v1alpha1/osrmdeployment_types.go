@@ -382,13 +382,15 @@ type ServingProbeSpec struct {
 // them while the operator's pods may run in a different zone.
 // +kubebuilder:validation:XValidation:rule="!has(self.timeZone) || timestamp('2020-01-01T00:00:00Z').getHours(self.timeZone) >= 0",message="spec.upgrade.timeZone must be a valid IANA time zone name such as UTC or Europe/Berlin"
 type UpgradeSpec struct {
-	// Schedule is a five-field cron expression, or one of @daily, @weekly,
-	// @monthly, @yearly. The minute and hour fields take a single number, so a
-	// schedule fires at most once a day; the day, month and weekday fields take
-	// the full cron syntax. Evaluated in TimeZone. A TZ= or CRON_TZ= prefix is
-	// not accepted: the zone is a separate field.
+	// Schedule is a five-field cron expression, or one of @monthly, @yearly,
+	// @annually. A schedule fires at most once a month: the minute, hour and
+	// day-of-month fields take a single number each, and the weekday field
+	// takes only *. The month field takes the full cron syntax: *, numbers,
+	// names, ranges, lists and steps. A day some months lack, such as 31,
+	// fires only in the months that have it. Evaluated in TimeZone. A TZ= or
+	// CRON_TZ= prefix is not accepted: the zone is a separate field.
 	// +kubebuilder:validation:MaxLength=128
-	// +kubebuilder:validation:Pattern=`^(?i)(@(yearly|annually|monthly|weekly|daily|midnight)|([0-5]?[0-9]) ([01]?[0-9]|2[0-3]) ((\*|\?|([1-9]|[12][0-9]|3[01])(-([1-9]|[12][0-9]|3[01]))?)(/(0*[1-9][0-9]*))?)(,(\*|\?|([1-9]|[12][0-9]|3[01])(-([1-9]|[12][0-9]|3[01]))?)(/(0*[1-9][0-9]*))?)* ((\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/(0*[1-9][0-9]*))?)(,(\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/(0*[1-9][0-9]*))?)* ((\*|\?|([0-6]|sun|mon|tue|wed|thu|fri|sat)(-([0-6]|sun|mon|tue|wed|thu|fri|sat))?)(/(0*[1-9][0-9]*))?)(,(\*|\?|([0-6]|sun|mon|tue|wed|thu|fri|sat)(-([0-6]|sun|mon|tue|wed|thu|fri|sat))?)(/(0*[1-9][0-9]*))?)*)$`
+	// +kubebuilder:validation:Pattern=`^(?i)(@(yearly|annually|monthly)|([0-5]?[0-9]) ([01]?[0-9]|2[0-3]) (0?[1-9]|[12][0-9]|3[01]) ((\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/(0*[1-9][0-9]*))?)(,(\*|([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(-([1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?)(/(0*[1-9][0-9]*))?)* \*)$`
 	// +required
 	Schedule string `json:"schedule"`
 
