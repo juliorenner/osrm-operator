@@ -100,7 +100,7 @@ it is still the deployment's target.
 | --- | --- |
 | Download | An init container (`curlimages/curl`) downloads `<region>/<name>-<sourceDate>.osm.pbf` and its `.md5` from `https://download.geofabrik.de` and checks the sum. `<name>` is the last part of the region. |
 | Compile | `osrm-extract`, then `osrm-contract` for `ch`, or `osrm-partition` and `osrm-customize` for `mld`. Image: `ghcr.io/project-osrm/osrm-backend:<backendVersion>`. |
-| Retries | `backoffLimit: 3` for errors that can pass, such as a network error or an HTTP 5xx. From the next release (on `main` now), a retry keeps the download: it skips a `.pbf` that already matches its checksum and resumes a partial one. A new build always downloads again. |
+| Retries | `backoffLimit: 3` for errors that can pass, such as a network error or an HTTP 5xx. A retry keeps the download: it skips a `.pbf` that already matches its checksum and resumes a partial one. A new build always downloads again. |
 | No retry | An HTTP 404 on the download. An OOM kill against your own memory limit. |
 | Not counted | A pod evicted by a drain or a preemption does not count as a failure. |
 | Time limit | 24 hours (`activeDeadlineSeconds`). |
