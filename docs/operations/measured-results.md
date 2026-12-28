@@ -50,7 +50,7 @@ Our own split: **small** central-america, spain; **medium** south-america, germa
 | spain | 1.52 GB | not stated | not measured | not stated |
 | germany | 4.9 GB | not stated | not measured | not stated |
 | south-america | 4.2 GB | 21.47 GiB | 58.7 GiB (`kubectl top`) | 2h18m50s to 2h29m |
-| africa | 7,997,700,570 B | 28.3 GiB | 77.4 and 77.9 GiB (working set) | 3h03m to compile done (30 threads, one run) |
+| africa | 8.0 GB | 28.3 GiB | 77.4 and 77.9 GiB (working set) | 3h03m to compile done (30 threads, one run) |
 | asia | 16.64 GB | 83.0 GiB | 231.9 GiB (OSRM counter) | 6h31m28s (one run) |
 | europe | 35.8 GB | 62.8 GiB | 230.1 GiB (OSRM counter) | 5h14m (one run) |
 | north-america | 19.6 GB | 63.66 GiB | 188.0 GiB (OSRM counter) | 5h36m56s (one run) |
@@ -191,7 +191,7 @@ measured yet, and neither is an africa restore from an image. v0.5.0.
 | First restore from a new source | spain 29 s; germany 52 s | spain 17 s; germany 84 s |
 | 1 to 12 replicas at once, one zone, 15Gi disks (one run) | 6 disks at once, then one every 10.4 min; 77 disk requests refused; last pod ready after 53m25s | 11 disks at once; 0 refused; all ready after 1m59s |
 | Build-side snapshot step | central-america 103 s; spain 71 s; germany 8m39s | central-america 56 s, 72 s; spain 71 s; germany 129 s |
-| Stored size | spain 3,460,145,344 B; germany 9,813,073,024 B | spain 3,460,272,000 B; germany 9,812,183,424 B |
+| Stored size | spain 3.46 GB; germany 9.81 GB | spain 3.46 GB; germany 9.81 GB |
 
 - The map load after the restore does not change with the type. An image is deleted with its dataset within seconds.
 - The first restore from a new image was not faster in germany: 84 s against 52 s.
