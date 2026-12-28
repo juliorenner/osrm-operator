@@ -109,7 +109,8 @@ spec:
 
 So choose the StorageClass with care when you create the resource. For example, `mmap` load mode
 reads the disk while it serves ([Load modes](load-modes-and-algorithm.md)). In our runs an SSD disk
-did not shorten its cold phase ([Measured results: Disks](../operations/measured-results.md#disks)).
+did not shorten its cold phase against a balanced disk; HDD was not tested with `mmap`
+([Measured results: Disks](../operations/measured-results.md#disks)).
 
 ## Cost
 
@@ -162,7 +163,7 @@ A pod whose load takes longer than its startup window is restarted each time and
 - `mmap` mode does not read the files up front. Its startup probe passes almost at once, while its
   page cache is still cold: the first real queries then read from disk. In `mmap` mode the disk
   stays in the hot path for the life of the pod ([Load modes](load-modes-and-algorithm.md)). In our
-  runs SSD sped up the `heap` load only, not the `mmap` cold phase
+  runs SSD against balanced sped up the `heap` load only, not the `mmap` cold phase
   ([Measured results: Disks](../operations/measured-results.md#disks)).
 
 Why this model was chosen over a shared NFS disk or one multi-attach disk:
