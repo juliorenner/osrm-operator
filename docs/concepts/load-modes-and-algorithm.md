@@ -25,18 +25,22 @@ the value the pods run.
 
 ## Load mode
 
+For measurements of both modes, see [Measured results](../operations/measured-results.md).
+
 | Value | What `osrm-routed` does | Memory | Disk |
 | --- | --- | --- | --- |
-| `heap` | Loads the whole dataset into process memory at start. | About the size of the dataset, per pod. | Read once at start. |
+| `heap` | Loads the whole dataset into process memory at start. | In our runs, 64 to 70 % of the compiled data's size in the five larger regions, per pod ([measured](../operations/measured-results.md#heap)). Size the memory from the dataset size and leave headroom. | Read once at start. |
 | `mmap` | Maps the data files (`--mmap=true`) instead of loading them. | Page cache, which the kernel can reclaim under pressure. | Read while serving: pages not in cache come from disk. |
 
 - `mmap` needs osrm-backend `v5.23.0` or newer, as the `loadMode` field documentation says.
-- `mmap` keeps the disk in the hot path for the life of the pod. Use an SSD-class StorageClass.
+- `mmap` keeps the disk in the hot path for the life of the pod. In our runs an SSD disk did not
+  shorten its cold phase against a balanced disk ([measured](../operations/measured-results.md#disks)).
+  Validate disk classes on your own setup.
   `spec.storage` is immutable, so choose it when you create the `OSRMDeployment`.
 - An `mmap` pod that fails to start leaves the old pods serving. With no old pod, `Ready` reads
   `Deploying` or `Unavailable` ([Troubleshooting](../operations/troubleshooting.md#pods-are-slow-to-start-or-never-become-ready)).
-- How much memory to request for an `mmap` pod is not measured yet
-  ([proposal 0006](../proposals/0006-production-config-surface.md#open-questions-and-future-work)).
+- The `mmap` memory sizes we tried and how each did, not a sizing recommendation:
+  [Measured results](../operations/measured-results.md#less-memory-than-the-data).
 
 ## Example
 
