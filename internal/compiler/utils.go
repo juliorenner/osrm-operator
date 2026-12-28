@@ -142,30 +142,19 @@ cd %[1]s
 # in the .md5 checksum file, which md5sum -c reads back.
 BASENAME="${%[2]s##*/}-${%[3]s}"
 PBF="${BASENAME}.osm.pbf"
-HEADERS="${PBF}.headers"
 
 fail() { echo "$*" >&2; exit 1; }
 
-# progress_line prints how much of the .pbf is on the volume and, when the answer
-# named it, the size of the whole file. A resumed answer (206) gives that size after
-# the "/" of its Content-Range; its Content-Length is only the rest. ls -ln reads the
-# size without reading the file.
+# progress_line prints how much of the .pbf is on the volume, the whole file on a
+# resume. ls -ln reads the size without reading the file.
 progress_line() {
-  size="$(ls -ln "${PBF}" | awk '{ print $5 }')"
-  cat "${HEADERS}" | awk -v name="${PBF}" -v size="${size:-0}" '
+  ls -ln "${PBF}" | awk -v name="${PBF}" '
     function human(bytes) {
       if (bytes >= 1e9) return sprintf("%%.1f GB", bytes / 1e9)
       if (bytes >= 1e6) return sprintf("%%.1f MB", bytes / 1e6)
       return sprintf("%%.0f KB", bytes / 1e3)
     }
-    { sub(/\r$/, ""); header = tolower($0) }
-    header ~ /^http\// { status = $2; total = 0 }
-    status == 200 && header ~ /^content-length: *[0-9]+$/ { total = $2 + 0 }
-    status == 206 && header ~ /^content-range: *bytes [0-9]+-[0-9]+\/[0-9]+$/ { total = substr(header, index(header, "/") + 1) + 0 }
-    END {
-      if (total > 0) printf "downloading %%s: %%s of %%s (%%d %%%%)\n", name, human(size), human(total), size * 100 / total
-      else printf "downloading %%s: %%s\n", name, human(size)
-    }'
+    { printf "downloading %%s: %%s\n", name, human($5) }'
 }
 
 # report_progress prints a progress line every interval until it is stopped, or until
@@ -193,15 +182,14 @@ start_progress() {
 }
 
 # stop_progress runs after every .pbf fetch and again on exit, because fetch exits by
-# itself on a 404. It cannot fail, so it never changes the script's exit code. The
-# headers file would otherwise end up in the snapshot.
+# itself on a 404. It cannot fail: a failing command in the EXIT trap would replace
+# the script's exit code.
 stop_progress() {
   if [ -n "$reporter" ]; then
     kill "$reporter" 2>/dev/null || true
     wait "$reporter" 2>/dev/null || true
     reporter=""
   fi
-  rm -f "${HEADERS}" || true
 }
 trap stop_progress EXIT
 
@@ -219,13 +207,11 @@ fetch() {
   return "$curl_exit"
 }
 
-# fetch_pbf [CURL_FLAGS...] is fetch for the extract, with progress lines while it
-# runs. curl writes the answer's headers to HEADERS (-D), so the total size costs no
-# extra request.
+# fetch_pbf [CURL_FLAGS...] is fetch for the extract, with progress lines while it runs.
 fetch_pbf() {
   start_progress
   pbf_exit=0
-  fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf" "${PBF}" -D "${HEADERS}" "$@" || pbf_exit=$?
+  fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf" "${PBF}" "$@" || pbf_exit=$?
   stop_progress
   return "$pbf_exit"
 }
@@ -268,7 +254,13 @@ fi
 fetch_pbf ||
   fail "could not fetch $url (curl exit $curl_exit, HTTP $code)"
 md5sum -c "${PBF}.md5"
-`, dataDir, envRegion, envSourceDate, baseURL, sourceNotFoundExitCode, int(progressInterval/time.Second))
+`, dataDir, envRegion, envSourceDate, baseURL, sourceNotFoundExitCode, sleepSeconds(progressInterval))
+}
+
+// sleepSeconds is the interval in whole seconds for sh's sleep, at least one: sleep 0
+// would make the progress reporter a busy loop.
+func sleepSeconds(interval time.Duration) int {
+	return max(1, int(interval/time.Second))
 }
 
 // buildCompileScript returns the POSIX sh script run by the main compile container.

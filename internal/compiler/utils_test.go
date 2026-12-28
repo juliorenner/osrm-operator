@@ -175,17 +175,30 @@ func runDownloadScriptReportingEvery(
 	t *testing.T, progressInterval time.Duration, server *downloadTestServer, existing []byte,
 ) downloadRun {
 	t.Helper()
-	run := runAndInterruptDownloadScript(t, progressInterval, server, existing, nil)
-	assertOnlyTheExtractIsLeft(t, run.dataDir, DatasetBasename(downloadTestRegion, downloadTestSourceDate)+".osm.pbf")
+	run := runDownloadScriptWith(t, server, existing, downloadRunOptions{progressInterval: progressInterval})
+	assertOnlyTheExtractIsLeft(t, run.dataDir, testPBFName)
 	return run
 }
 
-// runAndInterruptDownloadScript runs the script and, when interrupt is not nil, calls
-// it alongside with the test server's URL and the script's shell. Every run fails the
-// test when a process the script started outlives it by more than leftoverGrace.
-func runAndInterruptDownloadScript(
-	t *testing.T, progressInterval time.Duration, server *downloadTestServer, existing []byte,
-	interrupt func(serverURL string, shell *os.Process),
+// checksumOK is md5sum -c's line for a good .pbf, the last line of a successful run.
+const checksumOK = "monaco-261220.osm.pbf: OK"
+
+// testPBFName is the .pbf file name the script derives from the test region and date.
+var testPBFName = DatasetBasename(downloadTestRegion, downloadTestSourceDate) + ".osm.pbf"
+
+// downloadRunOptions are the less common ways runDownloadScriptWith can run the script.
+type downloadRunOptions struct {
+	progressInterval time.Duration                             // required
+	interrupt        func(serverURL string, shell *os.Process) // called alongside the run when set
+	toolsFirst       string                                    // a directory searched before PATH, to shadow a tool
+	onlyStdout       bool                                      // output holds stdout only; stderr is discarded
+	seedVolume       func(dataDir string)                      // prepares the volume before the run
+}
+
+// runDownloadScriptWith runs the script with options. Every run fails the test when a
+// process the script started outlives it by more than leftoverGrace.
+func runDownloadScriptWith(
+	t *testing.T, server *downloadTestServer, existing []byte, opts downloadRunOptions,
 ) downloadRun {
 	t.Helper()
 	for _, tool := range []string{"curl", "md5sum"} {
@@ -208,16 +221,23 @@ func runAndInterruptDownloadScript(
 			t.Fatalf("seeding %s: %v", pbfFile, err)
 		}
 	}
+	if opts.seedVolume != nil {
+		opts.seedVolume(dataDir)
+	}
 
-	cmd := exec.Command(shellInterpreter, "-c", renderDownloadScript(dataDir, ts.URL, progressInterval))
+	path := os.Getenv("PATH")
+	if opts.toolsFirst != "" {
+		path = opts.toolsFirst + string(os.PathListSeparator) + path
+	}
+	cmd := exec.Command(shellInterpreter, "-c", renderDownloadScript(dataDir, ts.URL, opts.progressInterval))
 	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
+		"PATH=" + path,
 		envRegion + "=" + downloadTestRegion,
 		envSourceDate + "=" + downloadTestSourceDate,
 	}
-	out, err := runUntilTheOutputCloses(t, cmd, func() {
-		if interrupt != nil {
-			interrupt(ts.URL, cmd.Process)
+	out, err := runUntilTheOutputCloses(t, cmd, opts.onlyStdout, func() {
+		if opts.interrupt != nil {
+			opts.interrupt(ts.URL, cmd.Process)
 		}
 	})
 
@@ -238,8 +258,9 @@ func runAndInterruptDownloadScript(
 // runUntilTheOutputCloses runs cmd with its output on a pipe of our own, calls
 // alongside once the command has started, and returns the output once every process
 // holding the pipe has let go of it. exec's own pipes cannot tell a leftover process
-// apart when the command fails, so the pipe is handled here.
-func runUntilTheOutputCloses(t *testing.T, cmd *exec.Cmd, alongside func()) ([]byte, error) {
+// apart when the command fails, so the pipe is handled here. With onlyStdout, stderr
+// goes to the null device.
+func runUntilTheOutputCloses(t *testing.T, cmd *exec.Cmd, onlyStdout bool, alongside func()) ([]byte, error) {
 	t.Helper()
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -247,6 +268,9 @@ func runUntilTheOutputCloses(t *testing.T, cmd *exec.Cmd, alongside func()) ([]b
 	}
 	defer func() { _ = reader.Close() }()
 	cmd.Stdout, cmd.Stderr = writer, writer
+	if onlyStdout {
+		cmd.Stderr = nil
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting the download script: %v", err)
 	}
@@ -320,7 +344,7 @@ func TestDownloadScriptFetchesAFreshExtract(t *testing.T) {
 	if got := server.rangeRequests(); len(got) != 1 || got[0] != "" {
 		t.Errorf(".pbf requests (Range headers) = %q, want one request without a Range", got)
 	}
-	if got, want := lastLine(run.output), "monaco-261220.osm.pbf: OK"; got != want {
+	if got, want := lastLine(run.output), checksumOK; got != want {
 		t.Errorf("last output line = %q, want the checksum result %q:\n%s", got, want, run.output)
 	}
 	if got := progressLines(run.output); len(got) != 0 {
@@ -328,8 +352,8 @@ func TestDownloadScriptFetchesAFreshExtract(t *testing.T) {
 	}
 }
 
-// testExtractSize is how the progress lines name the size of testExtract.
-const testExtractSize = "49 KB"
+// progressLine is the shape of a progress line: the file and the size on the volume.
+var progressLine = regexp.MustCompile(`^downloading monaco-261220\.osm\.pbf: (\d+) KB$`)
 
 // A download that takes hours must show in the log that it is alive and how far it is.
 func TestDownloadScriptReportsProgressDuringASlowDownload(t *testing.T) {
@@ -349,19 +373,17 @@ func TestDownloadScriptReportsProgressDuringASlowDownload(t *testing.T) {
 		t.Fatalf("no progress line during a slow download:\n%s", run.output)
 	}
 	for _, line := range lines {
-		if !strings.HasPrefix(line, "downloading monaco-261220.osm.pbf: ") || !strings.Contains(line, " of "+testExtractSize+" (") {
-			t.Errorf("progress line %q does not name the file and its full size", line)
+		if !progressLine.MatchString(line) {
+			t.Errorf("progress line %q does not read %q", line, progressLine)
 		}
 	}
-	if got, want := lastLine(run.output), "monaco-261220.osm.pbf: OK"; got != want {
+	if got, want := lastLine(run.output), checksumOK; got != want {
 		t.Errorf("last output line = %q, want the checksum result %q:\n%s", got, want, run.output)
 	}
 }
 
-var progressPercent = regexp.MustCompile(`\((\d+) %\)$`)
-
 // A resumed download counts the part an earlier pod fetched: the server's answer
-// covers only the rest, but the line shows the whole file.
+// covers only the rest, but the line shows what is on the volume.
 func TestDownloadScriptReportsTheWholeFileWhileResuming(t *testing.T) {
 	t.Parallel()
 	server := &downloadTestServer{pbf: testExtract(), pace: 400 * time.Millisecond}
@@ -376,15 +398,91 @@ func TestDownloadScriptReportsTheWholeFileWhileResuming(t *testing.T) {
 	if len(lines) == 0 {
 		t.Fatalf("no progress line during a slow resume:\n%s", run.output)
 	}
+	halfKB := half / 1000
 	for _, line := range lines {
-		match := progressPercent.FindStringSubmatch(line)
-		if !strings.Contains(line, " of "+testExtractSize+" (") || match == nil {
-			t.Errorf("progress line %q does not name the full size and a percent", line)
+		match := progressLine.FindStringSubmatch(line)
+		if match == nil {
+			t.Errorf("progress line %q does not read %q", line, progressLine)
 			continue
 		}
-		if percent, _ := strconv.Atoi(match[1]); percent < 50 {
-			t.Errorf("progress line %q counts only the resumed part, want at least 50 %%", line)
+		if kb, _ := strconv.Atoi(match[1]); kb < halfKB {
+			t.Errorf("progress line %q counts only the resumed part, want at least %d KB", line, halfKB)
 		}
+	}
+}
+
+// Progress lines go to stdout, like the script's other progress messages.
+func TestDownloadScriptPrintsProgressOnStdout(t *testing.T) {
+	t.Parallel()
+	server := &downloadTestServer{pbf: testExtract(), pace: 200 * time.Millisecond}
+
+	run := runDownloadScriptWith(t, server, nil, downloadRunOptions{progressInterval: time.Second, onlyStdout: true})
+
+	if run.exitCode != 0 {
+		t.Fatalf("exit code = %d, want 0\n%s", run.exitCode, run.output)
+	}
+	if len(progressLines(run.output)) == 0 {
+		t.Errorf("no progress line on stdout:\n%s", run.output)
+	}
+}
+
+// A reporter that cannot do its job (here: ls and awk broken) must not show in the
+// result: the download succeeds, and the broken tools' errors stay out of the log.
+func TestDownloadScriptSucceedsWhenTheReporterCannotWork(t *testing.T) {
+	t.Parallel()
+	brokenTools := t.TempDir()
+	for _, tool := range []string{"ls", "awk"} {
+		broken := "#!/bin/sh\necho broken " + tool + " >&2\nexit 2\n"
+		if err := os.WriteFile(filepath.Join(brokenTools, tool), []byte(broken), 0o700); err != nil { //nolint:gosec // a test script in t.TempDir()
+			t.Fatalf("writing the broken %s: %v", tool, err)
+		}
+	}
+	server := &downloadTestServer{pbf: testExtract(), pace: 200 * time.Millisecond}
+
+	run := runDownloadScriptWith(t, server, nil, downloadRunOptions{progressInterval: time.Second, toolsFirst: brokenTools})
+
+	if run.exitCode != 0 {
+		t.Fatalf("exit code = %d, want 0\n%s", run.exitCode, run.output)
+	}
+	if !bytes.Equal(run.pbf, server.pbf) {
+		t.Errorf("the .pbf on the volume differs from the served one (%d bytes, want %d)", len(run.pbf), len(server.pbf))
+	}
+	if strings.Contains(run.output, "broken") {
+		t.Errorf("the reporter's errors reached the log:\n%s", run.output)
+	}
+}
+
+// Nothing the reporter does may sit in curl's way: an entry next to the .pbf that
+// nobody can write (once, the name of a headers file curl wrote to) changes nothing.
+func TestDownloadScriptSucceedsWithAnUnwritableEntryBesideTheExtract(t *testing.T) {
+	t.Parallel()
+	server := &downloadTestServer{pbf: testExtract()}
+	readOnlyDir := func(dataDir string) {
+		if err := os.Mkdir(filepath.Join(dataDir, testPBFName+".headers"), 0o500); err != nil {
+			t.Fatalf("seeding the read-only directory: %v", err)
+		}
+	}
+
+	run := runDownloadScriptWith(t, server, nil, downloadRunOptions{progressInterval: time.Second, seedVolume: readOnlyDir})
+
+	if run.exitCode != 0 {
+		t.Fatalf("exit code = %d, want 0\n%s", run.exitCode, run.output)
+	}
+	if !bytes.Equal(run.pbf, server.pbf) {
+		t.Errorf("the .pbf on the volume differs from the served one (%d bytes, want %d)", len(run.pbf), len(server.pbf))
+	}
+	if got, want := lastLine(run.output), checksumOK; got != want {
+		t.Errorf("last output line = %q, want the checksum result %q:\n%s", got, want, run.output)
+	}
+}
+
+// sleep 0 would make the reporter a busy loop, so an interval under a second rounds
+// up to one.
+func TestDownloadScriptSleepsAtLeastOneSecondBetweenLines(t *testing.T) {
+	script := renderDownloadScript("/data", "http://example.invalid", 100*time.Millisecond)
+
+	if !strings.Contains(script, "sleep 1 &") {
+		t.Errorf("the script does not sleep 1 s between progress lines for a 100 ms interval:\n%s", script)
 	}
 }
 
@@ -395,10 +493,11 @@ func TestDownloadScriptStopsReportingWhenCurlIsKilled(t *testing.T) {
 	t.Parallel()
 	server := &downloadTestServer{pbf: testExtract(), pace: 300 * time.Millisecond}
 
-	run := runAndInterruptDownloadScript(t, 30*time.Second, server, nil, func(serverURL string, _ *os.Process) {
+	killCurl := func(serverURL string, _ *os.Process) {
 		time.Sleep(1500 * time.Millisecond)
 		killExtractDownload(t, serverURL)
-	})
+	}
+	run := runDownloadScriptWith(t, server, nil, downloadRunOptions{progressInterval: 30 * time.Second, interrupt: killCurl})
 
 	if run.exitCode == 0 || run.exitCode == int(sourceNotFoundExitCode) {
 		t.Errorf("exit code = %d, want non-zero and not %d\n%s", run.exitCode, sourceNotFoundExitCode, run.output)
@@ -406,7 +505,7 @@ func TestDownloadScriptStopsReportingWhenCurlIsKilled(t *testing.T) {
 	if !strings.HasPrefix(lastLine(run.output), "could not fetch ") {
 		t.Errorf("last output line = %q, want the download failure:\n%s", lastLine(run.output), run.output)
 	}
-	assertOnlyTheExtractIsLeft(t, run.dataDir, DatasetBasename(downloadTestRegion, downloadTestSourceDate)+".osm.pbf")
+	assertOnlyTheExtractIsLeft(t, run.dataDir, testPBFName)
 }
 
 // killExtractDownload sends SIGKILL to the curl fetching the .pbf from serverURL.
@@ -426,10 +525,11 @@ func TestDownloadScriptStopsReportingWhenTheScriptIsKilled(t *testing.T) {
 	t.Parallel()
 	server := &downloadTestServer{pbf: testExtract(), pace: 200 * time.Millisecond}
 
-	run := runAndInterruptDownloadScript(t, time.Second, server, nil, func(_ string, shell *os.Process) {
+	killShell := func(_ string, shell *os.Process) {
 		time.Sleep(1200 * time.Millisecond)
 		_ = shell.Signal(syscall.SIGKILL)
-	})
+	}
+	run := runDownloadScriptWith(t, server, nil, downloadRunOptions{progressInterval: time.Second, interrupt: killShell})
 
 	if run.exitCode == 0 {
 		t.Errorf("exit code = 0 after SIGKILL, want a failure\n%s", run.output)
