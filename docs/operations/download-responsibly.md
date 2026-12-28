@@ -13,7 +13,7 @@ this operator was tested, a cluster was blocked after it downloaded more than 16
 | Action | Request to Geofabrik |
 | --- | --- |
 | A dataset build | One `.pbf` of the whole region, plus its small `.md5`. The `download` init container of the compile Job fetches them. |
-| A retried build pod | In `v0.5.1` and earlier, the whole `.pbf` again. From the next release (on `main` now), it keeps a `.pbf` that matches its checksum and resumes a partial one. |
+| A retried build pod | Only what is missing. The pod keeps a `.pbf` that matches its checksum and resumes a partial one. It downloads the whole file again only when the partial one cannot be resumed. |
 | An upstream check ([scheduled upgrades](../tasks/scheduled-upgrades.md)) | Small `HEAD` requests for up to 10 dated file names. A build, and so a full download, follows when a newer date exists, or when a new deployment has nothing to serve yet. |
 | Starting, restarting or scaling serving pods | None. Each pod restores the compiled data from a VolumeSnapshot. |
 | A rollback to a kept dataset, scale to zero and back | None by itself. The kept snapshot is used. A schedule slot missed at zero is checked on the scale-up, and a newer date then builds. |
@@ -32,9 +32,9 @@ extract.
 
 ## What to do
 
-- **Schedule a large region monthly.** Geofabrik publishes new extracts about every day, so a daily
-  schedule downloads the whole region about every day. Monthly (`"0 3 1 * *"`, the 1st of every
-  month at 03:00) is enough for most uses.
+- **A schedule runs at most once a month.** Geofabrik publishes new extracts about every day, so the
+  API rejects a faster schedule, such as a daily or weekly one. `"0 3 1 * *"` checks on the 1st of
+  every month at 03:00. See [Schedule upgrades](../tasks/scheduled-upgrades.md#turn-it-on).
 - **Test with a small region,** such as `europe/monaco`.
 - **Do not build large regions in CI.** A pipeline that creates a deployment on each run downloads
   the region on each run.

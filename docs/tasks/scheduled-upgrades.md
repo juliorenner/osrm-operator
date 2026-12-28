@@ -104,8 +104,6 @@ rollback should last, for example `for: 7d`.
   zero. The pods
   start on the current dataset; a newer date then builds and swaps like any upgrade.
 - A check only looks at the last 10 dates, and Geofabrik keeps daily extracts for about a week.
-- A daily schedule on a large region means a daily long build. Choose the schedule with the build
-  time in mind.
-- Each new date is a full download of the region, and Geofabrik publishes about one a day. A daily
-  schedule downloads the whole region about every day. See
+- A build of a large region takes hours. Choose the day and hour with the build time in mind.
+- Each new date is a full download of the region. See
   [Download responsibly](../operations/download-responsibly.md).
