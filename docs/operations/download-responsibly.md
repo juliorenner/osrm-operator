@@ -34,7 +34,8 @@ extract.
 
 - **A schedule runs at most once a month.** Geofabrik publishes new extracts about every day, so the
   API rejects a faster schedule, such as a daily or weekly one. `"0 3 1 * *"` checks on the 1st of
-  every month at 03:00. See [Schedule upgrades](../tasks/scheduled-upgrades.md#turn-it-on).
+  every month at 03:00. A faster schedule saved before this limit keeps its rate until you edit it,
+  so change it. See [Schedule upgrades](../tasks/scheduled-upgrades.md#turn-it-on).
 - **Test with a small region,** such as `europe/monaco`.
 - **Do not build large regions in CI.** A pipeline that creates a deployment on each run downloads
   the region on each run.
