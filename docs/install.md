@@ -135,6 +135,7 @@ The metrics are listed on [Metrics](operations/metrics.md).
 | `v0.5.0` | The probes are configurable in `spec.serving.probes`. The default startup window drops from 40 to 15 minutes, and the default progress deadline from 45 to 20 minutes ([Give pods more time to start](tasks/slow-start.md)). |
 | `v0.5.0` | The upstream check asks a date again after a timeout, a network error, a 5xx or a 429, up to 3 attempts. Before, the first such answer failed the check. |
 | `v0.5.1` | A VolumeSnapshot error is waited on for up to 2 hours before the build fails. Before, the first error failed the build. |
+| From the next release (on `main` now) | `spec.upgrade.schedule` accepts only schedules that fire at most once a month: one day of the month and `*` for the weekday, or `@monthly` / `@yearly` ([Schedule upgrades](tasks/scheduled-upgrades.md)). Each new date is a full download of the region, and Geofabrik blocks addresses that download too much. A daily or weekly schedule already saved keeps working and keeps firing at its old rate until someone edits it; from then on only a monthly schedule is accepted. Other edits to the deployment, and status and scale writes, are not blocked by it (checked on Kubernetes 1.30 to 1.36). Change it to a monthly one when you upgrade. |
 
 ### Upgrading to `v0.5.0`
 

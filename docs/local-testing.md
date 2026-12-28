@@ -284,10 +284,11 @@ kubectl --context kind-<name> apply -f config/samples/osrm_v1alpha1_osrmdeployme
 # sourceDate: a first-of-month date from https://download.geofabrik.de/europe/monaco.html
 kubectl --context kind-<name> get osrmdeployments -w    # wait for READY=True, DATASETUPTODATE=True
 
-# unpin and schedule one check two minutes from now: a single minute and hour, in UTC
+# unpin and schedule one check two minutes from now: a single minute, hour and day of the month
+# (today), in UTC; the weekday stays *
 kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type json -p '[
   {"op":"remove","path":"/spec/dataset/sourceDate"},
-  {"op":"add","path":"/spec/upgrade","value":{"schedule":"<MM> <HH> * * *"}}]'
+  {"op":"add","path":"/spec/upgrade","value":{"schedule":"<MM> <HH> <DD> * *"}}]'
 kubectl --context kind-<name> get osrmdeployments -o wide -w
 ```
 
@@ -297,7 +298,7 @@ Expect, in order:
    `SERVING` unchanged. No request is sent: unpinning seeds the served date.
 2. At the slot: a second `OSRMDataset` for the newest date appears; `DATASETUPTODATE=False`
    (`BuildingDataset`) while the old one keeps serving; `status.upgrade.sourceDate` is the new
-   date; `NEXTCHECK` moved to the next day.
+   date; `NEXTCHECK` moved to the next month that has that day.
 3. Then the swap from section 4b: `RollingOut`, `SERVING` flips, the old dataset is kept for
    rollback (deleted with `spec.history.limit: 0`).
 4. Pin again (`patch ... {"spec":{"dataset":{"sourceDate":"<YYMMDD>"}}}`): `TRACKING=Pinned`,
@@ -305,7 +306,8 @@ Expect, in order:
 
 Other cases worth one apply each:
 
-- `schedule: "0,30 3 * * *"`, `"@hourly"`, or `timeZone: Nope/Zone` are rejected at apply time.
+- `schedule: "0,30 3 * * *"`, `"@hourly"`, a daily `"0 3 * * *"` or `"@daily"`, a weekly `"0 3 * * 1"`,
+  or `timeZone: Nope/Zone` are rejected at apply time.
 - No `spec.upgrade` and no `sourceDate`: one resolution at creation, then frozen. No
   `UpstreamTracking` condition, no further requests.
 - A frozen deployment whose resolved date fails to build never re-resolves: pin a date that

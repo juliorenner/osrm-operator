@@ -19,7 +19,7 @@
 
 - **`spec.dataset.sourceDate` becomes optional.** Set means pinned, as today. Unset means the
   controller tracks the newest upstream date.
-- **`spec.upgrade`** is a new optional group: `schedule` (cron, at most once a day) and an optional
+- **`spec.upgrade`** is a new optional group: `schedule` (cron, at most once a day; at most once a month since the [Amendment](#amendment-2026-12-28-a-schedule-fires-at-most-once-a-month)) and an optional
   IANA `timeZone`. It is a fourth edit class: editing it never rebuilds or swaps.
 - **Data moves only on a tick.** On each slot the controller asks Geofabrik for the newest dated
   extract. If it is newer than the date being served, it builds it and runs the safe swap from
@@ -45,6 +45,7 @@
 - [Impact on proposal 0003 and the ADRs](#impact-on-proposal-0003-and-the-adrs)
 - [Open questions and future work](#open-questions-and-future-work)
 - [Verification record](#verification-record)
+- [Amendment (2026-12-28): a schedule fires at most once a month](#amendment-2026-12-28-a-schedule-fires-at-most-once-a-month)
 
 ---
 
@@ -119,7 +120,7 @@ one case CEL cannot see: a schedule with no next slot within five years, such as
 | Field | Rule | Rejected examples | Accepted examples |
 | --- | --- | --- | --- |
 | `spec.dataset.sourceDate` | optional; pattern `^[0-9]{6}$` unchanged | `26091` | unset, `260911` |
-| `spec.upgrade.schedule` | required in the group; five fields with a **single number** for minute and hour, full syntax for day, month, weekday; or `@daily`, `@weekly`, `@monthly`, `@yearly`; max 128 chars | `0,30 3 * * *`, `0 */6 * * *`, `0 3 */0 * *`, `* 3 * * *`, `@hourly`, `@every 2h`, `TZ=UTC 0 3 * * *`, `61 3 * * *` | `0 3 * * *`, `30 2 * * 1`, `0 3 1 * *`, `@daily` |
+| `spec.upgrade.schedule` | (amended, see [Amendment](#amendment-2026-12-28-a-schedule-fires-at-most-once-a-month)) required in the group; five fields with a **single number** for minute and hour, full syntax for day, month, weekday; or `@daily`, `@weekly`, `@monthly`, `@yearly`; max 128 chars | `0,30 3 * * *`, `0 */6 * * *`, `0 3 */0 * *`, `* 3 * * *`, `@hourly`, `@every 2h`, `TZ=UTC 0 3 * * *`, `61 3 * * *` | `0 3 * * *`, `30 2 * * 1`, `0 3 1 * *`, `@daily` |
 | `spec.upgrade.timeZone` | optional; max 64 chars; shape pattern that excludes offsets; a CEL rule rejects `Local`; CEL `timestamp('2020-01-01T00:00:00Z').getHours(self.timeZone) >= 0`, which the API server evaluates against its own zone database | `Nope/Zone`, `Local`, `+05:00` | `UTC`, `Europe/Berlin`, `America/Vancouver` |
 | `status.upgrade.sourceDate` | pattern `^[0-9]{6}$` | | |
 
@@ -454,3 +455,49 @@ most recent missed slot, and requeues with `Next − now + 100 ms`.
 
 **Manager image**: `gcr.io/distroless/static:nonroot` ships CA roots and a zone database, so
 outbound HTTPS and `time.LoadLocation` work in-cluster.
+
+## Amendment (2026-12-28): a schedule fires at most once a month
+
+**Why.** Each newer date a check finds is a build, and each build downloads the whole region
+extract. Geofabrik publishes about one date a day, so a daily schedule downloads the whole region
+about every day: tens of GB for a continent. Geofabrik blocks addresses that download too much and
+asks that tools do not make this easy. The limit is fixed and enforced at admission. Loosening it
+later (for example twice a month) breaks nobody.
+
+**Why a month, not 15 days.** Cron cannot keep two slots 15 days apart. February has 28 or 29 days,
+`*/15` fires on the 1st, 16th and 31st (the 31st to the 1st is one day), and any weekday value fires
+weekly. One day of the month is the simplest rule cron can hold.
+
+The validation table above changes in one row:
+
+| Field | Was | Now |
+| --- | --- | --- |
+| `spec.upgrade.schedule` | single number for minute and hour; full syntax for day, month, weekday; `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually` | single number for minute, hour **and day of the month**; full syntax for month; weekday `*` only; `@monthly`, `@yearly`, `@annually` only |
+| rejected examples | `0,30 3 * * *`, `@hourly`, `61 3 * * *`, ... | the same, plus `0 3 * * *`, `@daily`, `@midnight`, `@weekly`, `0 3 */15 * *`, `0 3 1,16 * *`, `0 3 1-5 * *`, `0 3 * * 1`, `0 3 1 * mon` |
+| accepted examples | `0 3 * * *`, `30 2 * * 1`, `0 3 1 * *`, `@daily` | `0 3 1 * *`, `30 2 15 * *`, `0 3 1 jan,jul *`, `@monthly`, `@yearly` |
+
+- **Days 29 to 31 are accepted.** The cron library skips a month that lacks the day: `0 3 31 * *`
+  fires on 31 January, then 31 March. A day no month has, such as `0 3 30 2 *`, has no slot within
+  five years and reports `InvalidSchedule`, as before. That stays the one case CEL cannot see.
+- **The rule is the field's pattern, not a CEL rule.** A CEL rule gives a readable message, but
+  Kubernetes 1.30 to 1.32 apply it to status writes of an object saved under the old rule, so the
+  controller could no longer write status there. The pattern does not have that problem. A rejected
+  schedule shows the pattern itself; the user docs spell the rule out.
+- **A stored daily or weekly schedule keeps working.** The API server ratchets the pattern: writes
+  that leave the schedule unchanged pass, a new schedule must be monthly. The controller still parses
+  the old value and keeps firing at its old rate until someone edits it.
+
+Verified on envtest (Kubernetes 1.30.3, 1.31.0, 1.32.0, 1.33.0, 1.34.1, 1.36.2) with the old CRD
+installed, a deployment created with `0 3 * * *`, then the new CRD applied:
+
+| Write on the stored object | Result, every version |
+| --- | --- |
+| status patch (merge patch on the status subresource, as the controller does it) | accepted |
+| scale subresource write | accepted |
+| `spec.serving.replicas` edit | accepted |
+| `spec.upgrade.timeZone` edit, schedule unchanged | accepted |
+| schedule changed to `0 3 1 * *`, or `spec.upgrade` removed | accepted |
+| schedule changed to another daily value | rejected |
+
+The same check with a CEL rule instead of the pattern rejected the status patch on 1.30.3, 1.31.0
+and 1.32.0, and accepted it from 1.33.0.
