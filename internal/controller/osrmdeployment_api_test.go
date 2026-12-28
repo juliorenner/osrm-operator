@@ -388,14 +388,20 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
 		})
 
-		It("should accept a tracking resource: no sourceDate, a daily schedule, with or without a time zone", func() {
+		It("should accept a tracking resource: no sourceDate, a monthly schedule, with or without a time zone", func() {
 			for i, upgrade := range []osrmv1alpha1.UpgradeSpec{
-				{Schedule: "0 3 * * *"},
-				{Schedule: "30 2 * * 1", TimeZone: "UTC"},
-				{Schedule: "0 3 1 * *", TimeZone: "Europe/Berlin"},
-				{Schedule: "5 23 1-15/2 jan-jun mon,wed", TimeZone: "America/Vancouver"},
-				{Schedule: "@daily"},
-				{Schedule: "@weekly"},
+				{Schedule: "0 3 1 * *"},
+				{Schedule: "30 2 15 * *", TimeZone: "UTC"},
+				{Schedule: "0 3 1 jan,jul *", TimeZone: "Europe/Berlin"},
+				{Schedule: "5 23 28 jan-jun/2 *", TimeZone: "America/Vancouver"},
+				// A day some months lack fires only in the months that have it.
+				{Schedule: "0 3 29 * *"},
+				{Schedule: "0 3 30 * *"},
+				{Schedule: "0 3 31 * *"},
+				{Schedule: "@monthly"},
+				{Schedule: "@yearly"},
+				{Schedule: "@annually"},
+				{Schedule: "@MONTHLY"},
 			} {
 				deployment := newDeployment(fmt.Sprintf("tracking-%d", i))
 				deployment.Spec.Dataset.SourceDate = ""
@@ -405,10 +411,16 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			}
 		})
 
-		It("should reject a schedule that is malformed or fires more than once a day", func() {
+		It("should reject a schedule that is malformed or fires more than once a month", func() {
 			for i, schedule := range []string{
+				// Malformed, or more than once a day.
 				"", "0 3 * *", "61 3 * * *", "0 24 * * *", "0,30 3 * * *", "0 */6 * * *",
-				"* 3 * * *", "0 3 */0 * *", "@hourly", "@every 2h", "TZ=UTC 0 3 * * *",
+				"* 3 * * *", "0 3 */0 * *", "*/5 * * * *", "@hourly", "@every 2h", "TZ=UTC 0 3 1 * *",
+				// More than once a month.
+				"0 3 * * *", "@daily", "@midnight", "@weekly", "0 3 */15 * *", "0 3 1,16 * *",
+				"0 3 1-5 * *", "0 3 ? * *", "0 3 * * 1", "0 3 1 * mon", "0 3 1 * 1", "0 3 1 * ?",
+				// Not a day of the month.
+				"0 3 0 * *", "0 3 32 * *",
 			} {
 				deployment := newDeployment(fmt.Sprintf("bad-schedule-%d", i))
 				deployment.Spec.Upgrade = &osrmv1alpha1.UpgradeSpec{Schedule: schedule}
@@ -425,7 +437,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				{"+05:00", "spec.upgrade.timeZone"},
 			} {
 				deployment := newDeployment(fmt.Sprintf("bad-zone-%d", i))
-				deployment.Spec.Upgrade = &osrmv1alpha1.UpgradeSpec{Schedule: "0 3 * * *", TimeZone: tc.zone}
+				deployment.Spec.Upgrade = &osrmv1alpha1.UpgradeSpec{Schedule: "0 3 1 * *", TimeZone: tc.zone}
 				err := k8sClient.Create(ctx, deployment)
 				Expect(err).To(HaveOccurred(), tc.zone)
 				Expect(err.Error()).To(ContainSubstring(tc.message), tc.zone)
