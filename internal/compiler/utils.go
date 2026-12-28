@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/juliorenner/osrm-operator/api/v1alpha1"
 )
@@ -91,6 +92,11 @@ const (
 	// attribution accepts this reason or a bare oomKilledExitCode: cgroup-v1 nodes
 	// and some runtimes report reason "Error" with exit code 137 for the same kill.
 	oomKilledTerminationReason = "OOMKilled"
+
+	// downloadProgressInterval is how often the download script logs how far the .pbf
+	// download is. A continent takes an hour or more, and curl -s prints nothing until
+	// it ends, so without these lines a running download looks stuck.
+	downloadProgressInterval = time.Minute
 )
 
 func GetCompileJobName(datasetName string) string {
@@ -121,13 +127,13 @@ func GetOSRMImage(version string) string {
 // partial one instead of fetching it again from the start: a continent is tens of GB,
 // and the extract server asks clients not to download the same large files again.
 func buildDownloadScript() string {
-	return renderDownloadScript(dataMountPath, GeofabrikBaseURL)
+	return renderDownloadScript(dataMountPath, GeofabrikBaseURL, downloadProgressInterval)
 }
 
-// renderDownloadScript is buildDownloadScript with the data directory and the
-// download server as parameters, so a test can run the real script against a local
-// server in a temporary directory.
-func renderDownloadScript(dataDir, baseURL string) string {
+// renderDownloadScript is buildDownloadScript with the data directory, the download
+// server and the progress interval as parameters, so a test can run the real script
+// against a local server in a temporary directory without waiting a minute per line.
+func renderDownloadScript(dataDir, baseURL string, progressInterval time.Duration) string {
 	return fmt.Sprintf(`set -eu
 cd %[1]s
 
@@ -138,6 +144,55 @@ BASENAME="${%[2]s##*/}-${%[3]s}"
 PBF="${BASENAME}.osm.pbf"
 
 fail() { echo "$*" >&2; exit 1; }
+
+# progress_line prints how much of the .pbf is on the volume, the whole file on a
+# resume. ls -ln reads the size without reading the file.
+progress_line() {
+  ls -ln "${PBF}" | awk -v name="${PBF}" '
+    function human(bytes) {
+      if (bytes >= 1e9) return sprintf("%%.1f GB", bytes / 1e9)
+      if (bytes >= 1e6) return sprintf("%%.1f MB", bytes / 1e6)
+      return sprintf("%%.0f KB", bytes / 1e3)
+    }
+    { printf "downloading %%s: %%s\n", name, human($5) }'
+}
+
+# report_progress prints a progress line every interval until it is stopped, or until
+# the script's shell ($$) is gone, whatever ended it. It runs without set -e and with
+# its errors discarded: a line it cannot print is skipped, never a failure. The sleep
+# runs in the background so the TERM trap can stop it. A TERM that lands before the
+# trap knows the new sleep leaves that sleep behind, so the sleep holds none of the
+# container's output and ends by itself.
+report_progress() {
+  set +e
+  nap=""
+  trap 'kill "$nap"; exit 0' TERM
+  while :; do
+    sleep %[6]d </dev/null >/dev/null 2>&1 &
+    nap=$!
+    wait "$nap"
+    kill -0 "$$" || exit 0
+    progress_line
+  done
+}
+
+reporter=""
+start_progress() {
+  report_progress 2>/dev/null &
+  reporter=$!
+}
+
+# stop_progress runs after every .pbf fetch and again on exit, because fetch exits by
+# itself on a 404. It cannot fail: a failing command in the EXIT trap would replace
+# the script's exit code.
+stop_progress() {
+  if [ -n "$reporter" ]; then
+    kill "$reporter" 2>/dev/null || true
+    wait "$reporter" 2>/dev/null || true
+    reporter=""
+  fi
+}
+trap stop_progress EXIT
 
 # fetch URL FILE [CURL_FLAGS...] leaves the HTTP status in code (000: no answer) and
 # curl's exit code in curl_exit. --fail keeps an HTTP error page out of FILE, which may
@@ -151,6 +206,15 @@ fetch() {
     exit %[5]d
   fi
   return "$curl_exit"
+}
+
+# fetch_pbf [CURL_FLAGS...] is fetch for the extract, with progress lines while it runs.
+fetch_pbf() {
+  start_progress
+  pbf_exit=0
+  fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf" "${PBF}" "$@" || pbf_exit=$?
+  stop_progress
+  return "$pbf_exit"
 }
 
 # The checksum first: it is small, and it decides whether a .pbf on the volume is usable.
@@ -173,7 +237,7 @@ if [ -f "${PBF}" ]; then
   echo "resuming ${PBF} from an earlier attempt"
   # curl takes HTTP 416 (the file is already full length) as success, so the checksum
   # decides.
-  if fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf" "${PBF}" -C - && md5sum -c "${PBF}.md5"; then
+  if fetch_pbf -C - && md5sum -c "${PBF}.md5"; then
     exit 0
   fi
   # Resuming cannot work when the resumed file fails the checksum (curl exit 0), the
@@ -188,10 +252,16 @@ if [ -f "${PBF}" ]; then
   rm -f "${PBF}"
 fi
 
-fetch "%[4]s/${%[2]s}/${BASENAME}.osm.pbf" "${PBF}" ||
+fetch_pbf ||
   fail "could not fetch $url (curl exit $curl_exit, HTTP $code)"
 md5sum -c "${PBF}.md5"
-`, dataDir, envRegion, envSourceDate, baseURL, sourceNotFoundExitCode)
+`, dataDir, envRegion, envSourceDate, baseURL, sourceNotFoundExitCode, sleepSeconds(progressInterval))
+}
+
+// sleepSeconds is the interval in whole seconds for sh's sleep, at least one: sleep 0
+// would make the progress reporter a busy loop.
+func sleepSeconds(interval time.Duration) int {
+	return max(1, int(interval/time.Second))
 }
 
 // buildCompileScript returns the POSIX sh script run by the main compile container.
