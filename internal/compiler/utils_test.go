@@ -481,7 +481,7 @@ func TestDownloadScriptSucceedsWithAnUnwritableEntryBesideTheExtract(t *testing.
 func TestDownloadScriptSleepsAtLeastOneSecondBetweenLines(t *testing.T) {
 	script := renderDownloadScript("/data", "http://example.invalid", 100*time.Millisecond)
 
-	if !strings.Contains(script, "sleep 1 &") {
+	if !strings.Contains(script, "sleep 1 </dev/null >/dev/null 2>&1 &") {
 		t.Errorf("the script does not sleep 1 s between progress lines for a 100 ms interval:\n%s", script)
 	}
 }

@@ -33,9 +33,9 @@ and the message relays the dataset's reason.
     kubectl logs job/<dataset>-compile -c compile    # osrm-extract and the next steps
     ```
 
-    From the next release (on `main` now), the `download` log shows how much has arrived once a
-    minute while the extract downloads, such as `downloading africa-261226.osm.pbf: 3.8 GB`, so a
-    slow download does not look stuck. A download shorter than a minute shows no such line.
+    The `download` log shows how much has arrived once a minute while the extract downloads, such
+    as `downloading africa-261226.osm.pbf: 3.8 GB`, so a slow download does not look stuck. A
+    download shorter than a minute shows no such line.
 
     After that hour, the Job itself stays for 7 days: `kubectl describe job <dataset>-compile`.
 

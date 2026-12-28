@@ -160,14 +160,15 @@ progress_line() {
 # report_progress prints a progress line every interval until it is stopped, or until
 # the script's shell ($$) is gone, whatever ended it. It runs without set -e and with
 # its errors discarded: a line it cannot print is skipped, never a failure. The sleep
-# runs in the background so the TERM trap stops it too; a sleep left behind would hold
-# the container's output open.
+# runs in the background so the TERM trap can stop it. A TERM that lands before the
+# trap knows the new sleep leaves that sleep behind, so the sleep holds none of the
+# container's output and ends by itself.
 report_progress() {
   set +e
   nap=""
   trap 'kill "$nap"; exit 0' TERM
   while :; do
-    sleep %[6]d &
+    sleep %[6]d </dev/null >/dev/null 2>&1 &
     nap=$!
     wait "$nap"
     kill -0 "$$" || exit 0
