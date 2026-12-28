@@ -16,7 +16,7 @@ spec:
     backendVersion: v6.0.0
     # no sourceDate: follow upstream
   upgrade:
-    schedule: "0 3 * * *"        # every day at 03:00
+    schedule: "0 3 1,15 * *"     # 03:00 on the 1st and the 15th
     timeZone: Europe/Berlin      # default UTC
 ```
 
@@ -106,3 +106,6 @@ rollback should last, for example `for: 7d`.
 - A check only looks at the last 10 dates, and Geofabrik keeps daily extracts for about a week.
 - A daily schedule on a large region means a daily long build. Choose the schedule with the build
   time in mind.
+- Each new date is a full download of the region, and Geofabrik publishes about one a day. A daily
+  schedule downloads the whole region about every day. See
+  [Download responsibly](../operations/download-responsibly.md).

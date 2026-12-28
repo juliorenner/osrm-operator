@@ -154,4 +154,7 @@ Then go on with step 5. To remove it, see [Install](install.md#remove-everything
 
 - Start with a small region on Kind. A large region needs much more memory to compile than a
   Kind node has.
+- Each build downloads the whole region from Geofabrik. Read
+  [Download responsibly](operations/download-responsibly.md) before you build large regions or
+  schedule upgrades.
 - To install on a real cluster, see [Install](install.md).

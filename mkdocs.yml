@@ -95,6 +95,7 @@ nav:
       - Conditions and status: operations/conditions.md
       - Metrics: operations/metrics.md
       - Measured results: operations/measured-results.md
+      - Download responsibly: operations/download-responsibly.md
       - Troubleshooting: operations/troubleshooting.md
   - Reference:
       - API reference: reference/api.md

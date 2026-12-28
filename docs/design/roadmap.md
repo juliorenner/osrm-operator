@@ -22,6 +22,7 @@ The project is alpha. The API may still change between releases.
 | Automatic rollback once those checks exist. | [Proposal 0008](../proposals/0008-dataset-history-rollback.md#open-questions-and-future-work) |
 | Pinning a dataset by name, and pinning the engine image by digest. | [Proposal 0003](../proposals/0003-osrmdeployment-api.md#open-questions) |
 | Traffic and weight updates on MLD datasets without a full rebuild. | [Proposal 0004](../proposals/0004-load-modes-and-algorithm.md#open-questions-and-future-work) |
+| Fetching only the changes since the last build, instead of the whole extract. | [Download responsibly](../operations/download-responsibly.md) |
 | Recording the compiled size of a dataset, to size requests from it. | [Proposal 0006](../proposals/0006-production-config-surface.md#open-questions-and-future-work) |
 
 ## Upgrades and swaps

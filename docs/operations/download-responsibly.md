@@ -1,0 +1,55 @@
+# Download responsibly
+
+The operator downloads map extracts from [download.geofabrik.de](https://download.geofabrik.de/), a
+free service run by Geofabrik. In the post
+[Download responsibly!](https://blog.geofabrik.de/index.php/2025/09/10/download-responsibly/)
+they ask users not to download the same large files again and again. Geofabrik blocks addresses
+that download too much. The block is automatic, and it comes back if the volume comes back. It hits
+everyone behind the same address, not only the operator. Geofabrik publishes no exact limit. While
+this operator was tested, a cluster was blocked after it downloaded more than 160 GB in a few days.
+
+## When the operator downloads
+
+| Action | Request to Geofabrik |
+| --- | --- |
+| A dataset build | One `.pbf` of the whole region, plus its small `.md5`. The `download` init container of the compile Job fetches them. |
+| A retried build pod | In `v0.5.1` and earlier, the whole `.pbf` again. From the next release (on `main` now), it keeps a `.pbf` that matches its checksum and resumes a partial one. |
+| An upstream check ([scheduled upgrades](../tasks/scheduled-upgrades.md)) | Small `HEAD` requests for up to 10 dated file names. A build, and so a full download, follows only when a newer date exists. |
+| Starting, restarting or scaling serving pods | None. Each pod restores the compiled data from a VolumeSnapshot. |
+| A rollback to a kept dataset, scale to zero and back | None. The kept snapshot is used. |
+
+Every new dataset is a full download. That includes:
+
+- a new `OSRMDeployment`, or one deleted and created again;
+- an edit of `sourceDate`, `backendVersion`, `algorithm` or `job` (raising the build memory after an
+  OOM kill downloads the region again);
+- each new date a schedule finds;
+- the same region built in several namespaces or clusters.
+
+The operator does not fetch only the changes since the last build. Each build downloads the whole
+extract.
+
+## What to do
+
+- **Schedule in weeks, not days, for a large region.** Geofabrik publishes new extracts about every
+  day, so a daily schedule downloads the whole region about every day. Twice a month
+  (`"0 3 1,15 * *"`) or monthly (`"0 3 1 * *"`) is enough for most uses.
+- **Test with a small region,** such as `europe/monaco`.
+- **Do not build large regions in CI.** A pipeline that creates a deployment on each run downloads
+  the region on each run.
+- **Keep a built dataset.** Scale to zero ([Scale to zero](../tasks/scale-to-zero.md)) instead of
+  deleting and building again.
+- **Build each region and date once where you can,** not once per namespace or cluster.
+- **Size the build before a large region,** so an OOM kill and a `job` edit do not cost a second
+  download. See [Measured results](measured-results.md#region-sizes-and-build).
+- **Expect a block** if you repeat large downloads.
+
+## If you are blocked
+
+- Connections to every address of `download.geofabrik.de` are refused.
+- A build fails at the `download` step after its retries, with reason `CompileJobFailed`.
+  `kubectl logs job/<dataset>-compile -c download` shows the refused connection.
+- An upstream check fails with `UpstreamCheckFailed`.
+- Pods that already serve keep serving. Nothing is downloaded at serving time.
+
+Reduce the download volume first. Then, if the block stays, contact Geofabrik.

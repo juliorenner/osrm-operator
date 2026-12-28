@@ -41,7 +41,7 @@ spec:
   # once a day (single minute and hour values); timeZone is an IANA name, default
   # UTC. Editing this block never rebuilds or swaps by itself.
   # upgrade:
-  #   schedule: "0 3 * * *"
+  #   schedule: "0 3 1,15 * *"
   #   timeZone: America/Vancouver
   # How many previously served datasets to keep for rollback (default 1, 0..3).
   # Each kept one holds a snapshot of the compiled data. To roll back, set
