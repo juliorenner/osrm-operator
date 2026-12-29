@@ -283,22 +283,13 @@ type ServingSpec struct {
 	// +optional
 	LoadMode string `json:"loadMode,omitempty"`
 
-	// ExtraArgs are additional osrm-routed command-line arguments, passed
-	// through as given (for example ["--max-table-size", "8000"] to raise the
-	// default cap of 100 coordinates per table request). They are placed
-	// before the arguments the operator sets itself, and the flags the
-	// operator owns are rejected: the algorithm and load mode come from the
-	// dataset and loadMode, shared memory is not supported, and the port,
-	// bind address and dataset path are what the Service and probes rely on.
-	// Serving config, like loadMode: an edit rolls the serving Deployment in
-	// place. An argument osrm-routed rejects leaves the new pod crash-looping
-	// while the old pods keep serving; the cause is on the serving
-	// Deployment's Progressing condition.
-	// +kubebuilder:validation:MaxItems=32
-	// +kubebuilder:validation:items:MaxLength=256
-	// +kubebuilder:validation:XValidation:rule="self.all(a, !(a in ['--algorithm', '-a', '--mmap', '-m', '--memory_file', '--shared-memory', '-s', '--dataset-name', '--port', '-p', '--ip', '-i', '--trial', '-t', '--help', '-h', '--version', '-v']) && !a.startsWith('--algorithm=') && !a.startsWith('--mmap=') && !a.startsWith('--memory_file=') && !a.startsWith('--shared-memory=') && !a.startsWith('--dataset-name=') && !a.startsWith('--port=') && !a.startsWith('--ip=') && !a.startsWith('--trial=') && !a.endsWith('.osrm'))",message="extraArgs must not set an argument the operator owns (algorithm, mmap/memory_file, shared-memory, dataset-name, port, ip, trial, help, version) or a dataset path"
+	// Args holds what the operator passes to osrm-routed as arguments: the
+	// thread count (threads), the table size (maxTableSize), and any flag
+	// this API does not model (extra). Serving config,
+	// like loadMode: an edit rolls the serving Deployment in place, never a
+	// rebuild or dataset swap.
 	// +optional
-	ExtraArgs []string `json:"extraArgs,omitempty"`
+	Args ServingArgsSpec `json:"args,omitempty"`
 
 	// Probes tunes the health checks of the serving pods. Every field is
 	// optional, and an unset field keeps its default.
@@ -368,6 +359,74 @@ type ServingProbeSpec struct {
 	// +kubebuilder:validation:Maximum=43200
 	// +optional
 	FailureThreshold *int32 `json:"failureThreshold,omitempty"`
+}
+
+// ServingArgsSpec holds the osrm-routed arguments of the serving pods.
+type ServingArgsSpec struct {
+	// Threads is how many threads osrm-routed runs to answer requests. When
+	// unset and spec.serving.resources.limits.cpu is above zero, it is twice
+	// the CPU limit, rounded up, and at least 4. When unset and there is no
+	// CPU limit above zero, no thread count is passed, and osrm-routed runs
+	// one thread per CPU of the node: that count ignores the pod's share of
+	// the node and changes with the node type. More threads than CPUs add
+	// concurrency, not throughput: a short request or a health check does not
+	// wait behind a long one. Each thread costs some memory. A CPU limit that the namespace
+	// adds by default, and not this spec, is not seen here, so no thread count
+	// is passed: set threads yourself in that case.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Threads *int32 `json:"threads,omitempty"`
+
+	// MaxTableSize is the most coordinates one table request may carry. When
+	// unset, osrm-routed keeps its own default of 100 and answers a larger
+	// request with TooBig. A larger table takes more time and memory to
+	// answer.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxTableSize *int32 `json:"maxTableSize,omitempty"`
+
+	// Extra are osrm-routed flags this API does not model, passed in order,
+	// before the flags the operator sets. Each entry is one flag: its long
+	// name without the leading dashes, and an optional value. For example
+	// {name: max-matching-size, value: "1000"} raises the default cap of 100
+	// coordinates per match request. osrm-routed reads the start of a flag
+	// name as that flag, so a name osrm-routed would read as a flag the
+	// operator sets or relies on is rejected too. A flag that takes several values
+	// takes one entry per value; any other flag given twice stops the new pod
+	// from starting. A flag osrm-routed rejects leaves the new pod
+	// crash-looping while the old pods keep serving; the cause is in the new
+	// pod's log.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=atomic
+	// +optional
+	Extra []ServingExtraArg `json:"extra,omitempty"`
+}
+
+// ServingExtraArg is one osrm-routed flag, passed as --name=value, or as
+// --name when it has no value.
+// +kubebuilder:validation:XValidation:rule="!'threads'.startsWith(self.name)",message="name must not be threads or the start of it: set spec.serving.args.threads instead"
+// +kubebuilder:validation:XValidation:rule="!(self.name.startsWith('max-ta') && 'max-table-size'.startsWith(self.name))",message="name must not be max-table-size or a start of it from max-ta on: set spec.serving.args.maxTableSize instead"
+// +kubebuilder:validation:XValidation:rule="!'algorithm'.startsWith(self.name)",message="name must not be algorithm or the start of it: the algorithm comes from the dataset, set spec.dataset.algorithm"
+// +kubebuilder:validation:XValidation:rule="!['mmap', 'memory_file'].exists(f, f.startsWith(self.name))",message="name must not be mmap, or the start of mmap or of its old name memory_file: set spec.serving.loadMode"
+// +kubebuilder:validation:XValidation:rule="!['shared-memory', 'dataset-name'].exists(f, f.startsWith(self.name))",message="name must not be shared-memory or dataset-name or the start of either: each serving pod loads its own copy of the dataset"
+// +kubebuilder:validation:XValidation:rule="!['port', 'ip'].exists(f, f.startsWith(self.name))",message="name must not be port or ip or the start of either: the Service and the probes rely on their defaults"
+// +kubebuilder:validation:XValidation:rule="!'base'.startsWith(self.name)",message="name must not be base or the start of it: the operator sets the dataset path"
+// +kubebuilder:validation:XValidation:rule="!['trial', 'help', 'version'].exists(f, f.startsWith(self.name))",message="name must not be trial, help or version or the start of one: they stop osrm-routed before it serves"
+type ServingExtraArg struct {
+	// Name is the flag's long name without the leading dashes, for example
+	// max-matching-size: lowercase letters, digits and dashes, starting with a
+	// letter.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]*$`
+	// +required
+	Name string `json:"name"`
+
+	// Value is the flag's value. Leave it unset for a flag that takes none.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	Value string `json:"value,omitempty"`
 }
 
 // UpgradeSpec opts the deployment in to scheduled upstream checks. On each

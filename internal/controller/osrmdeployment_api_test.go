@@ -338,30 +338,207 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
 		})
 
-		It("should reject extraArgs that set an operator-owned flag or a dataset path", func() {
-			for _, args := range [][]string{
-				{"--algorithm=mld"}, {"-a", "mld"}, {"--mmap=true"}, {"-p", "8080"}, {"--port=8080"},
-				{"--shared-memory"}, {"/data/other.osrm"}, {"--trial"},
+		It("should reject an extra flag the operator sets or relies on, or the start of one", func() {
+			// osrm-routed reads the start of a flag name as that flag, so
+			// "thread" and "algo" are rejected like the full names. Each managed
+			// name is listed whole and by a start of it. memory_file has no
+			// whole-name row: its underscore fails the name pattern first.
+			const (
+				useThreads    = "set spec.serving.args.threads instead"
+				useTableSize  = "set spec.serving.args.maxTableSize instead"
+				useAlgorithm  = "set spec.dataset.algorithm"
+				useLoadMode   = "set spec.serving.loadMode"
+				ownCopy       = "each serving pod loads its own copy of the dataset"
+				keepDefaults  = "the Service and the probes rely on their defaults"
+				operatorsPath = "the operator sets the dataset path"
+				stopsOSRM     = "they stop osrm-routed before it serves"
+			)
+			for _, tc := range []struct{ name, message string }{
+				{"threads", useThreads},
+				{"thread", useThreads},
+				{"t", useThreads},
+				// The other limit flags share "max-" and "max-t", so only a start
+				// from "max-ta" on reads as max-table-size alone.
+				{"max-table-size", useTableSize},
+				{"max-table", useTableSize},
+				{"max-ta", useTableSize},
+				{"algorithm", useAlgorithm},
+				{"algo", useAlgorithm},
+				{"mmap", useLoadMode},
+				{"mm", useLoadMode},
+				{"memory", useLoadMode},
+				{"shared-memory", ownCopy},
+				{"shared", ownCopy},
+				{"dataset-name", ownCopy},
+				{"dataset", ownCopy},
+				{"port", keepDefaults},
+				{"po", keepDefaults},
+				{"ip", keepDefaults},
+				{"i", keepDefaults},
+				{"base", operatorsPath},
+				{"ba", operatorsPath},
+				{"trial", stopsOSRM},
+				{"tri", stopsOSRM},
+				{"help", stopsOSRM},
+				{"he", stopsOSRM},
+				{"version", stopsOSRM},
+				{"vers", stopsOSRM},
 			} {
-				deployment := newDeployment("bad-extra-args")
-				deployment.Spec.Serving.ExtraArgs = args
+				deployment := newDeployment("managed-extra-arg")
+				deployment.Spec.Serving.Args.Extra = []osrmv1alpha1.ServingExtraArg{{Name: tc.name, Value: "1"}}
 				err := k8sClient.Create(ctx, deployment)
-				Expect(err).To(HaveOccurred(), "extraArgs %v should be rejected", args)
-				Expect(err.Error()).To(ContainSubstring("extraArgs must not set an argument the operator owns"))
+				Expect(err).To(HaveOccurred(), "extra name %q should be rejected", tc.name)
+				Expect(err.Error()).To(ContainSubstring(tc.message), tc.name)
 			}
 		})
 
-		It("should accept and round-trip pass-through extraArgs", func() {
-			deployment := newDeployment("extra-args")
-			deployment.Spec.Serving.ExtraArgs = []string{"--max-table-size", "8000", "--threads", "4"}
+		It("should reject a malformed extra flag", func() {
+			tooMany := make([]osrmv1alpha1.ServingExtraArg, 33)
+			for i := range tooMany {
+				tooMany[i] = osrmv1alpha1.ServingExtraArg{Name: fmt.Sprintf("max-matching-size-%d", i)}
+			}
+			const (
+				namePath    = "spec.serving.args.extra[0].name"
+				valuePath   = "spec.serving.args.extra[0].value"
+				namePattern = "should match '^[a-z][a-z0-9-]*$'"
+			)
+			for _, tc := range []struct {
+				name     string
+				extra    []osrmv1alpha1.ServingExtraArg
+				messages []string
+			}{
+				{"dashes in the name", []osrmv1alpha1.ServingExtraArg{{Name: "--max-table-size", Value: "8000"}},
+					[]string{namePath, namePattern}},
+				{"an underscore", []osrmv1alpha1.ServingExtraArg{{Name: "max_table_size"}}, []string{namePath, namePattern}},
+				{"memory_file, whose underscore fails the pattern", []osrmv1alpha1.ServingExtraArg{{Name: "memory_file"}},
+					[]string{namePath, namePattern}},
+				{"an upper-case letter", []osrmv1alpha1.ServingExtraArg{{Name: "Max-table-size"}}, []string{namePath, namePattern}},
+				{"a leading digit", []osrmv1alpha1.ServingExtraArg{{Name: "1max"}}, []string{namePath, namePattern}},
+				{"a name over 64 characters", []osrmv1alpha1.ServingExtraArg{{Name: "m" + strings.Repeat("a", 64)}},
+					[]string{namePath, "Too long"}},
+				{"a value over 256 characters",
+					[]osrmv1alpha1.ServingExtraArg{{Name: "max-matching-size", Value: strings.Repeat("9", 257)}},
+					[]string{valuePath, "Too long"}},
+				{"33 entries", tooMany, []string{"spec.serving.args.extra", "Too many"}},
+			} {
+				deployment := newDeployment("bad-extra-arg")
+				deployment.Spec.Serving.Args.Extra = tc.extra
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), tc.name)
+				for _, message := range tc.messages {
+					Expect(err.Error()).To(ContainSubstring(message), tc.name)
+				}
+			}
+
+			// A missing name and an empty value only reach the API server when
+			// written out: the Go fields omit or require themselves.
+			for i, tc := range []struct {
+				entry    map[string]any
+				messages []string
+			}{
+				{map[string]any{"value": "8000"}, []string{"spec.serving.args.extra[0].name: Required value"}},
+				{map[string]any{"name": "max-trip-size", "value": ""},
+					[]string{valuePath, "should be at least 1 chars long"}},
+			} {
+				raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(
+					newDeployment(fmt.Sprintf("bad-extra-entry-%d", i)))
+				Expect(err).NotTo(HaveOccurred())
+				obj := &unstructured.Unstructured{Object: raw}
+				obj.SetGroupVersionKind(osrmv1alpha1.SchemeGroupVersion.WithKind("OSRMDeployment"))
+				Expect(unstructured.SetNestedSlice(obj.Object, []any{tc.entry},
+					"spec", "serving", "args", "extra")).To(Succeed())
+				err = k8sClient.Create(ctx, obj)
+				Expect(err).To(HaveOccurred(), "%v", tc.entry)
+				for _, message := range tc.messages {
+					Expect(err.Error()).To(ContainSubstring(message), "%v", tc.entry)
+				}
+			}
+		})
+
+		It("should reject threads below 1", func() {
+			for _, threads := range []int32{0, -1} {
+				deployment := newDeployment("bad-threads")
+				deployment.Spec.Serving.Args.Threads = ptr.To(threads)
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "threads %d", threads)
+				Expect(err.Error()).To(ContainSubstring("spec.serving.args.threads"))
+			}
+		})
+
+		It("should reject maxTableSize below 1", func() {
+			for _, size := range []int32{0, -1} {
+				deployment := newDeployment("bad-max-table-size")
+				deployment.Spec.Serving.Args.MaxTableSize = ptr.To(size)
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "maxTableSize %d", size)
+				Expect(err.Error()).To(ContainSubstring("spec.serving.args.maxTableSize"))
+				Expect(err.Error()).To(ContainSubstring("should be greater than or equal to 1"))
+			}
+		})
+
+		It("should accept and round-trip args, and accept an edit of them", func() {
+			deployment := newDeployment("serving-args")
+			deployment.Spec.Serving.Args = osrmv1alpha1.ServingArgsSpec{
+				Threads:      ptr.To[int32](1),
+				MaxTableSize: ptr.To[int32](8000),
+				Extra: []osrmv1alpha1.ServingExtraArg{
+					// The other limit flags share the start "max-" with
+					// max-table-size and stay accepted here.
+					{Name: "max-viaroute-size", Value: "1000"},
+					{Name: "max-trip-size", Value: "1000"},
+					{Name: "max-matching-size", Value: "1000"},
+					{Name: "max-nearest-size", Value: "1000"},
+					{Name: "max-alternatives", Value: "5"},
+					{Name: "max-matching-radius", Value: "-1.0"},
+					// Neither reads as max-table-size: osrm-routed refuses max-t as
+					// ambiguous, and max-tr can only mean max-trip-size.
+					{Name: "max-t", Value: "1000"},
+					{Name: "max-tr", Value: "1000"},
+					{Name: "verbosity", Value: "WARNING"},
+					{Name: "keepalive-timeout", Value: "10"},
+					// A list flag takes one entry per value, so a name may repeat.
+					{Name: "disable-feature-dataset", Value: "ROUTE_STEPS"},
+					{Name: "disable-feature-dataset", Value: "ROUTE_GEOMETRY"},
+					{Name: "m" + strings.Repeat("a", 63)},
+				},
+			}
+			want := deployment.Spec.Serving.Args.DeepCopy()
 			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
 			})
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: deployment.Name, Namespace: deployment.Namespace},
-				deployment)).To(Succeed())
-			Expect(deployment.Spec.Serving.ExtraArgs).To(Equal([]string{"--max-table-size", "8000", "--threads", "4"}))
+			key := types.NamespacedName{Name: deployment.Name, Namespace: deployment.Namespace}
+			Expect(k8sClient.Get(ctx, key, deployment)).To(Succeed())
+			Expect(deployment.Spec.Serving.Args).To(Equal(*want))
+
+			deployment.Spec.Serving.Args.Threads = ptr.To[int32](64)
+			deployment.Spec.Serving.Args.MaxTableSize = nil
+			deployment.Spec.Serving.Args.Extra = nil
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
+		It("should store a request carrying spec.serving.extraArgs without that field", func() {
+			// The field was removed. A client that asks for no field
+			// validation, like this one, gets it pruned; a strict client such
+			// as kubectl apply is rejected instead (not covered here).
+			raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(newDeployment("old-extra-args"))
+			Expect(err).NotTo(HaveOccurred())
+			old := &unstructured.Unstructured{Object: raw}
+			old.SetGroupVersionKind(osrmv1alpha1.SchemeGroupVersion.WithKind("OSRMDeployment"))
+			Expect(unstructured.SetNestedStringSlice(old.Object, []string{"--max-table-size", "8000"},
+				"spec", "serving", "extraArgs")).To(Succeed())
+			Expect(k8sClient.Create(ctx, old)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+			})
+
+			stored := &unstructured.Unstructured{}
+			stored.SetGroupVersionKind(old.GroupVersionKind())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(old), stored)).To(Succeed())
+			_, found, err := unstructured.NestedFieldNoCopy(stored.Object, "spec", "serving", "extraArgs")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(found).To(BeFalse())
 		})
 
 		It("should accept updating spec.dataset.backendVersion", func() {

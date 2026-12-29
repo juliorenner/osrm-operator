@@ -215,17 +215,22 @@ func servingContainer(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.Serving
 // swap the old pods must keep the old dataset's flag while the new ones get the new
 // (the same desired-vs-effective rule as the image tag). The load mode comes from
 // spec.serving.loadMode: --mmap maps the data files instead of loading them into
-// process memory. The user's extraArgs go first, before the operator's own flags:
-// osrm-routed's parser takes the token after a flag with an implicit value as that
-// flag's value (the --mmap=true spelling exists for this reason), so a user flag
-// placed right before the dataset path could swallow it, while one placed before
-// "--algorithm" cannot. A command edit is the only thing these fields move in the
-// pod template, so they roll in place.
+// process memory. The extra flags of spec.serving.args go first, before the
+// operator's own flags: a multi-value flag such as --disable-feature-dataset takes
+// the plain tokens after it as its values, so one placed right before the dataset
+// path could swallow it, while one placed before "--threads" or "--algorithm"
+// cannot. A command edit is the only thing these fields move in the pod template,
+// so they roll in place.
 func servingCommand(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.ServingSpec) []string {
 	datasetPath := dataMountPath + "/" +
 		compiler.DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + osrmFileExtension
 
-	command := append([]string{servingBinary}, serving.ExtraArgs...)
+	// The typed flags follow extra, so a multi-value flag in extra stops at them
+	// and never takes their values, and they sit before the flags the operator
+	// always sets, so an unset field leaves the command exactly as before.
+	command := append([]string{servingBinary}, extraFlags(serving.Args.Extra)...)
+	command = append(command, threadsArgs(serving)...)
+	command = append(command, maxTableSizeArgs(serving.Args)...)
 	command = append(command, algorithmFlag, ds.Spec.AlgorithmOrDefault())
 	if serving.LoadMode == osrmv1alpha1.LoadModeMmap {
 		command = append(command, mmapFlag)

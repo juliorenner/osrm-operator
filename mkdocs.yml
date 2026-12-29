@@ -131,5 +131,6 @@ nav:
           - 0009 Scale to zero: proposals/0009-scale-to-zero.md
           - 0010 Swap retry: proposals/0010-swap-retry.md
           - 0011 Serving probes: proposals/0011-serving-probes.md
+          - 0012 osrm-routed arguments: proposals/0012-serving-args.md
   - Contributing:
       - Local testing: local-testing.md

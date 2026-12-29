@@ -1254,6 +1254,106 @@ spec:
                             x-kubernetes-list-type: atomic
                         type: object
                     type: object
+                  args:
+                    description: |-
+                      Args holds what the operator passes to osrm-routed as arguments: the
+                      thread count (threads), the table size (maxTableSize), and any flag
+                      this API does not model (extra). Serving config,
+                      like loadMode: an edit rolls the serving Deployment in place, never a
+                      rebuild or dataset swap.
+                    properties:
+                      extra:
+                        description: |-
+                          Extra are osrm-routed flags this API does not model, passed in order,
+                          before the flags the operator sets. Each entry is one flag: its long
+                          name without the leading dashes, and an optional value. For example
+                          {name: max-matching-size, value: "1000"} raises the default cap of 100
+                          coordinates per match request. osrm-routed reads the start of a flag
+                          name as that flag, so a name osrm-routed would read as a flag the
+                          operator sets or relies on is rejected too. A flag that takes several values
+                          takes one entry per value; any other flag given twice stops the new pod
+                          from starting. A flag osrm-routed rejects leaves the new pod
+                          crash-looping while the old pods keep serving; the cause is in the new
+                          pod's log.
+                        items:
+                          description: |-
+                            ServingExtraArg is one osrm-routed flag, passed as --name=value, or as
+                            --name when it has no value.
+                          properties:
+                            name:
+                              description: |-
+                                Name is the flag's long name without the leading dashes, for example
+                                max-matching-size: lowercase letters, digits and dashes, starting with a
+                                letter.
+                              maxLength: 64
+                              minLength: 1
+                              pattern: ^[a-z][a-z0-9-]*$
+                              type: string
+                            value:
+                              description: Value is the flag's value. Leave it unset
+                                for a flag that takes none.
+                              maxLength: 256
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          type: object
+                          x-kubernetes-validations:
+                          - message: 'name must not be threads or the start of it:
+                              set spec.serving.args.threads instead'
+                            rule: '!''threads''.startsWith(self.name)'
+                          - message: 'name must not be max-table-size or a start of
+                              it from max-ta on: set spec.serving.args.maxTableSize
+                              instead'
+                            rule: '!(self.name.startsWith(''max-ta'') && ''max-table-size''.startsWith(self.name))'
+                          - message: 'name must not be algorithm or the start of it:
+                              the algorithm comes from the dataset, set spec.dataset.algorithm'
+                            rule: '!''algorithm''.startsWith(self.name)'
+                          - message: 'name must not be mmap, or the start of mmap
+                              or of its old name memory_file: set spec.serving.loadMode'
+                            rule: '![''mmap'', ''memory_file''].exists(f, f.startsWith(self.name))'
+                          - message: 'name must not be shared-memory or dataset-name
+                              or the start of either: each serving pod loads its own
+                              copy of the dataset'
+                            rule: '![''shared-memory'', ''dataset-name''].exists(f,
+                              f.startsWith(self.name))'
+                          - message: 'name must not be port or ip or the start of
+                              either: the Service and the probes rely on their defaults'
+                            rule: '![''port'', ''ip''].exists(f, f.startsWith(self.name))'
+                          - message: 'name must not be base or the start of it: the
+                              operator sets the dataset path'
+                            rule: '!''base''.startsWith(self.name)'
+                          - message: 'name must not be trial, help or version or the
+                              start of one: they stop osrm-routed before it serves'
+                            rule: '![''trial'', ''help'', ''version''].exists(f, f.startsWith(self.name))'
+                        maxItems: 32
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      maxTableSize:
+                        description: |-
+                          MaxTableSize is the most coordinates one table request may carry. When
+                          unset, osrm-routed keeps its own default of 100 and answers a larger
+                          request with TooBig. A larger table takes more time and memory to
+                          answer.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      threads:
+                        description: |-
+                          Threads is how many threads osrm-routed runs to answer requests. When
+                          unset and spec.serving.resources.limits.cpu is above zero, it is twice
+                          the CPU limit, rounded up, and at least 4. When unset and there is no
+                          CPU limit above zero, no thread count is passed, and osrm-routed runs
+                          one thread per CPU of the node: that count ignores the pod's share of
+                          the node and changes with the node type. More threads than CPUs add
+                          concurrency, not throughput: a short request or a health check does not
+                          wait behind a long one. Each thread costs some memory. A CPU limit that the namespace
+                          adds by default, and not this spec, is not seen here, so no thread count
+                          is passed: set threads yourself in that case.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                    type: object
                   autoscaling:
                     description: |-
                       Autoscaling bounds the pod count and moves it with CPU load. Unset means
@@ -1345,36 +1445,6 @@ spec:
                       rule: '!has(self.maxUnavailable) || type(self.maxUnavailable)
                         != int || (self.maxUnavailable >= 0 && self.maxUnavailable
                         <= 2147483647)'
-                  extraArgs:
-                    description: |-
-                      ExtraArgs are additional osrm-routed command-line arguments, passed
-                      through as given (for example ["--max-table-size", "8000"] to raise the
-                      default cap of 100 coordinates per table request). They are placed
-                      before the arguments the operator sets itself, and the flags the
-                      operator owns are rejected: the algorithm and load mode come from the
-                      dataset and loadMode, shared memory is not supported, and the port,
-                      bind address and dataset path are what the Service and probes rely on.
-                      Serving config, like loadMode: an edit rolls the serving Deployment in
-                      place. An argument osrm-routed rejects leaves the new pod crash-looping
-                      while the old pods keep serving; the cause is on the serving
-                      Deployment's Progressing condition.
-                    items:
-                      maxLength: 256
-                      type: string
-                    maxItems: 32
-                    type: array
-                    x-kubernetes-validations:
-                    - message: extraArgs must not set an argument the operator owns
-                        (algorithm, mmap/memory_file, shared-memory, dataset-name,
-                        port, ip, trial, help, version) or a dataset path
-                      rule: self.all(a, !(a in ['--algorithm', '-a', '--mmap', '-m',
-                        '--memory_file', '--shared-memory', '-s', '--dataset-name',
-                        '--port', '-p', '--ip', '-i', '--trial', '-t', '--help', '-h',
-                        '--version', '-v']) && !a.startsWith('--algorithm=') && !a.startsWith('--mmap=')
-                        && !a.startsWith('--memory_file=') && !a.startsWith('--shared-memory=')
-                        && !a.startsWith('--dataset-name=') && !a.startsWith('--port=')
-                        && !a.startsWith('--ip=') && !a.startsWith('--trial=') &&
-                        !a.endsWith('.osrm'))
                   loadMode:
                     default: heap
                     description: |-

@@ -136,6 +136,92 @@ The metrics are listed on [Metrics](operations/metrics.md).
 | `v0.5.0` | The upstream check asks a date again after a timeout, a network error, a 5xx or a 429, up to 3 attempts. Before, the first such answer failed the check. |
 | `v0.5.1` | A VolumeSnapshot error is waited on for up to 2 hours before the build fails. Before, the first error failed the build. |
 | `v0.6.0` | `spec.upgrade.schedule` accepts only schedules that fire at most once a month: one day of the month and `*` for the weekday, or `@monthly` / `@yearly` / `@annually` ([Schedule upgrades](tasks/scheduled-upgrades.md)). Each new date is a full download of the region, and Geofabrik blocks addresses that download too much. On a deployment that follows upstream (no `sourceDate`), a daily or weekly schedule already saved keeps working and keeps firing at its old rate until someone edits it; from then on only a monthly schedule is accepted. Other edits to the deployment, and status and scale writes, are not blocked by it (checked on Kubernetes 1.30, 1.31, 1.32, 1.33, 1.34 and 1.36). Change it to a monthly one when you upgrade. |
+| `v0.7.0` | **Breaking.** `spec.serving.extraArgs` is removed and dropped from saved deployments; flags move to `spec.serving.args`, where `--threads` and `--max-table-size` are typed fields ([Upgrading to `v0.7.0`](#upgrading-to-v070)). Unset, `args.threads` is the CPU limit × 2, rounded up, at least 4, and not passed with no CPU limit above zero ([Threads](concepts/serving-pods.md#threads)); unset, `args.maxTableSize` is not passed. With a CPU limit above half the node's CPUs, or any CPU limit on a node with fewer than 4 CPUs, pods now run more threads than before, and each thread costs memory. Deployments with a CPU limit or `extraArgs` roll once. |
+
+### Upgrading to `v0.7.0`
+
+Only deployments that use `spec.serving.extraArgs` need steps. Each flag moves to `spec.serving.args`:
+
+```diff
+ spec:
+   serving:
+-    extraArgs: ["--max-table-size", "8000", "--threads", "10", "--max-matching-size", "1000"]
++    args:
++      threads: 10
++      maxTableSize: 8000
++      extra:
++        - name: max-matching-size
++          value: "1000"
+```
+
+| Old form in `extraArgs` | New form |
+| --- | --- |
+| `"--max-matching-size", "1000"` (two items) | one entry: `{name: max-matching-size, value: "1000"}` |
+| `"--max-matching-size=1000"` | the same one entry |
+| a short flag, such as `"-l", "WARNING"` | the long name: `{name: verbosity, value: WARNING}` |
+| `"--threads", "10"`, `"--threads=10"` or `"-t", "10"` | `args.threads: 10`. `extra` rejects `threads` |
+| `"--max-table-size", "8000"` or `"--max-table-size=8000"` | `args.maxTableSize: 8000`. `extra` rejects `max-table-size` |
+| a flag with several values after it | one entry per value, same name ([Extra osrm-routed flags](concepts/load-modes-and-algorithm.md#extra-osrm-routed-flags)) |
+
+A dropped `--threads` is not an error: the count goes back to the CPU limit × 2 (at least 4), or,
+with no CPU limit, to the node's CPU count. A dropped `--max-table-size` goes back to `osrm-routed`'s
+default of 100 coordinates: a larger `/table` request gets `TooBig` until `args.maxTableSize` is set.
+
+The old CRD does not know `args`, so the edit can only be made once the new CRD is in. To avoid a
+roll without the flags in between:
+
+1. List the old values, before anything else. Once the new CRD is in, the API no longer shows them:
+
+    ```bash
+    kubectl get osrmdeployments -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.serving.extraArgs}{"\n"}{end}'
+    ```
+
+    Edit the source manifests (git, Helm values, a GitOps repository) now, but merge or sync them
+    only at step 4: a manifest with `args` fails against the old CRD, and one that still has
+    `extraArgs` fails the next `kubectl apply` against the new one. With GitOps, pause sync and
+    self-heal for the manager from step 2 to step 5, and for these deployments from step 2 until
+    you sync them at step 4.
+
+2. Stop every manager that watches these deployments: one per release, and the CRD is shared by all
+   of them. For each one:
+   `kubectl -n <namespace> scale deploy/<manager> --replicas=0`
+   (`osrm-operator-controller-manager` after an `install.yaml` install; `kubectl -n <namespace> get deploy`
+   finds it after a Helm install).
+3. Apply the new `OSRMDeployment` CRD, once. After a Helm install, render it with the release's own
+   name and values, as in [Upgrading to `v0.5.0`](#upgrading-to-v050), with `--version 0.7.0`.
+   With `crd.enabled=false` that render is empty, because the release does not own the CRDs: apply
+   the CRD the way you manage it, for example with the `install.yaml` command.
+   After an `install.yaml` install:
+
+    ```bash
+    kubectl apply --server-side -f https://raw.githubusercontent.com/juliorenner/osrm-operator/v0.7.0/config/crd/bases/osrm.juliorenner_osrmdeployments.yaml
+    ```
+
+4. Set `spec.serving.args` on those deployments: merge or sync the edited source manifests now.
+5. Upgrade each release: `helm upgrade`, or apply the new `install.yaml`. It starts the manager
+   again. Each deployment with a CPU limit or flags rolls once.
+
+Without steps 2 and 4, the pods roll once without the flags. Until you set `args`, requests that need
+a flag fail: with `--max-table-size` gone, a `/table` request over 100 coordinates gets `TooBig`.
+Setting `args` then rolls the pods again.
+
+What was run on Kind for this release:
+
+| Path | Run? |
+| --- | --- |
+| `install.yaml`, steps 1 to 5 (`v0.6.0` with `extraArgs: ["--max-table-size", "8000", "--threads", "10"]`, the edited manifest applied with `kubectl apply` at step 4) | yes: nothing rolled until step 5, then the pods rolled once to `--threads 10 --max-table-size 8000`, and a 120-coordinate `/table` answered `Ok` |
+| `kubectl apply` of the CRDs and manager from source (`make install`, `make deploy`), steps 1 to 5 | yes |
+| Helm, steps 2, 3 and 5 | yes, with no deployment: no conflict, the manager back at 1 replica |
+| Skipping steps 2 and 4 | no |
+| Several releases sharing the CRD | no |
+
+How the API server treats a manifest that still has `extraArgs`, once the new CRD is in:
+
+| Client | Result |
+| --- | --- |
+| `kubectl apply` (strict, the default) | rejected: `strict decoding error: unknown field "spec.serving.extraArgs"` |
+| `kubectl apply --validate=ignore` | accepted; `extraArgs` dropped without a word |
+| a client that sets no field validation | accepted; `extraArgs` dropped |
 
 ### Upgrading to `v0.5.0`
 

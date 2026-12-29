@@ -81,13 +81,25 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
   refuses it. The swap is not reverted: the old pods keep serving, and the rollout goes on by itself
   once the block is lifted. The `DatasetUpToDate` message (or `Ready`, outside a swap) relays the
   Deployment's replica failure, for example `FailedCreate: … exceeded quota …`.
-- **The pod crash-loops right away.** A flag in `spec.serving.extraArgs` may be rejected by
+- **The pod crash-loops right away.** A flag in `spec.serving.args.extra` may be rejected by
   `osrm-routed`. Read the new pod's logs and events. The serving Deployment's `Progressing`
   condition only shows that the rollout stalled.
+- **The pod runs, but never becomes ready: its health check fails with `DisabledDataset_NameData`.**
+  The health check needs the name data that `disable-feature-dataset` turns off. Remove
+  `disable-feature-dataset` from `spec.serving.args.extra`.
 
 During a swap the old pods keep serving through all of this. If the rollout makes no progress for
 the progress deadline (20 minutes by default; in practice, a new pod is not
 ready within that time), the swap is reverted ([Recover from a failed swap](../tasks/failed-swaps.md)).
+
+## A request gets TooBig
+
+`osrm-routed` caps the coordinates of one request, 100 by default for `/table`, `/trip` and
+`/match`. A `/table` request over the cap gets `TooBig`: raise `spec.serving.args.maxTableSize`
+([Table size](../concepts/load-modes-and-algorithm.md#table-size)). For the other caps, pass the
+flag in `spec.serving.args.extra`, with a value: `{name: max-matching-size, value: "1000"}` for
+`/match`, `{name: max-trip-size, value: "1000"}` for `/trip`. Either edit rolls the serving pods,
+with no rebuild.
 
 ## An upstream check failed
 

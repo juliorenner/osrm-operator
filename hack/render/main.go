@@ -129,8 +129,11 @@ func sampleDeployment(ds *osrmv1alpha1.OSRMDataset) *osrmv1alpha1.OSRMDeployment
 				// affinity, so the default host anti-affinity renders instead.
 				PriorityClassName: "osrm-serving",
 				LoadMode:          osrmv1alpha1.LoadModeMmap,
-				ExtraArgs:         []string{"--max-table-size", "8000"},
-				NodeSelector:      map[string]string{"node-pool": "osrm-serve"},
+				Args: osrmv1alpha1.ServingArgsSpec{
+					MaxTableSize: ptr.To[int32](8000),
+					Extra:        []osrmv1alpha1.ServingExtraArg{{Name: "max-matching-size", Value: "1000"}},
+				},
+				NodeSelector: map[string]string{"node-pool": "osrm-serve"},
 				Tolerations: []corev1.Toleration{{
 					Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "osrm-serve",
 					Effect: corev1.TaintEffectNoSchedule,
