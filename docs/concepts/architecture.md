@@ -120,6 +120,7 @@ Each serving pod mounts its disk read-only at `/data` and runs `osrm-routed` wit
 - `--algorithm` of the **dataset**,
 - `--mmap=true` when `spec.serving.loadMode` is `mmap`,
 - `--threads` from `spec.serving.args.threads` or the CPU limit ([Threads](serving-pods.md#threads)),
+- `--max-table-size` from `spec.serving.args.maxTableSize`, when set ([Table size](load-modes-and-algorithm.md#table-size)),
 - your `spec.serving.args.extra`.
 
 The version and the algorithm come from the dataset because compiled OSRM data only loads with the

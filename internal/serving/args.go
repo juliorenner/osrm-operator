@@ -7,7 +7,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-const threadsFlag = "--threads"
+const (
+	threadsFlag      = "--threads"
+	maxTableSizeFlag = "--max-table-size"
+)
 
 // The thread count derived from a CPU limit. Both values are provisional: not measured
 // yet, and a load test may change them. More threads than CPUs add concurrency, not throughput:
@@ -77,4 +80,13 @@ func extraArg(arg osrmv1alpha1.ServingExtraArg) string {
 		return "--" + arg.Name
 	}
 	return "--" + arg.Name + "=" + arg.Value
+}
+
+// maxTableSizeArgs is the --max-table-size flag of the serving command, or nothing
+// when the spec does not set it: osrm-routed then keeps its own default.
+func maxTableSizeArgs(args osrmv1alpha1.ServingArgsSpec) []string {
+	if args.MaxTableSize == nil {
+		return nil
+	}
+	return []string{maxTableSizeFlag, strconv.FormatInt(int64(*args.MaxTableSize), 10)}
 }

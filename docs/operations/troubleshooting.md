@@ -92,6 +92,14 @@ During a swap the old pods keep serving through all of this. If the rollout make
 the progress deadline (20 minutes by default; in practice, a new pod is not
 ready within that time), the swap is reverted ([Recover from a failed swap](../tasks/failed-swaps.md)).
 
+## A request gets TooBig
+
+`osrm-routed` caps the coordinates of one request, 100 by default for `/table`, `/trip` and
+`/match`. A `/table` request over the cap gets `TooBig`: raise `spec.serving.args.maxTableSize`
+([Table size](../concepts/load-modes-and-algorithm.md#table-size)). For the other caps, pass the
+flag in `spec.serving.args.extra`, for example `max-matching-size` for `/match`. Either edit rolls
+the serving pods, with no rebuild.
+
 ## An upstream check failed
 
 `UpstreamTracking` (or, before the first build, `Ready`) reads `UpstreamCheckFailed`, and the

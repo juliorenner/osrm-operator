@@ -130,7 +130,8 @@ func sampleDeployment(ds *osrmv1alpha1.OSRMDataset) *osrmv1alpha1.OSRMDeployment
 				PriorityClassName: "osrm-serving",
 				LoadMode:          osrmv1alpha1.LoadModeMmap,
 				Args: osrmv1alpha1.ServingArgsSpec{
-					Extra: []osrmv1alpha1.ServingExtraArg{{Name: "max-table-size", Value: "8000"}},
+					MaxTableSize: ptr.To[int32](8000),
+					Extra:        []osrmv1alpha1.ServingExtraArg{{Name: "max-matching-size", Value: "1000"}},
 				},
 				NodeSelector: map[string]string{"node-pool": "osrm-serve"},
 				Tolerations: []corev1.Toleration{{

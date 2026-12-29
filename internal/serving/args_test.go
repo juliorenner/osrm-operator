@@ -52,6 +52,27 @@ func TestThreadsArgs(t *testing.T) {
 	}
 }
 
+// An explicit spec.serving.args.maxTableSize is passed as is. Unset, nothing is
+// passed and osrm-routed keeps its own default of 100 coordinates.
+func TestMaxTableSizeArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		maxTableSize *int32
+		want         []string
+	}{
+		{name: "unset passes nothing"},
+		{name: "a set value", maxTableSize: ptr.To[int32](8000), want: []string{maxTableSizeFlag, "8000"}},
+		{name: "the minimum of 1", maxTableSize: ptr.To[int32](1), want: []string{maxTableSizeFlag, "1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := osrmv1alpha1.ServingArgsSpec{MaxTableSize: tc.maxTableSize}
+			if got := maxTableSizeArgs(args); !slices.Equal(got, tc.want) {
+				t.Errorf("maxTableSizeArgs = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // Each extra entry is one token, --name=value or a bare --name, in the order the
 // spec lists them. One token keeps a value bound to its own flag: a value that
 // starts with a dash is never read as a flag.
@@ -62,16 +83,16 @@ func TestExtraFlags(t *testing.T) {
 		want  []string
 	}{
 		{name: "none"},
-		{name: "a flag with a value", extra: []osrmv1alpha1.ServingExtraArg{tableSizeArg},
-			want: []string{tableSizeFlag}},
+		{name: "a flag with a value", extra: []osrmv1alpha1.ServingExtraArg{matchingSizeArg},
+			want: []string{matchingSizeFlag}},
 		{name: "a flag without a value", extra: []osrmv1alpha1.ServingExtraArg{{Name: "some-switch"}},
 			want: []string{"--some-switch"}},
 		{name: "a negative value stays on its flag",
 			extra: []osrmv1alpha1.ServingExtraArg{{Name: "max-matching-radius", Value: "-1.0"}},
 			want:  []string{"--max-matching-radius=-1.0"}},
 		{name: "order is kept", extra: []osrmv1alpha1.ServingExtraArg{
-			tableSizeArg, {Name: "keepalive-timeout", Value: "10"}, {Name: "verbosity", Value: "WARNING"}},
-			want: []string{tableSizeFlag, "--keepalive-timeout=10", "--verbosity=WARNING"}},
+			matchingSizeArg, {Name: "keepalive-timeout", Value: "10"}, {Name: "verbosity", Value: "WARNING"}},
+			want: []string{matchingSizeFlag, "--keepalive-timeout=10", "--verbosity=WARNING"}},
 		// A list flag takes one entry per value; both stay, in order.
 		{name: "a repeated name renders twice", extra: []osrmv1alpha1.ServingExtraArg{
 			{Name: featureDatasetName, Value: "ROUTE_STEPS"}, {Name: featureDatasetName, Value: "ROUTE_GEOMETRY"}},
@@ -85,13 +106,13 @@ func TestExtraFlags(t *testing.T) {
 	}
 }
 
-// A drift guard for the three flags the code renders itself (--threads,
-// --algorithm, --mmap): each must have an admission rule on
+// A drift guard for the four flags the code renders itself (--threads,
+// --max-table-size, --algorithm, --mmap): each must have an admission rule on
 // spec.serving.args.extra, or a user could set it twice. It does not check the
 // names the operator only relies on (port, ip, base, ...); the envtest specs do.
 func TestExtraArgRulesRejectEveryOperatorFlag(t *testing.T) {
 	rules := strings.Join(extraArgRulesOfGeneratedCRD(t), "\n")
-	for _, flag := range []string{threadsFlag, algorithmFlag, mmapFlag} {
+	for _, flag := range []string{threadsFlag, maxTableSizeFlag, algorithmFlag, mmapFlag} {
 		name := strings.TrimPrefix(strings.SplitN(flag, "=", 2)[0], "--")
 		if !strings.Contains(rules, fmt.Sprintf("'%s'", name)) {
 			t.Errorf("no rule on spec.serving.args.extra items names %q (from %q)", name, flag)
@@ -114,10 +135,10 @@ func extraArgRulesOfGeneratedCRD(t *testing.T) []string {
 	return rules
 }
 
-// tableSizeArg is the extra flag the tests use, and tableSizeFlag how it renders.
-var tableSizeArg = osrmv1alpha1.ServingExtraArg{Name: "max-table-size", Value: "8000"}
+// matchingSizeArg is the extra flag the tests use, and matchingSizeFlag how it renders.
+var matchingSizeArg = osrmv1alpha1.ServingExtraArg{Name: "max-matching-size", Value: "1000"}
 
-const tableSizeFlag = "--max-table-size=8000"
+const matchingSizeFlag = "--max-matching-size=1000"
 
 // featureDatasetName is a flag that takes a list of values.
 const featureDatasetName = "disable-feature-dataset"

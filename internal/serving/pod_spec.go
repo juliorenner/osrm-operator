@@ -225,8 +225,12 @@ func servingCommand(ds *osrmv1alpha1.OSRMDataset, serving osrmv1alpha1.ServingSp
 	datasetPath := dataMountPath + "/" +
 		compiler.DatasetBasename(ds.Spec.Region, ds.Spec.SourceDate) + osrmFileExtension
 
+	// The typed flags follow extra, so a multi-value flag in extra stops at them
+	// and never takes their values, and they sit before the flags the operator
+	// always sets, so an unset field leaves the command exactly as before.
 	command := append([]string{servingBinary}, extraFlags(serving.Args.Extra)...)
 	command = append(command, threadsArgs(serving)...)
+	command = append(command, maxTableSizeArgs(serving.Args)...)
 	command = append(command, algorithmFlag, ds.Spec.AlgorithmOrDefault())
 	if serving.LoadMode == osrmv1alpha1.LoadModeMmap {
 		command = append(command, mmapFlag)

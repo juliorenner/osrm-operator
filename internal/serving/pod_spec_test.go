@@ -262,6 +262,16 @@ func TestBuildServingDeploymentCommand(t *testing.T) {
 			want:      []string{servingBinary, threadsFlag, "6", algorithmFlag, "ch", datasetPath},
 		},
 		{
+			name: "max table size comes after the threads, before the algorithm",
+			args: osrmv1alpha1.ServingArgsSpec{Threads: ptr.To[int32](6), MaxTableSize: ptr.To[int32](8000)},
+			want: []string{servingBinary, threadsFlag, "6", maxTableSizeFlag, "8000", algorithmFlag, "ch", datasetPath},
+		},
+		{
+			name: "max table size alone passes no thread count",
+			args: osrmv1alpha1.ServingArgsSpec{MaxTableSize: ptr.To[int32](8000)},
+			want: []string{servingBinary, maxTableSizeFlag, "8000", algorithmFlag, "ch", datasetPath},
+		},
+		{
 			// Extra flags sit before the operator's flags, never next to the
 			// dataset path, so a multi-value flag cannot swallow the path.
 			name:     "extra flags go first, in order",
@@ -269,9 +279,9 @@ func TestBuildServingDeploymentCommand(t *testing.T) {
 			args: osrmv1alpha1.ServingArgsSpec{
 				Threads: ptr.To[int32](4),
 				Extra: []osrmv1alpha1.ServingExtraArg{
-					tableSizeArg, {Name: featureDatasetName, Value: "ROUTE_STEPS"}},
+					matchingSizeArg, {Name: featureDatasetName, Value: "ROUTE_STEPS"}},
 			},
-			want: []string{servingBinary, tableSizeFlag, "--disable-feature-dataset=ROUTE_STEPS",
+			want: []string{servingBinary, matchingSizeFlag, "--disable-feature-dataset=ROUTE_STEPS",
 				threadsFlag, "4", algorithmFlag, "ch", mmapFlag, datasetPath},
 		},
 	} {

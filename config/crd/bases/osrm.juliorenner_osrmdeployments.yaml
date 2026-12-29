@@ -1263,14 +1263,14 @@ spec:
                           Extra are osrm-routed flags this API does not model, passed in order,
                           before the flags the operator sets. Each entry is one flag: its long
                           name without the leading dashes, and an optional value. For example
-                          {name: max-table-size, value: "8000"} raises the default cap of 100
-                          coordinates per table request. osrm-routed reads the start of a flag
+                          {name: max-matching-size, value: "1000"} raises the default cap of 100
+                          coordinates per match request. osrm-routed reads the start of a flag
                           name as that flag, so a name that is the start of a flag the operator
                           sets or relies on is rejected too. A flag that takes several values
                           takes one entry per value; any other flag given twice stops the new pod
-                          from starting. A flag osrm-routed
-                          rejects leaves the new pod crash-looping while the old pods keep
-                          serving; the cause is in the new pod's log.
+                          from starting. A flag osrm-routed rejects leaves the new pod
+                          crash-looping while the old pods keep serving; the cause is in the new
+                          pod's log.
                         items:
                           description: |-
                             ServingExtraArg is one osrm-routed flag, passed as --name=value, or as
@@ -1279,7 +1279,7 @@ spec:
                             name:
                               description: |-
                                 Name is the flag's long name without the leading dashes, for example
-                                max-table-size: lowercase letters, digits and dashes, starting with a
+                                max-matching-size: lowercase letters, digits and dashes, starting with a
                                 letter.
                               maxLength: 64
                               minLength: 1
@@ -1298,6 +1298,10 @@ spec:
                           - message: 'name must not be threads or the start of it:
                               set spec.serving.args.threads instead'
                             rule: '!''threads''.startsWith(self.name)'
+                          - message: 'name must not be max-table-size or a start of
+                              it from max-ta on: set spec.serving.args.maxTableSize
+                              instead'
+                            rule: '!(self.name.startsWith(''max-ta'') && ''max-table-size''.startsWith(self.name))'
                           - message: 'name must not be algorithm or the start of it:
                               the algorithm comes from the dataset, set spec.dataset.algorithm'
                             rule: '!''algorithm''.startsWith(self.name)'
@@ -1321,6 +1325,15 @@ spec:
                         maxItems: 32
                         type: array
                         x-kubernetes-list-type: atomic
+                      maxTableSize:
+                        description: |-
+                          MaxTableSize is the most coordinates one table request may carry. When
+                          unset, osrm-routed keeps its own default of 100 and answers a larger
+                          request with TooBig. A larger table takes more time and memory to
+                          answer.
+                        format: int32
+                        minimum: 1
+                        type: integer
                       threads:
                         description: |-
                           Threads is how many threads osrm-routed runs to answer requests. When
@@ -1328,9 +1341,9 @@ spec:
                           the CPU limit, rounded up, and at least 4. When unset and there is no
                           CPU limit above zero, no thread count is passed, and osrm-routed runs
                           one thread per CPU of the node: that count ignores the pod's share of
-                          the node and changes with the node type. More threads than CPUs add concurrency, not
-                          throughput: a short request or a health check does not wait behind a
-                          long one. Each thread costs some memory. A CPU limit that the namespace
+                          the node and changes with the node type. More threads than CPUs add
+                          concurrency, not throughput: a short request or a health check does not
+                          wait behind a long one. Each thread costs some memory. A CPU limit that the namespace
                           adds by default, and not this spec, is not seen here, so no thread count
                           is passed: set threads yourself in that case.
                         format: int32

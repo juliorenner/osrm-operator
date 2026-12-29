@@ -480,6 +480,11 @@ func (in *ServingArgsSpec) DeepCopyInto(out *ServingArgsSpec) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.MaxTableSize != nil {
+		in, out := &in.MaxTableSize, &out.MaxTableSize
+		*out = new(int32)
+		**out = **in
+	}
 	if in.Extra != nil {
 		in, out := &in.Extra, &out.Extra
 		*out = make([]ServingExtraArg, len(*in))

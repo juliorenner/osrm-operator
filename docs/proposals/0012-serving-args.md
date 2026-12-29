@@ -10,14 +10,16 @@
 
 > This is the design of record for what the operator passes to `osrm-routed` as arguments. It
 > replaces `spec.serving.extraArgs`, a list of raw strings, with a typed block, and adds a thread
-> count that follows the pod's CPU limit.
+> count that follows the pod's CPU limit and a typed table size.
 
 ## Summary
 
-- **New `spec.serving.args`** with `threads` and `extra`. It **replaces `spec.serving.extraArgs`**,
+- **New `spec.serving.args`** with `threads`, `maxTableSize` and `extra`. It **replaces `spec.serving.extraArgs`**,
   which is removed with no deprecation period (the API is `v1alpha1`).
 - **`args.threads`** sets `--threads`. Unset, it is derived from the CPU limit: limit × 2, rounded
   up, at least 4. With no CPU limit above zero, no `--threads` is passed.
+- **`args.maxTableSize`** sets `--max-table-size`. Unset, nothing is passed and OSRM's default of
+  100 coordinates stays. No derivation.
 - **`args.extra`** is a list of `{name, value}`. Each entry becomes one `--name=value` (or `--name`)
   token, in order. The operator never parses a raw argument string.
 - **Names the operator sets or relies on are rejected at admission**, and so is the start of one:
@@ -55,13 +57,14 @@
 Goals:
 
 - A thread count that follows the CPU limit, with no setting needed.
+- A typed table size, the flag most matrix workloads need.
 - A typed way to pass any other `osrm-routed` flag.
 - Reject, at admission, every flag the operator sets or relies on.
 
 Non-goals:
 
 - The thread count of the build Job.
-- Modelling each `osrm-routed` flag as its own field.
+- Modelling every `osrm-routed` flag as its own field. The other request limits stay in `extra`.
 
 ## API
 
@@ -70,17 +73,19 @@ spec:
   serving:
     args:
       threads: 6            # optional, minimum 1
+      maxTableSize: 8000    # optional, minimum 1
       extra:                # flags the API does not model, passed in order
-        - name: max-table-size
-          value: "8000"     # optional: a flag without a value
+        - name: max-matching-size
+          value: "1000"     # optional: a flag without a value
 ```
 
 | Field | Rule | Rejected examples | Accepted examples |
 | --- | --- | --- | --- |
 | `args.threads` | integer, minimum 1 | `0`, `-1` | `1`, `6`, `64` |
+| `args.maxTableSize` | integer, minimum 1 | `0`, `-1` | `8000`, unset |
 | `args.extra` | at most 32 entries | 33 entries | `[]`, 32 entries |
-| `extra[].name` | required, 1 to 64 characters, `^[a-z][a-z0-9-]*$` | `--max-table-size`, `max_table_size`, `memory_file`, `Max`, `1max`, 65 characters | `max-table-size`, `verbosity`, 64 characters |
-| `extra[].name` | not a managed name, nor the start of one (table below) | `threads`, `thread`, `t`, `algo`, `memory`, `vers` | `max-table-size`, `keepalive-timeout`, `disable-feature-dataset` (also twice) |
+| `extra[].name` | required, 1 to 64 characters, `^[a-z][a-z0-9-]*$` | `--max-matching-size`, `max_matching_size`, `memory_file`, `Max`, `1max`, 65 characters | `max-matching-size`, `verbosity`, 64 characters |
+| `extra[].name` | not a managed name, nor the start of one (table below) | `threads`, `thread`, `t`, `max-table-size`, `max-ta`, `algo`, `memory`, `vers` | the six other `max-*` limits, `keepalive-timeout`, `disable-feature-dataset` (also twice) |
 | `extra[].value` | optional, 1 to 256 characters | `""`, 257 characters | `"8000"`, `"-1.0"`, unset |
 
 Managed names. Each group is one CEL rule on the item, with its own message:
@@ -88,6 +93,7 @@ Managed names. Each group is one CEL rule on the item, with its own message:
 | Names | Why | Message ends with |
 | --- | --- | --- |
 | `threads` | set by the operator (`args.threads`) | `set spec.serving.args.threads instead` |
+| `max-table-size`, and its starts from `max-ta` on | set by the operator (`args.maxTableSize`). Its shorter starts (`max-t`, `max-`) also start other limit flags, which stay accepted | `set spec.serving.args.maxTableSize instead` |
 | `algorithm` | set by the operator, from the dataset | `set spec.dataset.algorithm` |
 | `mmap`, and the start of `memory_file` | set by the operator (`loadMode`). `memory_file` is an old name for `mmap`; the whole name already fails the pattern (underscore), so the rule only adds its starts, such as `memory` | `set spec.serving.loadMode` |
 | `shared-memory`, `dataset-name` | not supported: each pod loads its own copy | `each serving pod loads its own copy of the dataset` |
@@ -98,6 +104,14 @@ Managed names. Each group is one CEL rule on the item, with its own message:
 `osrm-routed` parses flags with Boost.Program_options, which accepts an unambiguous start of a long
 name (`--vers` prints the version). So each rule is `!'<name>'.startsWith(self.name)`.
 
+`max-table-size` is the exception. The six other limit flags (`max-viaroute-size`, `max-trip-size`,
+`max-matching-size`, `max-nearest-size`, `max-alternatives`, `max-matching-radius`) share `max-`,
+and `max-trip-size` shares `max-t`. A start that matches more than one flag is ambiguous, and
+`osrm-routed` refuses it itself (`option '--max-t=8000' is ambiguous and matches '--max-table-size',
+and '--max-trip-size'`). So the rule is
+`!(self.name.startsWith('max-ta') && 'max-table-size'.startsWith(self.name))`: it rejects
+`max-ta` to `max-table-size`, the starts that read as `max-table-size` alone.
+
 ## Rules
 
 | # | Rule | Where | Pinned by |
@@ -105,9 +119,10 @@ name (`--vers` prints the version). So each rule is `!'<name>'.startsWith(self.n
 | 1 | `args.threads: N` gives `--threads N` | `serving.threadsArgs` | `TestThreadsArgs` |
 | 2 | `threads` unset, CPU limit set: `--threads` = limit × 2, rounded up, at least 4 | `serving.threadsForCPULimit` | `TestThreadsArgs` |
 | 3 | `threads` unset, no CPU limit (or a limit of 0): no `--threads` | `serving.servingCPULimit` | `TestThreadsArgs` |
+| 3a | `args.maxTableSize: N` gives `--max-table-size N`; unset, nothing | `serving.maxTableSizeArgs` | `TestMaxTableSizeArgs` |
 | 4 | Each `extra` entry is one token, `--name=value` or `--name`, in order | `serving.extraFlags` | `TestExtraFlags` |
-| 5 | Order: `osrm-routed`, extra, `--threads`, `--algorithm`, `--mmap=true`, dataset path | `serving.servingCommand` | `TestBuildServingDeploymentCommand` |
-| 6 | Each of the three flags the code renders (`--threads`, `--algorithm`, `--mmap`) has an admission rule on `extra`. A drift guard; the names the operator only relies on are pinned by envtest | the CRD | `TestExtraArgRulesRejectEveryOperatorFlag` |
+| 5 | Order: `osrm-routed`, extra, `--threads`, `--max-table-size`, `--algorithm`, `--mmap=true`, dataset path | `serving.servingCommand` | `TestBuildServingDeploymentCommand` |
+| 6 | Each of the four flags the code renders (`--threads`, `--max-table-size`, `--algorithm`, `--mmap`) has an admission rule on `extra`. A drift guard; the names the operator only relies on are pinned by envtest | the CRD | `TestExtraArgRulesRejectEveryOperatorFlag` |
 | 7 | An edit of `args`, or of the CPU limit, that changes the command rolls the serving pods; no rebuild, no swap | Kubernetes, the normal serving apply | Kind, runbook section 4l |
 
 Derivation (rule 2), ratio 2, floor 4:
@@ -133,9 +148,13 @@ Why `extra` goes first: `--disable-feature-dataset` takes several values. Placed
 take the dataset path as one of them (seen: `osrm-routed --disable-feature-dataset=ROUTE_STEPS
 /x.osrm` fails with `Unknown feature dataset: /x.osrm`).
 
+Why `--max-table-size` comes right after `--threads`: the typed flags sit together, after `extra`
+(so a list flag there stops at them) and before the flags the operator always sets. Unset, each
+renders nothing, so a spec with neither field and no CPU limit renders the command of before.
+
 Repeated names. `extra` has no uniqueness rule. A list flag takes one entry per value. A repeated
 single-value flag stops `osrm-routed` at start:
-`option '--max-table-size' cannot be specified more than once`.
+`option '--max-matching-size' cannot be specified more than once`.
 
 ## Status and reporting
 
@@ -149,6 +168,8 @@ No new step. Step 3 (serving) builds the command from the spec, as for `loadMode
 ```mermaid
 flowchart LR
   E[args.extra] --> X["--name=value tokens"]
+  M{args.maxTableSize set?} -- yes --> S["--max-table-size N"]
+  M -- no --> Z[no --max-table-size]
   T{args.threads set?} -- yes --> N["--threads N"]
   T -- no --> L{CPU limit above 0?}
   L -- yes --> D["--threads ceil(limit x 2), at least 4"]
@@ -157,6 +178,8 @@ flowchart LR
   N --> C
   D --> C
   O --> C
+  S --> C
+  Z --> C
 ```
 
 ## Contract
@@ -164,17 +187,17 @@ flowchart LR
 | # | Invariant |
 | --- | --- |
 | I-A1 | The operator never parses an argument string; every token it renders comes from a typed field |
-| I-A2 | None of the three flags the operator renders, nor its start, is accepted in `extra` (envtest; `TestExtraArgRulesRejectEveryOperatorFlag` guards the rules against drift) |
-| I-A3 | A spec with no `args` and no CPU limit renders the same command as before this proposal (`TestBuildServingDeploymentCommand`, row "defaults") |
+| I-A2 | None of the four flags the operator renders, nor a start of it that reads as that flag alone, is accepted in `extra` (envtest; `TestExtraArgRulesRejectEveryOperatorFlag` guards the rules against drift) |
+| I-A3 | A spec with no `threads`, no `maxTableSize`, no `extra` and no CPU limit renders the same command as before this proposal (`TestBuildServingDeploymentCommand`, row "defaults") |
 
 Test rows:
 
 | File | Tests |
 | --- | --- |
-| `internal/serving/args_test.go` | `TestThreadsArgs`, `TestExtraFlags` (with a repeated name), `TestExtraArgRulesRejectEveryOperatorFlag` |
+| `internal/serving/args_test.go` | `TestThreadsArgs`, `TestMaxTableSizeArgs`, `TestExtraFlags` (with a repeated name), `TestExtraArgRulesRejectEveryOperatorFlag` |
 | `api/v1alpha1/osrmdeployment_types_test.go` | the generated DeepCopy of the new types (the base of the controller's status patch): a copy shares no pointer or slice with the original; nil copies to nil |
-| `internal/serving/pod_spec_test.go` | `TestBuildServingDeploymentCommand` |
-| `internal/controller/osrmdeployment_api_test.go` (envtest) | each managed name and a start of it rejected with its message (`memory_file` by the pattern); malformed names, values and 33 entries rejected, each with its field path and message; `threads` 0 and -1 rejected; a full `args` block, with a repeated name, round-trips and accepts an edit; a request with `extraArgs` and no field validation is stored without it |
+| `internal/serving/pod_spec_test.go` | `TestBuildServingDeploymentCommand` (with rows for `maxTableSize` with and without `threads`) |
+| `internal/controller/osrmdeployment_api_test.go` (envtest) | each managed name and a start of it rejected with its message (`memory_file` by the pattern; `max-table-size`, `max-table`, `max-ta`); malformed names, values and 33 entries rejected, each with its field path and message; `threads` and `maxTableSize` 0 and -1 rejected; a full `args` block, with a repeated name and the six other `max-*` limits in `extra`, round-trips and accepts an edit; a request with `extraArgs` and no field validation is stored without it |
 
 ## Compatibility and rollout
 
@@ -207,11 +230,11 @@ To move `extraArgs` with no window where pods run without them:
 | 1 | List each deployment's `extraArgs` (`kubectl get osrmdeployments -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.serving.extraArgs}{"\n"}{end}'`); the API no longer shows them once the new CRD is in. Edit the source manifests now, but merge or sync them only at step 4; with GitOps, pause sync and self-heal for the manager from step 2 to step 5, and for these deployments from step 2 until you sync them at step 4. |
 | 2 | Scale every manager that watches these deployments to 0: one per release, all sharing the CRD. |
 | 3 | Apply the new `OSRMDeployment` CRD on its own: rendered from the new chart and applied with `--field-manager=helm` after a Helm install (as in proposal 0011; with `crd.enabled=false` the render is empty, so apply the CRD the way you manage it), or `kubectl apply --server-side -f` the CRD after an `install.yaml` install. |
-| 4 | Set `spec.serving.args` on those deployments: `--threads` to `args.threads`, the rest to `args.extra`. Merge or sync the edited source manifests now. |
+| 4 | Set `spec.serving.args` on those deployments: `--threads` to `args.threads`, `--max-table-size` to `args.maxTableSize`, the rest to `args.extra`. Merge or sync the edited source manifests now. |
 | 5 | Upgrade each release (`helm upgrade`, or the new `install.yaml`). It starts the manager again; each affected deployment rolls once. |
 
 Without steps 2 and 4, the pods roll once without the arguments. Requests that need one fail until
-`args.extra` is set (with `max-table-size` gone, a `/table` request over 100 coordinates gets
+`args` is set (with `--max-table-size` gone, a `/table` request over 100 coordinates gets
 `TooBig`), and setting it rolls the pods again. This path was not run end to end; the `TooBig`
 answer was seen with the flag removed.
 
@@ -228,6 +251,7 @@ answer was seen with the flag removed.
 | Alternative | Why not |
 | --- | --- |
 | Keep a raw string list and parse it | Parsing argv is fragile: `--port`, `-p`, `--port=`, `--por` all mean the same flag. A typed list makes each rule one name check |
+| `max-table-size` as an `extra` entry, like the other limits | It is the one limit most matrix workloads raise, and the earlier spec used it as its example. A typed field gives it a minimum and a clear rejection in `extra`. The other limits may become flat fields under `args` later |
 | Flat `spec.serving.threads` | Splits the `osrm-routed` arguments over two places. One `args` block holds every argument |
 | Keep `extraArgs` deprecated for a release | Two fields that both feed the command, for an alpha API with few users. The owner chose a clean break |
 | Derive threads from the CPU request when there is no limit | A request is a floor, not a ceiling: the pod may use far more, and the count would be too low under load. No flag keeps OSRM's own default |
@@ -260,6 +284,9 @@ This operator rejects at admission: the user sees the error on `kubectl apply`, 
   to reject it, or change the probe, is open.
 - **A CPU limit from a namespace LimitRange** is not in the spec, so no `--threads` is passed. The
   operator does not read LimitRanges; set `threads` instead.
+- **The other request limits** (`max-viaroute-size`, `max-trip-size`, `max-matching-size`,
+  `max-nearest-size`, `max-alternatives`, `max-matching-radius`) stay in `extra`. Each may become a
+  flat field under `args`, like `maxTableSize`, if users need it.
 - **The build Job's thread count** is out of scope. The build tools also use every node CPU.
 
 ## Verification record

@@ -873,6 +873,7 @@ Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
 
 `spec.serving.args.threads` sets `--threads`. Unset, it is the CPU limit x 2, rounded up, at least 4;
 with no CPU limit above zero, no `--threads` is passed and `osrm-routed` uses the node's CPU count.
+`spec.serving.args.maxTableSize` sets `--max-table-size`; unset, nothing is passed.
 `spec.serving.args.extra` passes other flags as `--name=value`. Reuse a served deployment: every case
 below only rolls the pods, never a build.
 
@@ -900,11 +901,12 @@ table_120() {  # a /table request with 120 coordinates; osrm-routed's default ca
 | a. CPU limit | `set_serving '{"spec":{"serving":{"resources":{"limits":{"cpu":"3","memory":"1Gi"}}}}}'` | `--threads 6`; `Threads: 6` |
 | b. Explicit | `set_serving '{"spec":{"serving":{"args":{"threads":16}}}}'` | `--threads 16`; `Threads: 16`, even above the node's CPU count |
 | c. No CPU limit | `set_serving '{"spec":{"serving":{"args":null,"resources":null}}}'` | no `--threads`; `Threads:` is the node's CPU count |
-| d. Extra flag | `set_serving '{"spec":{"serving":{"args":{"extra":[{"name":"max-table-size","value":"8000"}]}}}}'` | `--max-table-size=8000`; `table_120` answers `"code":"Ok"` (in case c: `"code":"TooBig"`) |
-| e. Rejected | `set_serving '<patch>' --dry-run=server`, with extra name `threads`, `algo` or `port`; name `--max-table-size`; `threads: 0` | each rejected with its message |
-| f. Old field | `kubectl --context kind-<name> apply -f <manifest>`, a manifest with `spec.serving.extraArgs` | `strict decoding error: unknown field "spec.serving.extraArgs"`; with `--validate=ignore` it is dropped |
+| d. Table size | `set_serving '{"spec":{"serving":{"args":{"maxTableSize":8000}}}}'` | `--max-table-size 8000`; `table_120` answers `"code":"Ok"` (in case c: `"code":"TooBig"`) |
+| e. Extra flag | `set_serving '{"spec":{"serving":{"args":{"extra":[{"name":"max-matching-size","value":"1000"}]}}}}'` | `--max-matching-size=1000` first, then `--max-table-size 8000` |
+| f. Rejected | `set_serving '<patch>' --dry-run=server`, with extra name `threads`, `algo`, `port`, `max-table-size` or `max-ta`; name `--max-matching-size`; `threads: 0`; `maxTableSize: 0` | each rejected with its message |
+| g. Old field | `kubectl --context kind-<name> apply -f <manifest>`, a manifest with `spec.serving.extraArgs` | `strict decoding error: unknown field "spec.serving.extraArgs"`; with `--validate=ignore` it is dropped |
 
-After each of a to d: one new ReplicaSet, and `kubectl --context kind-<name> get osrmdatasets` still shows one dataset.
+After each of a to e: one new ReplicaSet, and `kubectl --context kind-<name> get osrmdatasets` still shows one dataset.
 
 ## 5. Check for RBAC gaps
 

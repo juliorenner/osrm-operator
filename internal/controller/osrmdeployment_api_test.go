@@ -345,6 +345,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			// whole-name row: its underscore fails the name pattern first.
 			const (
 				useThreads    = "set spec.serving.args.threads instead"
+				useTableSize  = "set spec.serving.args.maxTableSize instead"
 				useAlgorithm  = "set spec.dataset.algorithm"
 				useLoadMode   = "set spec.serving.loadMode"
 				ownCopy       = "each serving pod loads its own copy of the dataset"
@@ -356,6 +357,11 @@ var _ = Describe("OSRMDeployment Controller", func() {
 				{"threads", useThreads},
 				{"thread", useThreads},
 				{"t", useThreads},
+				// The other limit flags share "max-" and "max-t", so only a start
+				// from "max-ta" on reads as max-table-size alone.
+				{"max-table-size", useTableSize},
+				{"max-table", useTableSize},
+				{"max-ta", useTableSize},
 				{"algorithm", useAlgorithm},
 				{"algo", useAlgorithm},
 				{"mmap", useLoadMode},
@@ -389,7 +395,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 		It("should reject a malformed extra flag", func() {
 			tooMany := make([]osrmv1alpha1.ServingExtraArg, 33)
 			for i := range tooMany {
-				tooMany[i] = osrmv1alpha1.ServingExtraArg{Name: fmt.Sprintf("max-table-size-%d", i)}
+				tooMany[i] = osrmv1alpha1.ServingExtraArg{Name: fmt.Sprintf("max-matching-size-%d", i)}
 			}
 			const (
 				namePath    = "spec.serving.args.extra[0].name"
@@ -459,12 +465,30 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			}
 		})
 
+		It("should reject maxTableSize below 1", func() {
+			for _, size := range []int32{0, -1} {
+				deployment := newDeployment("bad-max-table-size")
+				deployment.Spec.Serving.Args.MaxTableSize = ptr.To(size)
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "maxTableSize %d", size)
+				Expect(err.Error()).To(ContainSubstring("spec.serving.args.maxTableSize"))
+				Expect(err.Error()).To(ContainSubstring("should be greater than or equal to 1"))
+			}
+		})
+
 		It("should accept and round-trip args, and accept an edit of them", func() {
 			deployment := newDeployment("serving-args")
 			deployment.Spec.Serving.Args = osrmv1alpha1.ServingArgsSpec{
-				Threads: ptr.To[int32](1),
+				Threads:      ptr.To[int32](1),
+				MaxTableSize: ptr.To[int32](8000),
 				Extra: []osrmv1alpha1.ServingExtraArg{
-					{Name: "max-table-size", Value: "8000"},
+					// The other limit flags share the start "max-" with
+					// max-table-size and stay accepted here.
+					{Name: "max-viaroute-size", Value: "1000"},
+					{Name: "max-trip-size", Value: "1000"},
+					{Name: "max-matching-size", Value: "1000"},
+					{Name: "max-nearest-size", Value: "1000"},
+					{Name: "max-alternatives", Value: "5"},
 					{Name: "max-matching-radius", Value: "-1.0"},
 					{Name: "verbosity", Value: "WARNING"},
 					{Name: "keepalive-timeout", Value: "10"},
@@ -485,6 +509,7 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(deployment.Spec.Serving.Args).To(Equal(*want))
 
 			deployment.Spec.Serving.Args.Threads = ptr.To[int32](64)
+			deployment.Spec.Serving.Args.MaxTableSize = nil
 			deployment.Spec.Serving.Args.Extra = nil
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
 		})

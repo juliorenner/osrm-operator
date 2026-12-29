@@ -136,7 +136,7 @@ The metrics are listed on [Metrics](operations/metrics.md).
 | `v0.5.0` | The upstream check asks a date again after a timeout, a network error, a 5xx or a 429, up to 3 attempts. Before, the first such answer failed the check. |
 | `v0.5.1` | A VolumeSnapshot error is waited on for up to 2 hours before the build fails. Before, the first error failed the build. |
 | `v0.6.0` | `spec.upgrade.schedule` accepts only schedules that fire at most once a month: one day of the month and `*` for the weekday, or `@monthly` / `@yearly` / `@annually` ([Schedule upgrades](tasks/scheduled-upgrades.md)). Each new date is a full download of the region, and Geofabrik blocks addresses that download too much. On a deployment that follows upstream (no `sourceDate`), a daily or weekly schedule already saved keeps working and keeps firing at its old rate until someone edits it; from then on only a monthly schedule is accepted. Other edits to the deployment, and status and scale writes, are not blocked by it (checked on Kubernetes 1.30, 1.31, 1.32, 1.33, 1.34 and 1.36). Change it to a monthly one when you upgrade. |
-| `v0.7.0` | **Breaking.** `spec.serving.extraArgs` is removed and dropped from saved deployments; flags move to `spec.serving.args` ([Upgrading to `v0.7.0`](#upgrading-to-v070)). New `args.threads`: unset, `--threads` is the CPU limit × 2, rounded up, at least 4, and with no CPU limit above zero it is not passed ([Threads](concepts/serving-pods.md#threads)). With a CPU limit above half the node's CPUs, or any CPU limit on a node with fewer than 4 CPUs, pods now run more threads than before, and each thread costs memory. Deployments with a CPU limit or `extraArgs` roll once. |
+| `v0.7.0` | **Breaking.** `spec.serving.extraArgs` is removed and dropped from saved deployments; flags move to `spec.serving.args`, where `--threads` and `--max-table-size` are typed fields ([Upgrading to `v0.7.0`](#upgrading-to-v070)). Unset, `args.threads` is the CPU limit × 2, rounded up, at least 4, and not passed with no CPU limit above zero ([Threads](concepts/serving-pods.md#threads)); unset, `args.maxTableSize` is not passed. With a CPU limit above half the node's CPUs, or any CPU limit on a node with fewer than 4 CPUs, pods now run more threads than before, and each thread costs memory. Deployments with a CPU limit or `extraArgs` roll once. |
 
 ### Upgrading to `v0.7.0`
 
@@ -145,24 +145,27 @@ Only deployments that use `spec.serving.extraArgs` need steps. Each flag moves t
 ```diff
  spec:
    serving:
--    extraArgs: ["--max-table-size", "8000", "--threads", "10"]
+-    extraArgs: ["--max-table-size", "8000", "--threads", "10", "--max-matching-size", "1000"]
 +    args:
 +      threads: 10
++      maxTableSize: 8000
 +      extra:
-+        - name: max-table-size
-+          value: "8000"
++        - name: max-matching-size
++          value: "1000"
 ```
 
 | Old form in `extraArgs` | New form |
 | --- | --- |
-| `"--max-table-size", "8000"` (two items) | one entry: `{name: max-table-size, value: "8000"}` |
-| `"--max-table-size=8000"` | the same one entry |
+| `"--max-matching-size", "1000"` (two items) | one entry: `{name: max-matching-size, value: "1000"}` |
+| `"--max-matching-size=1000"` | the same one entry |
 | a short flag, such as `"-l", "WARNING"` | the long name: `{name: verbosity, value: WARNING}` |
 | `"--threads", "10"` or `"-t", "10"` | `args.threads: 10`. `extra` rejects `threads` |
+| `"--max-table-size", "8000"` | `args.maxTableSize: 8000`. `extra` rejects `max-table-size` |
 | a flag with several values after it | one entry per value, same name ([Extra osrm-routed flags](concepts/load-modes-and-algorithm.md#extra-osrm-routed-flags)) |
 
 A dropped `--threads` is not an error: the count goes back to the CPU limit × 2 (at least 4), or,
-with no CPU limit, to the node's CPU count.
+with no CPU limit, to the node's CPU count. A dropped `--max-table-size` goes back to `osrm-routed`'s
+default of 100 coordinates: a larger `/table` request gets `TooBig` until `args.maxTableSize` is set.
 
 The old CRD does not know `args`, so the edit can only be made once the new CRD is in. To avoid a
 roll without the flags in between:
@@ -199,7 +202,7 @@ roll without the flags in between:
    again. Each deployment with a CPU limit or flags rolls once.
 
 Without steps 2 and 4, the pods roll once without the flags. Until you set `args`, requests that need
-a flag fail: with `max-table-size` gone, a `/table` request over 100 coordinates gets `TooBig`.
+a flag fail: with `--max-table-size` gone, a `/table` request over 100 coordinates gets `TooBig`.
 Setting `args` then rolls the pods again.
 
 What was run on Kind for this release:
