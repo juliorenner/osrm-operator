@@ -204,7 +204,7 @@ To move `extraArgs` with no window where pods run without them:
 
 | Step | Do |
 | --- | --- |
-| 1 | List each deployment's `extraArgs` (`kubectl get osrmdeployments -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.serving.extraArgs}{"\n"}{end}'`); the API no longer shows them once the new CRD is in. Edit the source manifests now, but merge or sync them only at step 4; with GitOps, pause sync and self-heal for the manager and these deployments from step 2 to step 5. |
+| 1 | List each deployment's `extraArgs` (`kubectl get osrmdeployments -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.serving.extraArgs}{"\n"}{end}'`); the API no longer shows them once the new CRD is in. Edit the source manifests now, but merge or sync them only at step 4; with GitOps, pause sync and self-heal for the manager from step 2 to step 5, and for these deployments from step 2 until you sync them at step 4. |
 | 2 | Scale every manager that watches these deployments to 0: one per release, all sharing the CRD. |
 | 3 | Apply the new `OSRMDeployment` CRD on its own: rendered from the new chart and applied with `--field-manager=helm` after a Helm install (as in proposal 0011; with `crd.enabled=false` the render is empty, so apply the CRD the way you manage it), or `kubectl apply --server-side -f` the CRD after an `install.yaml` install. |
 | 4 | Set `spec.serving.args` on those deployments: `--threads` to `args.threads`, the rest to `args.extra`. Merge or sync the edited source manifests now. |

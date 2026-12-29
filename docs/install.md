@@ -176,7 +176,8 @@ roll without the flags in between:
     Edit the source manifests (git, Helm values, a GitOps repository) now, but merge or sync them
     only at step 4: a manifest with `args` fails against the old CRD, and one that still has
     `extraArgs` fails the next `kubectl apply` against the new one. With GitOps, pause sync and
-    self-heal for the manager and these deployments from step 2 to step 5.
+    self-heal for the manager from step 2 to step 5, and for these deployments from step 2 until
+    you sync them at step 4.
 
 2. Stop every manager that watches these deployments: one per release, and the CRD is shared by all
    of them. For each one:
