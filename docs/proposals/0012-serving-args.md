@@ -240,7 +240,7 @@ answer was seen with the flag removed.
 
 | Upgrade path | Run on Kind? |
 | --- | --- |
-| `install.yaml` (`v0.6.0` release asset to the `v0.7.0` bundle), steps 1 to 5 | yes |
+| `install.yaml` (`v0.6.0` release asset to the `v0.7.0` bundle), steps 1 to 5 | yes, also with `maxTableSize` |
 | CRDs and manager from source (`make install`, `make deploy`), steps 1 to 5 | yes |
 | Helm, steps 2, 3 and 5 | yes, with no deployment |
 | Skipping steps 2 and 4 | no |
@@ -292,6 +292,9 @@ This operator rejects at admission: the user sees the error on `kubectl apply`, 
 ## Verification record
 
 Kind (single node, 12 CPUs, Kubernetes v1.37.0), `europe/monaco`, osrm-backend v6.0.0, 2026-12-29.
+Rows marked **(maxTableSize)** ran at `18f2ec7`, with the typed field. The others ran before it,
+at `ea1a371`, when `max-table-size` was still an `extra` entry; their `--max-table-size=8000` is
+that entry.
 
 | Case | What happened | Result |
 | --- | --- | --- |
@@ -312,3 +315,9 @@ Kind (single node, 12 CPUs, Kubernetes v1.37.0), `europe/monaco`, osrm-backend v
 | Repeated flags, parser | `--disable-feature-dataset=ROUTE_STEPS --disable-feature-dataset=ROUTE_GEOMETRY --version`; `--max-table-size=8000 --max-table-size=9000 --version` | the first parses (`v6.0.0`); the second fails: `option '--max-table-size' cannot be specified more than once` |
 | Repeated flags, serving | `args.extra` with both `disable-feature-dataset` values, then `ROUTE_GEOMETRY` alone | both pods start, then fail the health check on every try (`DisabledDataset_NameData`); the old pod keeps serving. Whether both values apply could not be seen: each value alone already disables the names |
 | RBAC | manager logs after both upgrades | no `forbidden` |
+| Ambiguous starts, parser **(maxTableSize)** | `osrm-routed --max-table=8000 --version`, `--max-ta=8000`; `--max-t=8000`, `--max-=8000`, `--ma=8000` | the first two parse (`v6.0.0`); the others fail: `option '--max-t=8000' is ambiguous and matches '--max-table-size', and '--max-trip-size'`, and for `max-`, `max`, `ma` all seven `max-*` flags |
+| Upgrade, `install.yaml`, steps 1 to 5 **(maxTableSize)** | `v0.6.0` release `install.yaml`, `extraArgs: ["--max-table-size", "8000", "--threads", "10"]`, CPU limit 3; step 1 listed `default/routing ["--max-table-size","8000","--threads","10"]`; manager scaled to 0; new CRD (`extraArgs` then read empty); at step 4 the edited manifest (`args: {threads: 10, maxTableSize: 8000}`) applied with strict `kubectl apply`; then the new `install.yaml` with `kubectl apply -f` | no roll until step 5; one roll after it; command `--threads 10 --max-table-size 8000`, log `Threads: 10`, 120-coordinate `/table` `Ok`; one dataset, one compile pod |
+| Table size **(maxTableSize)** | `maxTableSize` removed, then set to `8000` | `--max-table-size` gone and the `/table` request gets `TooBig` (`Too many table coordinates`); back on the command and `Ok` |
+| Extra names **(maxTableSize)** | server dry run of `extra` `max-table-size`, `max-table`, `max-ta`; `max-t` and the five other limits; `maxTableSize: 0` | the first three rejected: `name must not be max-table-size or a start of it from max-ta on: set spec.serving.args.maxTableSize instead`; the rest accepted; `0`: `should be greater than or equal to 1` |
+| Sibling flag **(maxTableSize)** | `extra` `max-matching-size: 1000` | command `--max-matching-size=1000 --threads 10 --max-table-size 8000 --algorithm ch ...`; `/table` still `Ok`; no rebuild |
+| RBAC **(maxTableSize)** | manager log at the end | no `forbidden` |

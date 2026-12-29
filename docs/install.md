@@ -209,7 +209,7 @@ What was run on Kind for this release:
 
 | Path | Run? |
 | --- | --- |
-| `install.yaml`, steps 1 to 5 (`v0.6.0` with `extraArgs: ["--max-table-size", "8000", "--threads", "10"]`) | yes: nothing rolled until step 5, then the pods rolled to `--max-table-size=8000 --threads 10` |
+| `install.yaml`, steps 1 to 5 (`v0.6.0` with `extraArgs: ["--max-table-size", "8000", "--threads", "10"]`, the edited manifest applied with `kubectl apply` at step 4) | yes: nothing rolled until step 5, then the pods rolled once to `--threads 10 --max-table-size 8000`, and a 120-coordinate `/table` answered `Ok` |
 | `kubectl apply` of the CRDs and manager from source (`make install`, `make deploy`), steps 1 to 5 | yes |
 | Helm, steps 2, 3 and 5 | yes, with no deployment: no conflict, the manager back at 1 replica |
 | Skipping steps 2 and 4 | no |
