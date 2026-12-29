@@ -136,7 +136,7 @@ The metrics are listed on [Metrics](operations/metrics.md).
 | `v0.5.0` | The upstream check asks a date again after a timeout, a network error, a 5xx or a 429, up to 3 attempts. Before, the first such answer failed the check. |
 | `v0.5.1` | A VolumeSnapshot error is waited on for up to 2 hours before the build fails. Before, the first error failed the build. |
 | `v0.6.0` | `spec.upgrade.schedule` accepts only schedules that fire at most once a month: one day of the month and `*` for the weekday, or `@monthly` / `@yearly` / `@annually` ([Schedule upgrades](tasks/scheduled-upgrades.md)). Each new date is a full download of the region, and Geofabrik blocks addresses that download too much. On a deployment that follows upstream (no `sourceDate`), a daily or weekly schedule already saved keeps working and keeps firing at its old rate until someone edits it; from then on only a monthly schedule is accepted. Other edits to the deployment, and status and scale writes, are not blocked by it (checked on Kubernetes 1.30, 1.31, 1.32, 1.33, 1.34 and 1.36). Change it to a monthly one when you upgrade. |
-| `v0.7.0` | **Breaking.** `spec.serving.extraArgs` is removed and dropped from saved deployments; flags move to `spec.serving.args` ([Upgrading to `v0.7.0`](#upgrading-to-v070)). New `args.threads`: unset, `--threads` is the CPU limit × 2, rounded up, at least 4, and with no CPU limit it is not passed ([Threads](concepts/serving-pods.md#threads)). With a CPU limit above half the node's CPUs, pods now run more threads than before, and each thread costs memory. Deployments with a CPU limit or `extraArgs` roll once. |
+| `v0.7.0` | **Breaking.** `spec.serving.extraArgs` is removed and dropped from saved deployments; flags move to `spec.serving.args` ([Upgrading to `v0.7.0`](#upgrading-to-v070)). New `args.threads`: unset, `--threads` is the CPU limit × 2, rounded up, at least 4, and with no CPU limit above zero it is not passed ([Threads](concepts/serving-pods.md#threads)). With a CPU limit above half the node's CPUs, or any CPU limit on a node with fewer than 4 CPUs, pods now run more threads than before, and each thread costs memory. Deployments with a CPU limit or `extraArgs` roll once. |
 
 ### Upgrading to `v0.7.0`
 
@@ -170,11 +170,13 @@ roll without the flags in between:
 1. List the old values, before anything else. Once the new CRD is in, the API no longer shows them:
 
     ```bash
-    kubectl get osrmdeployments -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,EXTRA_ARGS:.spec.serving.extraArgs'
+    kubectl get osrmdeployments -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.serving.extraArgs}{"\n"}{end}'
     ```
 
-    Also edit the source manifests (git, Helm values, a GitOps repository). A manifest that still has
-    `extraArgs` fails the next `kubectl apply`.
+    Edit the source manifests (git, Helm values, a GitOps repository) now, but merge or sync them
+    only at step 4: a manifest with `args` fails against the old CRD, and one that still has
+    `extraArgs` fails the next `kubectl apply` against the new one. With GitOps, pause sync and
+    self-heal for the manager and these deployments from step 2 to step 5.
 
 2. Stop every manager that watches these deployments: one per release, and the CRD is shared by all
    of them. For each one:
@@ -183,13 +185,15 @@ roll without the flags in between:
    finds it after a Helm install).
 3. Apply the new `OSRMDeployment` CRD, once. After a Helm install, render it with the release's own
    name and values, as in [Upgrading to `v0.5.0`](#upgrading-to-v050), with `--version 0.7.0`.
+   With `crd.enabled=false` that render is empty, because the release does not own the CRDs: apply
+   the CRD the way you manage it, for example with the `install.yaml` command.
    After an `install.yaml` install:
 
     ```bash
     kubectl apply --server-side -f https://raw.githubusercontent.com/juliorenner/osrm-operator/v0.7.0/config/crd/bases/osrm.juliorenner_osrmdeployments.yaml
     ```
 
-4. Set `spec.serving.args` on those deployments.
+4. Set `spec.serving.args` on those deployments: merge or sync the edited source manifests now.
 5. Upgrade each release: `helm upgrade`, or apply the new `install.yaml`. It starts the manager
    again. Each deployment with a CPU limit or flags rolls once.
 

@@ -6,13 +6,15 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-// The controller copies the OSRMDeployment before it builds the serving command,
+const tableSizeName = "max-table-size"
+
+// The controller's copy of the OSRMDeployment is the base of its status patch,
 // so a copy of spec.serving.args must share no pointer or slice with the original:
 // editing the copy's thread count or extra flags leaves the original as it was.
 func TestServingArgsDeepCopyIsIndependent(t *testing.T) {
 	original := &OSRMDeployment{Spec: OSRMDeploymentSpec{Serving: ServingSpec{Args: ServingArgsSpec{
 		Threads: ptr.To[int32](6),
-		Extra:   []ServingExtraArg{{Name: "max-table-size", Value: "8000"}},
+		Extra:   []ServingExtraArg{{Name: tableSizeName, Value: "8000"}},
 	}}}}
 
 	copied := original.DeepCopy()
@@ -26,11 +28,23 @@ func TestServingArgsDeepCopyIsIndependent(t *testing.T) {
 	if args.Extra[0].Value != "8000" {
 		t.Errorf("original extra value = %q after editing the copy, want 8000", args.Extra[0].Value)
 	}
+}
 
-	argsCopy := args.DeepCopy()
-	argsCopy.Extra = append(argsCopy.Extra, ServingExtraArg{Name: "verbosity", Value: "WARNING"})
-	if len(original.Spec.Serving.Args.Extra) != 1 {
-		t.Errorf("original has %d extra flags after appending to a copy, want 1", len(original.Spec.Serving.Args.Extra))
+func TestServingArgsSpecDeepCopyIsIndependent(t *testing.T) {
+	original := &ServingArgsSpec{
+		Threads: ptr.To[int32](6),
+		Extra:   []ServingExtraArg{{Name: tableSizeName, Value: "8000"}},
+	}
+
+	copied := original.DeepCopy()
+	*copied.Threads = 12
+	copied.Extra[0].Value = "9000"
+
+	if *original.Threads != 6 {
+		t.Errorf("original threads = %d after editing the copy, want 6", *original.Threads)
+	}
+	if original.Extra[0].Value != "8000" {
+		t.Errorf("original extra value = %q after editing the copy, want 8000", original.Extra[0].Value)
 	}
 }
 
@@ -46,7 +60,7 @@ func TestServingArgsDeepCopyOfNil(t *testing.T) {
 }
 
 func TestServingExtraArgDeepCopy(t *testing.T) {
-	original := &ServingExtraArg{Name: "max-table-size", Value: "8000"}
+	original := &ServingExtraArg{Name: tableSizeName, Value: "8000"}
 	copied := original.DeepCopy()
 	copied.Value = "9000"
 	if original.Value != "8000" {

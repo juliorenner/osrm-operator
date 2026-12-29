@@ -363,11 +363,11 @@ type ServingProbeSpec struct {
 // ServingArgsSpec holds the osrm-routed arguments of the serving pods.
 type ServingArgsSpec struct {
 	// Threads is how many threads osrm-routed runs to answer requests. When
-	// unset and spec.serving.resources.limits.cpu is set, it is twice the CPU
-	// limit, rounded up, and at least 4. When unset and there is no CPU limit,
-	// no thread count is passed, and osrm-routed runs one thread per CPU of
-	// the node: that count ignores the pod's share of the node and changes
-	// with the node type. More threads than CPUs add concurrency, not
+	// unset and spec.serving.resources.limits.cpu is above zero, it is twice
+	// the CPU limit, rounded up, and at least 4. When unset and there is no
+	// CPU limit above zero, no thread count is passed, and osrm-routed runs
+	// one thread per CPU of the node: that count ignores the pod's share of
+	// the node and changes with the node type. More threads than CPUs add concurrency, not
 	// throughput: a short request or a health check does not wait behind a
 	// long one. Each thread costs some memory. A CPU limit that the namespace
 	// adds by default, and not this spec, is not seen here, so no thread count
@@ -382,9 +382,9 @@ type ServingArgsSpec struct {
 	// {name: max-table-size, value: "8000"} raises the default cap of 100
 	// coordinates per table request. osrm-routed reads the start of a flag
 	// name as that flag, so a name that is the start of a flag the operator
-	// sets or relies on is rejected too. A flag that takes a list of values,
-	// such as disable-feature-dataset, takes one entry per value; any other
-	// flag given twice stops the new pod from starting. A flag osrm-routed
+	// sets or relies on is rejected too. A flag that takes several values
+	// takes one entry per value; any other flag given twice stops the new pod
+	// from starting. A flag osrm-routed
 	// rejects leaves the new pod crash-looping while the old pods keep
 	// serving; the cause is in the new pod's log.
 	// +kubebuilder:validation:MaxItems=32

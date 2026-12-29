@@ -872,7 +872,7 @@ Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
 ## 4l. Exercise it — osrm-routed arguments (proposal 0012)
 
 `spec.serving.args.threads` sets `--threads`. Unset, it is the CPU limit x 2, rounded up, at least 4;
-with no CPU limit, no `--threads` is passed and `osrm-routed` uses the node's CPU count.
+with no CPU limit above zero, no `--threads` is passed and `osrm-routed` uses the node's CPU count.
 `spec.serving.args.extra` passes other flags as `--name=value`. Reuse a served deployment: every case
 below only rolls the pods, never a build.
 
@@ -890,7 +890,7 @@ table_120() {  # a /table request with 120 coordinates; osrm-routed's default ca
   kubectl --context kind-<name> port-forward svc/osrmdeployment-sample 18080:80 >/dev/null & local pf=$!
   sleep 3
   local coords; coords=$(python3 -c 'print(";".join(f"{7.41+0.0001*i:.5f},{43.73+0.0001*(i%10):.5f}" for i in range(120)))')
-  curl -s "http://localhost:18080/table/v1/driving/$coords" | head -c 120; echo
+  curl -s "http://localhost:18080/table/v1/driving/$coords" | grep -o '"code":"[^"]*"'
   kill "$pf"
 }
 ```
@@ -902,9 +902,9 @@ table_120() {  # a /table request with 120 coordinates; osrm-routed's default ca
 | c. No CPU limit | `set_serving '{"spec":{"serving":{"args":null,"resources":null}}}'` | no `--threads`; `Threads:` is the node's CPU count |
 | d. Extra flag | `set_serving '{"spec":{"serving":{"args":{"extra":[{"name":"max-table-size","value":"8000"}]}}}}'` | `--max-table-size=8000`; `table_120` answers `"code":"Ok"` (in case c: `"code":"TooBig"`) |
 | e. Rejected | `set_serving '<patch>' --dry-run=server`, with extra name `threads`, `algo` or `port`; name `--max-table-size`; `threads: 0` | each rejected with its message |
-| f. Old field | `kubectl apply` a manifest with `spec.serving.extraArgs` | `strict decoding error: unknown field "spec.serving.extraArgs"`; with `--validate=ignore` it is dropped |
+| f. Old field | `kubectl --context kind-<name> apply -f <manifest>`, a manifest with `spec.serving.extraArgs` | `strict decoding error: unknown field "spec.serving.extraArgs"`; with `--validate=ignore` it is dropped |
 
-After each of a to d: one new ReplicaSet, and `kubectl get osrmdatasets` still shows one dataset.
+After each of a to d: one new ReplicaSet, and `kubectl --context kind-<name> get osrmdatasets` still shows one dataset.
 
 ## 5. Check for RBAC gaps
 

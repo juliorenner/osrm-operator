@@ -85,8 +85,8 @@ dataset's size in memory. A tight limit means OOM-killed pods.
 | Spec | `--threads` |
 | --- | --- |
 | `spec.serving.args.threads: N` | `N` |
-| No `threads`, a CPU limit (`resources.limits.cpu`) | the CPU limit × 2, rounded up, at least 4. Limit `250m` gives 4, `2500m` gives 5, `3` gives 6. |
-| No `threads`, no CPU limit | not passed. `osrm-routed` then runs one thread per CPU of the **node**. |
+| No `threads`, a CPU limit (`resources.limits.cpu`) above zero | the CPU limit × 2, rounded up, at least 4. Limit `250m` gives 4, `2500m` gives 5, `3` gives 6. |
+| No `threads`, no CPU limit, or a limit of `0` | not passed. `osrm-routed` then runs one thread per CPU of the **node**. |
 
 - **Why more threads than CPUs.** Extra threads add concurrency, not throughput. A short request
   or a health check does not wait behind a long `/table` request.

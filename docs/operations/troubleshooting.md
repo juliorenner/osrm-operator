@@ -84,6 +84,9 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
 - **The pod crash-loops right away.** A flag in `spec.serving.args.extra` may be rejected by
   `osrm-routed`. Read the new pod's logs and events. The serving Deployment's `Progressing`
   condition only shows that the rollout stalled.
+- **The pod runs, but never becomes ready: its health check fails with `DisabledDataset_NameData`.**
+  The health check needs the name data that `disable-feature-dataset` turns off. Remove
+  `disable-feature-dataset` from `spec.serving.args.extra`.
 
 During a swap the old pods keep serving through all of this. If the rollout makes no progress for
 the progress deadline (20 minutes by default; in practice, a new pod is not

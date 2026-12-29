@@ -427,11 +427,12 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			// A missing name and an empty value only reach the API server when
 			// written out: the Go fields omit or require themselves.
 			for i, tc := range []struct {
-				entry   map[string]any
-				message string
+				entry    map[string]any
+				messages []string
 			}{
-				{map[string]any{"value": "8000"}, "spec.serving.args.extra[0].name: Required value"},
-				{map[string]any{"name": "max-trip-size", "value": ""}, valuePath},
+				{map[string]any{"value": "8000"}, []string{"spec.serving.args.extra[0].name: Required value"}},
+				{map[string]any{"name": "max-trip-size", "value": ""},
+					[]string{valuePath, "should be at least 1 chars long"}},
 			} {
 				raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(
 					newDeployment(fmt.Sprintf("bad-extra-entry-%d", i)))
@@ -442,7 +443,9 @@ var _ = Describe("OSRMDeployment Controller", func() {
 					"spec", "serving", "args", "extra")).To(Succeed())
 				err = k8sClient.Create(ctx, obj)
 				Expect(err).To(HaveOccurred(), "%v", tc.entry)
-				Expect(err.Error()).To(ContainSubstring(tc.message), "%v", tc.entry)
+				for _, message := range tc.messages {
+					Expect(err.Error()).To(ContainSubstring(message), "%v", tc.entry)
+				}
 			}
 		})
 

@@ -61,12 +61,13 @@ spec:
     # the cause is on the serving Deployment's Progressing condition.
     # loadMode: mmap
     # osrm-routed arguments. Rolls out in place. threads defaults to twice
-    # limits.cpu (rounded up, at least 4); with no CPU limit no thread count is
-    # passed and osrm-routed runs one thread per CPU of the node. extra passes
-    # flags the API does not model, as --name=value, in order; the flags the
-    # operator sets or relies on (threads, algorithm, mmap, port, ip, ...) are
-    # rejected at admission. osrm-routed caps /table requests at 100
-    # coordinates by default; matrix workloads raise it here.
+    # limits.cpu (rounded up, at least 4); with no CPU limit above zero no
+    # thread count is passed and osrm-routed runs one thread per CPU of the
+    # node. extra passes flags the API does not model, in order: an entry
+    # with a value renders as --name=value, one without as a bare --name. The
+    # flags the operator sets or relies on (threads, algorithm, mmap, port,
+    # ip, ...) are rejected at admission. osrm-routed caps /table requests at
+    # 100 coordinates by default; matrix workloads raise it here.
     # args:
     #   threads: 6
     #   extra:

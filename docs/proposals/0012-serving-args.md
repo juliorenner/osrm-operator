@@ -17,7 +17,7 @@
 - **New `spec.serving.args`** with `threads` and `extra`. It **replaces `spec.serving.extraArgs`**,
   which is removed with no deprecation period (the API is `v1alpha1`).
 - **`args.threads`** sets `--threads`. Unset, it is derived from the CPU limit: limit × 2, rounded
-  up, at least 4. With no CPU limit, no `--threads` is passed.
+  up, at least 4. With no CPU limit above zero, no `--threads` is passed.
 - **`args.extra`** is a list of `{name, value}`. Each entry becomes one `--name=value` (or `--name`)
   token, in order. The operator never parses a raw argument string.
 - **Names the operator sets or relies on are rejected at admission**, and so is the start of one:
@@ -172,7 +172,7 @@ Test rows:
 | File | Tests |
 | --- | --- |
 | `internal/serving/args_test.go` | `TestThreadsArgs`, `TestExtraFlags` (with a repeated name), `TestExtraArgRulesRejectEveryOperatorFlag` |
-| `api/v1alpha1/osrmdeployment_types_test.go` | `TestServingArgsDeepCopyIsIndependent`, `TestServingArgsDeepCopyOfNil`, `TestServingExtraArgDeepCopy` |
+| `api/v1alpha1/osrmdeployment_types_test.go` | the generated DeepCopy of the new types (the base of the controller's status patch): a copy shares no pointer or slice with the original; nil copies to nil |
 | `internal/serving/pod_spec_test.go` | `TestBuildServingDeploymentCommand` |
 | `internal/controller/osrmdeployment_api_test.go` (envtest) | each managed name and a start of it rejected with its message (`memory_file` by the pattern); malformed names, values and 33 entries rejected, each with its field path and message; `threads` 0 and -1 rejected; a full `args` block, with a repeated name, round-trips and accepts an edit; a request with `extraArgs` and no field validation is stored without it |
 
@@ -187,8 +187,8 @@ What the upgrade does, per deployment:
 | neither | no | no |
 
 The thread count can go up. Before, with no `--threads`, it was the node's CPU count. With a CPU
-limit it is now the limit × 2: a limit above half the node's CPUs gets more threads than before, and
-each thread costs memory. A `--threads` from `extraArgs` that is not moved to `args.threads` falls
+limit it is now the limit × 2, at least 4: a limit above half the node's CPUs, or any CPU limit on a
+node with fewer than 4 CPUs, gets more threads than before, and each thread costs memory. A `--threads` from `extraArgs` that is not moved to `args.threads` falls
 back to the derived count, or to the node's CPU count with no CPU limit.
 
 `extraArgs` once the new CRD is installed (Helm, Argo CD and Flux were not tried):
@@ -204,10 +204,10 @@ To move `extraArgs` with no window where pods run without them:
 
 | Step | Do |
 | --- | --- |
-| 1 | List each deployment's `extraArgs` (`kubectl get osrmdeployments -A -o custom-columns=...`, in `docs/install.md`); the API no longer shows them once the new CRD is in. Edit the source manifests too, or the next strict apply fails. |
+| 1 | List each deployment's `extraArgs` (`kubectl get osrmdeployments -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.serving.extraArgs}{"\n"}{end}'`); the API no longer shows them once the new CRD is in. Edit the source manifests now, but merge or sync them only at step 4; with GitOps, pause sync and self-heal for the manager and these deployments from step 2 to step 5. |
 | 2 | Scale every manager that watches these deployments to 0: one per release, all sharing the CRD. |
-| 3 | Apply the new `OSRMDeployment` CRD on its own: rendered from the new chart and applied with `--field-manager=helm` after a Helm install (as in proposal 0011), or `kubectl apply --server-side -f` the CRD after an `install.yaml` install. |
-| 4 | Set `spec.serving.args` on those deployments: `--threads` to `args.threads`, the rest to `args.extra`. |
+| 3 | Apply the new `OSRMDeployment` CRD on its own: rendered from the new chart and applied with `--field-manager=helm` after a Helm install (as in proposal 0011; with `crd.enabled=false` the render is empty, so apply the CRD the way you manage it), or `kubectl apply --server-side -f` the CRD after an `install.yaml` install. |
+| 4 | Set `spec.serving.args` on those deployments: `--threads` to `args.threads`, the rest to `args.extra`. Merge or sync the edited source manifests now. |
 | 5 | Upgrade each release (`helm upgrade`, or the new `install.yaml`). It starts the manager again; each affected deployment rolls once. |
 
 Without steps 2 and 4, the pods roll once without the arguments. Requests that need one fail until
@@ -217,7 +217,7 @@ answer was seen with the flag removed.
 
 | Upgrade path | Run on Kind? |
 | --- | --- |
-| `install.yaml` (`v0.6.0` release asset to this branch's bundle), steps 1 to 5 | yes |
+| `install.yaml` (`v0.6.0` release asset to the `v0.7.0` bundle), steps 1 to 5 | yes |
 | CRDs and manager from source (`make install`, `make deploy`), steps 1 to 5 | yes |
 | Helm, steps 2, 3 and 5 | yes, with no deployment |
 | Skipping steps 2 and 4 | no |
@@ -273,15 +273,15 @@ Kind (single node, 12 CPUs, Kubernetes v1.37.0), `europe/monaco`, osrm-backend v
 | Stored `extraArgs`, new CRD | object created under the old CRD, then the new CRD applied | `spec.serving` reads back without `extraArgs` |
 | `extraArgs` under the new CRD | `kubectl apply`; then `--validate=ignore` | rejected (`strict decoding error: unknown field "spec.serving.extraArgs"`); dropped silently |
 | `args` under the old CRD | `kubectl apply`; then `--validate=ignore` | rejected (`unknown field "spec.serving.args"`); dropped silently |
-| Upgrade, Helm path, steps 2, 3 and 5 (no OSRMDeployment) | `v0.6.0`'s chart (the base of this change) installed with Helm v4.3; manager scaled to 0; new CRD rendered and applied with `--field-manager=helm`; `helm upgrade` to this branch's chart | no conflict; the upgrade sets the manager back to 1 replica |
+| Upgrade, Helm path, steps 2, 3 and 5 (no OSRMDeployment) | `v0.6.0`'s chart (the base of this change) installed with Helm v4.3; manager scaled to 0; new CRD rendered and applied with `--field-manager=helm`; `helm upgrade` to the `v0.7.0` chart | no conflict; the upgrade sets the manager back to 1 replica |
 | Comparable operators | Prometheus Operator API reference (`additionalArgs`), Strimzi "Configuring" guide (Kafka `config`), CloudNativePG `postgresql_conf.md` (fixed parameters) | as in the table above |
-| Upgrade, steps 1 to 5 (from source) | `v0.6.0` operator built from source, serving `extraArgs: ["--max-table-size", "8000"]` with a CPU limit of 3 (`Threads: 12`, the node's CPUs); manager scaled to 0, new CRDs, `args.extra` set, then this branch's operator | one new ReplicaSet; command `--max-table-size=8000 --threads 6`; log `Threads: 6`; no new dataset |
+| Upgrade, steps 1 to 5 (from source) | `v0.6.0` operator built from source, serving `extraArgs: ["--max-table-size", "8000"]` with a CPU limit of 3 (`Threads: 12`, the node's CPUs); manager scaled to 0, new CRDs, `args.extra` set, then the `v0.7.0` operator | one new ReplicaSet; command `--max-table-size=8000 --threads 6`; log `Threads: 6`; no new dataset |
 | Explicit threads | `args.threads: 16` on the 12-CPU node | `--threads 16`, log `Threads: 16`: no cap at the node's CPU count |
 | No CPU limit | `args: null`, CPU limit removed | no `--threads`; log `Threads: 12`; a 120-coordinate `/table` gets `TooBig` |
 | Extra flag | `args.extra` `max-table-size: 8000`, CPU limit `2500m` | `--max-table-size=8000 --threads 5`; the same `/table` request answers `Ok` |
 | Each edit above | new ReplicaSet, old pod gone | one dataset and one compile pod throughout: no rebuild, no swap |
 | Rejected at admission | extra `threads`, `algo`, `port`; name `--max-table-size`, `max_table_size`; `threads: 0` | each rejected with its message (server dry run) |
-| Upgrade, `install.yaml`, steps 1 to 5 | `v0.6.0` release `install.yaml`, `extraArgs: ["--max-table-size", "8000", "--threads", "10"]`, CPU limit 3 (`Threads: 10`); step 1 listed `[--max-table-size 8000 --threads 10]`; manager scaled to 0, new CRD, `args` set, then this branch's `install.yaml` with `kubectl apply -f` | no roll until step 5; the apply set the manager back to 1 replica; final command `--max-table-size=8000 --threads 10`, log `Threads: 10`, 120-coordinate `/table` `Ok`; one dataset, one compile pod |
+| Upgrade, `install.yaml`, steps 1 to 5 | `v0.6.0` release `install.yaml`, `extraArgs: ["--max-table-size", "8000", "--threads", "10"]`, CPU limit 3 (`Threads: 10`); step 1 (the earlier `custom-columns` form) listed `[--max-table-size 8000 --threads 10]`; manager scaled to 0, new CRD, `args` set, then the `v0.7.0` `install.yaml` with `kubectl apply -f` | no roll until step 5; the apply set the manager back to 1 replica; final command `--max-table-size=8000 --threads 10`, log `Threads: 10`, 120-coordinate `/table` `Ok`; one dataset, one compile pod |
 | Repeated flags, parser | `--disable-feature-dataset=ROUTE_STEPS --disable-feature-dataset=ROUTE_GEOMETRY --version`; `--max-table-size=8000 --max-table-size=9000 --version` | the first parses (`v6.0.0`); the second fails: `option '--max-table-size' cannot be specified more than once` |
 | Repeated flags, serving | `args.extra` with both `disable-feature-dataset` values, then `ROUTE_GEOMETRY` alone | both pods start, then fail the health check on every try (`DisabledDataset_NameData`); the old pod keeps serving. Whether both values apply could not be seen: each value alone already disables the names |
 | RBAC | manager logs after both upgrades | no `forbidden` |
