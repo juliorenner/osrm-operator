@@ -269,7 +269,7 @@ func TestBuildServingDeploymentCommand(t *testing.T) {
 			args: osrmv1alpha1.ServingArgsSpec{
 				Threads: ptr.To[int32](4),
 				Extra: []osrmv1alpha1.ServingExtraArg{
-					tableSizeArg, {Name: "disable-feature-dataset", Value: "ROUTE_STEPS"}},
+					tableSizeArg, {Name: featureDatasetName, Value: "ROUTE_STEPS"}},
 			},
 			want: []string{servingBinary, tableSizeFlag, "--disable-feature-dataset=ROUTE_STEPS",
 				threadsFlag, "4", algorithmFlag, "ch", mmapFlag, datasetPath},

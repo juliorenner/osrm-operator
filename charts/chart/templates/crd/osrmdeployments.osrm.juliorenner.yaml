@@ -1269,9 +1269,11 @@ spec:
                           {name: max-table-size, value: "8000"} raises the default cap of 100
                           coordinates per table request. osrm-routed reads the start of a flag
                           name as that flag, so a name that is the start of a flag the operator
-                          sets or relies on is rejected too. A flag osrm-routed rejects leaves
-                          the new pod crash-looping while the old pods keep serving; the cause is
-                          in the new pod's log.
+                          sets or relies on is rejected too. A flag that takes a list of values,
+                          such as disable-feature-dataset, takes one entry per value; any other
+                          flag given twice stops the new pod from starting. A flag osrm-routed
+                          rejects leaves the new pod crash-looping while the old pods keep
+                          serving; the cause is in the new pod's log.
                         items:
                           description: |-
                             ServingExtraArg is one osrm-routed flag, passed as --name=value, or as
@@ -1302,8 +1304,8 @@ spec:
                           - message: 'name must not be algorithm or the start of it:
                               the algorithm comes from the dataset, set spec.dataset.algorithm'
                             rule: '!''algorithm''.startsWith(self.name)'
-                          - message: 'name must not be mmap or memory_file or the
-                              start of either: set spec.serving.loadMode'
+                          - message: 'name must not be mmap, or the start of mmap
+                              or of its old name memory_file: set spec.serving.loadMode'
                             rule: '![''mmap'', ''memory_file''].exists(f, f.startsWith(self.name))'
                           - message: 'name must not be shared-memory or dataset-name
                               or the start of either: each serving pod loads its own
@@ -1331,7 +1333,9 @@ spec:
                           the node: that count ignores the pod's share of the node and changes
                           with the node type. More threads than CPUs add concurrency, not
                           throughput: a short request or a health check does not wait behind a
-                          long one. Each thread costs some memory.
+                          long one. Each thread costs some memory. A CPU limit that the namespace
+                          adds by default, and not this spec, is not seen here, so no thread count
+                          is passed: set threads yourself in that case.
                         format: int32
                         minimum: 1
                         type: integer

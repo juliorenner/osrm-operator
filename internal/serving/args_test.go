@@ -72,6 +72,10 @@ func TestExtraFlags(t *testing.T) {
 		{name: "order is kept", extra: []osrmv1alpha1.ServingExtraArg{
 			tableSizeArg, {Name: "keepalive-timeout", Value: "10"}, {Name: "verbosity", Value: "WARNING"}},
 			want: []string{tableSizeFlag, "--keepalive-timeout=10", "--verbosity=WARNING"}},
+		// A list flag takes one entry per value; both stay, in order.
+		{name: "a repeated name renders twice", extra: []osrmv1alpha1.ServingExtraArg{
+			{Name: featureDatasetName, Value: "ROUTE_STEPS"}, {Name: featureDatasetName, Value: "ROUTE_GEOMETRY"}},
+			want: []string{"--disable-feature-dataset=ROUTE_STEPS", "--disable-feature-dataset=ROUTE_GEOMETRY"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := extraFlags(tc.extra); !slices.Equal(got, tc.want) {
@@ -81,9 +85,10 @@ func TestExtraFlags(t *testing.T) {
 	}
 }
 
-// Every flag the operator puts on the command must be rejected in
-// spec.serving.args.extra, or a user could set it twice. The admission rules live
-// in the CRD; this pins them to the flags the code renders.
+// A drift guard for the three flags the code renders itself (--threads,
+// --algorithm, --mmap): each must have an admission rule on
+// spec.serving.args.extra, or a user could set it twice. It does not check the
+// names the operator only relies on (port, ip, base, ...); the envtest specs do.
 func TestExtraArgRulesRejectEveryOperatorFlag(t *testing.T) {
 	rules := strings.Join(extraArgRulesOfGeneratedCRD(t), "\n")
 	for _, flag := range []string{threadsFlag, algorithmFlag, mmapFlag} {
@@ -113,6 +118,9 @@ func extraArgRulesOfGeneratedCRD(t *testing.T) []string {
 var tableSizeArg = osrmv1alpha1.ServingExtraArg{Name: "max-table-size", Value: "8000"}
 
 const tableSizeFlag = "--max-table-size=8000"
+
+// featureDatasetName is a flag that takes a list of values.
+const featureDatasetName = "disable-feature-dataset"
 
 func cpuLimit(limit string) *osrmv1alpha1.ComputeResources {
 	return &osrmv1alpha1.ComputeResources{

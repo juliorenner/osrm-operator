@@ -882,7 +882,17 @@ show() {  # the serving command and the thread count osrm-routed logged
   kubectl --context kind-<name> get deploy "$1" -o jsonpath='{.spec.template.spec.containers[0].command}{"\n"}'
   kubectl --context kind-<name> logs deploy/"$1" | grep 'Threads:'
 }
-set_serving() { kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge -p "$1"; }
+set_serving() {  # patch spec.serving; extra arguments (such as --dry-run=server) go to kubectl
+  local patch="$1"; shift
+  kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge -p "$patch" "$@"
+}
+table_120() {  # a /table request with 120 coordinates; osrm-routed's default cap is 100
+  kubectl --context kind-<name> port-forward svc/osrmdeployment-sample 18080:80 >/dev/null & local pf=$!
+  sleep 3
+  local coords; coords=$(python3 -c 'print(";".join(f"{7.41+0.0001*i:.5f},{43.73+0.0001*(i%10):.5f}" for i in range(120)))')
+  curl -s "http://localhost:18080/table/v1/driving/$coords" | head -c 120; echo
+  kill "$pf"
+}
 ```
 
 | Case | Do | Expect |
@@ -890,8 +900,8 @@ set_serving() { kubectl --context kind-<name> patch osrmdeployment osrmdeploymen
 | a. CPU limit | `set_serving '{"spec":{"serving":{"resources":{"limits":{"cpu":"3","memory":"1Gi"}}}}}'` | `--threads 6`; `Threads: 6` |
 | b. Explicit | `set_serving '{"spec":{"serving":{"args":{"threads":16}}}}'` | `--threads 16`; `Threads: 16`, even above the node's CPU count |
 | c. No CPU limit | `set_serving '{"spec":{"serving":{"args":null,"resources":null}}}'` | no `--threads`; `Threads:` is the node's CPU count |
-| d. Extra flag | `set_serving '{"spec":{"serving":{"args":{"extra":[{"name":"max-table-size","value":"8000"}]}}}}'` | `--max-table-size=8000`; a `/table` request with 120 coordinates answers `Ok` (without the flag: `TooBig`) |
-| e. Rejected | add `--dry-run=server` to the patch: extra name `threads`, `algo` or `port`; name `--max-table-size`; `threads: 0` | each rejected with its message |
+| d. Extra flag | `set_serving '{"spec":{"serving":{"args":{"extra":[{"name":"max-table-size","value":"8000"}]}}}}'` | `--max-table-size=8000`; `table_120` answers `"code":"Ok"` (in case c: `"code":"TooBig"`) |
+| e. Rejected | `set_serving '<patch>' --dry-run=server`, with extra name `threads`, `algo` or `port`; name `--max-table-size`; `threads: 0` | each rejected with its message |
 | f. Old field | `kubectl apply` a manifest with `spec.serving.extraArgs` | `strict decoding error: unknown field "spec.serving.extraArgs"`; with `--validate=ignore` it is dropped |
 
 After each of a to d: one new ReplicaSet, and `kubectl get osrmdatasets` still shows one dataset.

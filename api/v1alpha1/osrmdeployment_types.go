@@ -369,7 +369,9 @@ type ServingArgsSpec struct {
 	// the node: that count ignores the pod's share of the node and changes
 	// with the node type. More threads than CPUs add concurrency, not
 	// throughput: a short request or a health check does not wait behind a
-	// long one. Each thread costs some memory.
+	// long one. Each thread costs some memory. A CPU limit that the namespace
+	// adds by default, and not this spec, is not seen here, so no thread count
+	// is passed: set threads yourself in that case.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	Threads *int32 `json:"threads,omitempty"`
@@ -380,9 +382,11 @@ type ServingArgsSpec struct {
 	// {name: max-table-size, value: "8000"} raises the default cap of 100
 	// coordinates per table request. osrm-routed reads the start of a flag
 	// name as that flag, so a name that is the start of a flag the operator
-	// sets or relies on is rejected too. A flag osrm-routed rejects leaves
-	// the new pod crash-looping while the old pods keep serving; the cause is
-	// in the new pod's log.
+	// sets or relies on is rejected too. A flag that takes a list of values,
+	// such as disable-feature-dataset, takes one entry per value; any other
+	// flag given twice stops the new pod from starting. A flag osrm-routed
+	// rejects leaves the new pod crash-looping while the old pods keep
+	// serving; the cause is in the new pod's log.
 	// +kubebuilder:validation:MaxItems=32
 	// +listType=atomic
 	// +optional
@@ -393,7 +397,7 @@ type ServingArgsSpec struct {
 // --name when it has no value.
 // +kubebuilder:validation:XValidation:rule="!'threads'.startsWith(self.name)",message="name must not be threads or the start of it: set spec.serving.args.threads instead"
 // +kubebuilder:validation:XValidation:rule="!'algorithm'.startsWith(self.name)",message="name must not be algorithm or the start of it: the algorithm comes from the dataset, set spec.dataset.algorithm"
-// +kubebuilder:validation:XValidation:rule="!['mmap', 'memory_file'].exists(f, f.startsWith(self.name))",message="name must not be mmap or memory_file or the start of either: set spec.serving.loadMode"
+// +kubebuilder:validation:XValidation:rule="!['mmap', 'memory_file'].exists(f, f.startsWith(self.name))",message="name must not be mmap, or the start of mmap or of its old name memory_file: set spec.serving.loadMode"
 // +kubebuilder:validation:XValidation:rule="!['shared-memory', 'dataset-name'].exists(f, f.startsWith(self.name))",message="name must not be shared-memory or dataset-name or the start of either: each serving pod loads its own copy of the dataset"
 // +kubebuilder:validation:XValidation:rule="!['port', 'ip'].exists(f, f.startsWith(self.name))",message="name must not be port or ip or the start of either: the Service and the probes rely on their defaults"
 // +kubebuilder:validation:XValidation:rule="!'base'.startsWith(self.name)",message="name must not be base or the start of it: the operator sets the dataset path"

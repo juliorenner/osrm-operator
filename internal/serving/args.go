@@ -9,8 +9,8 @@ import (
 
 const threadsFlag = "--threads"
 
-// The thread count derived from a CPU limit. Both values are provisional until a
-// load test confirms them. More threads than CPUs add concurrency, not throughput:
+// The thread count derived from a CPU limit. Both values are provisional: not measured
+// yet, and a load test may change them. More threads than CPUs add concurrency, not throughput:
 // a short request or a health check does not queue behind a long table request,
 // and the cost of an idle thread is a little memory. The floor keeps a small pod
 // able to answer its probes while it serves a long request.

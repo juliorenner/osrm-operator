@@ -90,12 +90,13 @@ dataset's size in memory. A tight limit means OOM-killed pods.
 
 - **Why more threads than CPUs.** Extra threads add concurrency, not throughput. A short request
   or a health check does not wait behind a long `/table` request.
-- **The cost is memory.** Each thread costs memory. On a 22-CPU node with no
-  thread count, a 2Gi pod was OOM-killed; with `--threads 10` it fit
-  ([Measured results](../operations/measured-results.md#heap)).
+- **The cost is memory.** On a 22-CPU node with no thread count, a 2Gi pod was OOM-killed; with
+  `--threads 10` it fit ([Measured results](../operations/measured-results.md#heap)).
 - **With no CPU limit** the count follows the node, not the pod. It changes when the pod lands on a
   bigger or smaller node. Set a CPU limit or `threads` to make it fixed.
-- The ratio 2 and the floor 4 are provisional: a load test will confirm them.
+- **A CPU limit set by the namespace** (a default from a LimitRange) is not in the spec, so the
+  operator does not see it and passes no `--threads`. Set `threads` in that case.
+- The ratio 2 and the floor 4 are not measured yet; a load test may change them.
 - An edit of `threads`, or of the CPU limit, rolls the serving pods. It never rebuilds or swaps
   the dataset.
 

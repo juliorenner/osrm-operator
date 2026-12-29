@@ -340,24 +340,42 @@ var _ = Describe("OSRMDeployment Controller", func() {
 
 		It("should reject an extra flag the operator sets or relies on, or the start of one", func() {
 			// osrm-routed reads the start of a flag name as that flag, so
-			// "thread" and "algo" are rejected like the full names.
-			const useThreads = "set spec.serving.args.threads instead"
-			const stopsOSRM = "they stop osrm-routed before it serves"
+			// "thread" and "algo" are rejected like the full names. Each managed
+			// name is listed whole and by a start of it. memory_file has no
+			// whole-name row: its underscore fails the name pattern first.
+			const (
+				useThreads    = "set spec.serving.args.threads instead"
+				useAlgorithm  = "set spec.dataset.algorithm"
+				useLoadMode   = "set spec.serving.loadMode"
+				ownCopy       = "each serving pod loads its own copy of the dataset"
+				keepDefaults  = "the Service and the probes rely on their defaults"
+				operatorsPath = "the operator sets the dataset path"
+				stopsOSRM     = "they stop osrm-routed before it serves"
+			)
 			for _, tc := range []struct{ name, message string }{
 				{"threads", useThreads},
 				{"thread", useThreads},
 				{"t", useThreads},
-				{"algorithm", "set spec.dataset.algorithm"},
-				{"algo", "set spec.dataset.algorithm"},
-				{"mmap", "set spec.serving.loadMode"},
-				{"memory", "set spec.serving.loadMode"},
-				{"shared-memory", "each serving pod loads its own copy of the dataset"},
-				{"dataset-name", "each serving pod loads its own copy of the dataset"},
-				{"port", "the Service and the probes rely on their defaults"},
-				{"ip", "the Service and the probes rely on their defaults"},
-				{"base", "the operator sets the dataset path"},
+				{"algorithm", useAlgorithm},
+				{"algo", useAlgorithm},
+				{"mmap", useLoadMode},
+				{"mm", useLoadMode},
+				{"memory", useLoadMode},
+				{"shared-memory", ownCopy},
+				{"shared", ownCopy},
+				{"dataset-name", ownCopy},
+				{"dataset", ownCopy},
+				{"port", keepDefaults},
+				{"po", keepDefaults},
+				{"ip", keepDefaults},
+				{"i", keepDefaults},
+				{"base", operatorsPath},
+				{"ba", operatorsPath},
 				{"trial", stopsOSRM},
+				{"tri", stopsOSRM},
 				{"help", stopsOSRM},
+				{"he", stopsOSRM},
+				{"version", stopsOSRM},
 				{"vers", stopsOSRM},
 			} {
 				deployment := newDeployment("managed-extra-arg")
@@ -373,31 +391,58 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			for i := range tooMany {
 				tooMany[i] = osrmv1alpha1.ServingExtraArg{Name: fmt.Sprintf("max-table-size-%d", i)}
 			}
-			for name, extra := range map[string][]osrmv1alpha1.ServingExtraArg{
-				"dashes in the name":        {{Name: "--max-table-size", Value: "8000"}},
-				"an underscore":             {{Name: "max_table_size"}},
-				"an upper-case letter":      {{Name: "Max-table-size"}},
-				"a leading digit":           {{Name: "1max"}},
-				"a name over 64 characters": {{Name: "m" + strings.Repeat("a", 64)}},
-				"a value over 256":          {{Name: "max-matching-size", Value: strings.Repeat("9", 257)}},
-				"33 entries":                tooMany,
+			const (
+				namePath    = "spec.serving.args.extra[0].name"
+				valuePath   = "spec.serving.args.extra[0].value"
+				namePattern = "should match '^[a-z][a-z0-9-]*$'"
+			)
+			for _, tc := range []struct {
+				name     string
+				extra    []osrmv1alpha1.ServingExtraArg
+				messages []string
+			}{
+				{"dashes in the name", []osrmv1alpha1.ServingExtraArg{{Name: "--max-table-size", Value: "8000"}},
+					[]string{namePath, namePattern}},
+				{"an underscore", []osrmv1alpha1.ServingExtraArg{{Name: "max_table_size"}}, []string{namePath, namePattern}},
+				{"memory_file, whose underscore fails the pattern", []osrmv1alpha1.ServingExtraArg{{Name: "memory_file"}},
+					[]string{namePath, namePattern}},
+				{"an upper-case letter", []osrmv1alpha1.ServingExtraArg{{Name: "Max-table-size"}}, []string{namePath, namePattern}},
+				{"a leading digit", []osrmv1alpha1.ServingExtraArg{{Name: "1max"}}, []string{namePath, namePattern}},
+				{"a name over 64 characters", []osrmv1alpha1.ServingExtraArg{{Name: "m" + strings.Repeat("a", 64)}},
+					[]string{namePath, "Too long"}},
+				{"a value over 256 characters",
+					[]osrmv1alpha1.ServingExtraArg{{Name: "max-matching-size", Value: strings.Repeat("9", 257)}},
+					[]string{valuePath, "Too long"}},
+				{"33 entries", tooMany, []string{"spec.serving.args.extra", "Too many"}},
 			} {
 				deployment := newDeployment("bad-extra-arg")
-				deployment.Spec.Serving.Args.Extra = extra
-				Expect(k8sClient.Create(ctx, deployment)).NotTo(Succeed(), name)
+				deployment.Spec.Serving.Args.Extra = tc.extra
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), tc.name)
+				for _, message := range tc.messages {
+					Expect(err.Error()).To(ContainSubstring(message), tc.name)
+				}
 			}
 
 			// A missing name and an empty value only reach the API server when
 			// written out: the Go fields omit or require themselves.
-			for i, entry := range []map[string]any{{"value": "8000"}, {"name": "max-trip-size", "value": ""}} {
+			for i, tc := range []struct {
+				entry   map[string]any
+				message string
+			}{
+				{map[string]any{"value": "8000"}, "spec.serving.args.extra[0].name: Required value"},
+				{map[string]any{"name": "max-trip-size", "value": ""}, valuePath},
+			} {
 				raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(
 					newDeployment(fmt.Sprintf("bad-extra-entry-%d", i)))
 				Expect(err).NotTo(HaveOccurred())
 				obj := &unstructured.Unstructured{Object: raw}
 				obj.SetGroupVersionKind(osrmv1alpha1.SchemeGroupVersion.WithKind("OSRMDeployment"))
-				Expect(unstructured.SetNestedSlice(obj.Object, []any{entry},
+				Expect(unstructured.SetNestedSlice(obj.Object, []any{tc.entry},
 					"spec", "serving", "args", "extra")).To(Succeed())
-				Expect(k8sClient.Create(ctx, obj)).NotTo(Succeed(), "%v", entry)
+				err = k8sClient.Create(ctx, obj)
+				Expect(err).To(HaveOccurred(), "%v", tc.entry)
+				Expect(err.Error()).To(ContainSubstring(tc.message), "%v", tc.entry)
 			}
 		})
 
@@ -420,7 +465,9 @@ var _ = Describe("OSRMDeployment Controller", func() {
 					{Name: "max-matching-radius", Value: "-1.0"},
 					{Name: "verbosity", Value: "WARNING"},
 					{Name: "keepalive-timeout", Value: "10"},
+					// A list flag takes one entry per value, so a name may repeat.
 					{Name: "disable-feature-dataset", Value: "ROUTE_STEPS"},
+					{Name: "disable-feature-dataset", Value: "ROUTE_GEOMETRY"},
 					{Name: "m" + strings.Repeat("a", 63)},
 				},
 			}
@@ -439,9 +486,10 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
 		})
 
-		It("should drop a spec.serving.extraArgs field, which no longer exists", func() {
-			// The field was removed: the API server prunes it as an unknown
-			// field (strict clients such as kubectl reject it instead).
+		It("should store a request carrying spec.serving.extraArgs without that field", func() {
+			// The field was removed. A client that asks for no field
+			// validation, like this one, gets it pruned; a strict client such
+			// as kubectl apply is rejected instead (not covered here).
 			raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(newDeployment("old-extra-args"))
 			Expect(err).NotTo(HaveOccurred())
 			old := &unstructured.Unstructured{Object: raw}

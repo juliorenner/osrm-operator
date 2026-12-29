@@ -71,11 +71,16 @@ spec:
 
 - Each entry becomes `--name=value`, or `--name` with no value, in the order you list them.
 - The API server rejects the flags the operator sets or relies on: `threads`, `algorithm`, `mmap`,
-  `memory_file`, `shared-memory`, `dataset-name`, `port`, `ip`, `base`, `trial`, `help` and
-  `version`. `osrm-routed` reads the start of a flag name as that flag, so `thread` or `algo` are
-  rejected too.
-- At most 32 entries. A name is lowercase letters, digits and dashes, up to 64 characters. A value
-  is up to 256 characters.
+  `shared-memory`, `dataset-name`, `port`, `ip`, `base`, `trial`, `help` and `version`.
+  `osrm-routed` reads the start of a flag name as that flag, so the start of any of these is
+  rejected too (`thread`, `algo`), and so is the start of `memory_file`, an old name for `mmap`
+  (`memory`).
+- At most 32 entries. A name starts with a letter and has lowercase letters, digits and dashes,
+  1 to 64 characters. A value, when set, is 1 to 256 characters.
+- A flag that takes several values takes one entry per value, with the same name. Any other flag
+  given twice stops the pod from starting: `option '--max-table-size' cannot be specified more than once`.
+- `disable-feature-dataset`, with either value, makes the pods fail their health check, so they never
+  become ready (seen with osrm-backend v6.0.0).
 - The thread count has its own field: [Threads](serving-pods.md#threads).
 - An edit rolls the serving pods. It never rebuilds or swaps the dataset.
 - A flag that `osrm-routed` rejects leaves the new pod crash-looping, and the old pods serving. With
