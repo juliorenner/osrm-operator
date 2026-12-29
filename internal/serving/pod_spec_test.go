@@ -210,11 +210,13 @@ func timingOf(p *corev1.Probe) probeTiming {
 // The serve command takes --algorithm from the DATASET (the effective value, never
 // spec.dataset.algorithm: a swap must keep the old pods on the old dataset's flag)
 // and --mmap from spec.serving.loadMode, with unset fields reading as ch and heap.
+// spec.serving.args adds --threads and the extra flags.
 func TestBuildServingDeploymentCommand(t *testing.T) {
 	const datasetPath = "/data/croatia-260711.osrm"
 	for _, tc := range []struct {
 		name, specAlgorithm, datasetAlgorithm, loadMode string
-		extraArgs                                       []string
+		args                                            osrmv1alpha1.ServingArgsSpec
+		resources                                       *osrmv1alpha1.ComputeResources
 		want                                            []string
 	}{
 		{
@@ -250,21 +252,35 @@ func TestBuildServingDeploymentCommand(t *testing.T) {
 			want:             []string{servingBinary, algorithmFlag, "mld", mmapFlag, datasetPath},
 		},
 		{
-			// extraArgs sit before the operator's flags, never next to the
-			// dataset path, so a user flag with an implicit value cannot
-			// swallow the path.
-			name:      "extraArgs go first, verbatim",
-			loadMode:  osrmv1alpha1.LoadModeMmap,
-			extraArgs: []string{"--max-table-size", "8000", "--threads", "4"},
-			want: []string{servingBinary, "--max-table-size", "8000", "--threads", "4",
-				algorithmFlag, "ch", mmapFlag, datasetPath},
+			name: "explicit threads come before the algorithm",
+			args: osrmv1alpha1.ServingArgsSpec{Threads: ptr.To[int32](6)},
+			want: []string{servingBinary, threadsFlag, "6", algorithmFlag, "ch", datasetPath},
+		},
+		{
+			name:      "a CPU limit derives the thread count",
+			resources: &osrmv1alpha1.ComputeResources{Limits: &osrmv1alpha1.ComputeQuantities{CPU: ptr.To(resource.MustParse("3"))}},
+			want:      []string{servingBinary, threadsFlag, "6", algorithmFlag, "ch", datasetPath},
+		},
+		{
+			// Extra flags sit before the operator's flags, never next to the
+			// dataset path, so a multi-value flag cannot swallow the path.
+			name:     "extra flags go first, in order",
+			loadMode: osrmv1alpha1.LoadModeMmap,
+			args: osrmv1alpha1.ServingArgsSpec{
+				Threads: ptr.To[int32](4),
+				Extra: []osrmv1alpha1.ServingExtraArg{
+					tableSizeArg, {Name: "disable-feature-dataset", Value: "ROUTE_STEPS"}},
+			},
+			want: []string{servingBinary, tableSizeFlag, "--disable-feature-dataset=ROUTE_STEPS",
+				threadsFlag, "4", algorithmFlag, "ch", mmapFlag, datasetPath},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dep, ds := newDeployment(), newBuiltDataset()
 			dep.Spec.Dataset.Algorithm = tc.specAlgorithm
 			dep.Spec.Serving.LoadMode = tc.loadMode
-			dep.Spec.Serving.ExtraArgs = tc.extraArgs
+			dep.Spec.Serving.Args = tc.args
+			dep.Spec.Serving.Resources = tc.resources
 			ds.Spec.Algorithm = tc.datasetAlgorithm
 
 			c := servingContainerOf(t, buildDeployment(t, dep, ds))

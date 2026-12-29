@@ -90,6 +90,17 @@ func TestStartupWindowRuleRepeatsTheDefaults(t *testing.T) {
 // spec.serving.probes.startup in the generated OSRMDeployment CRD.
 func startupRuleOfGeneratedCRD(t *testing.T) string {
 	t.Helper()
+	startup := servingSchemaOfGeneratedCRD(t, "probes", "startup")
+	if len(startup.Validations) != 1 {
+		t.Fatalf("spec.serving.probes.startup has %d rules, want 1", len(startup.Validations))
+	}
+	return startup.Validations[0].Rule
+}
+
+// servingSchemaOfGeneratedCRD returns the schema at spec.serving.<path> in the
+// generated OSRMDeployment CRD.
+func servingSchemaOfGeneratedCRD(t *testing.T, path ...string) schemaNode {
+	t.Helper()
 	raw, err := os.ReadFile("../../config/crd/bases/osrm.juliorenner_osrmdeployments.yaml")
 	if err != nil {
 		t.Fatalf("reading the generated CRD: %v", err)
@@ -109,19 +120,17 @@ func startupRuleOfGeneratedCRD(t *testing.T) string {
 	if len(crd.Spec.Versions) != 1 {
 		t.Fatalf("CRD has %d versions, want 1", len(crd.Spec.Versions))
 	}
-	startup := crd.Spec.Versions[0].Schema.OpenAPIV3Schema
-	for _, field := range []string{"spec", "serving", "probes", "startup"} {
-		startup = startup.Properties[field]
+	node := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["serving"]
+	for _, field := range path {
+		node = node.Properties[field]
 	}
-	if len(startup.Validations) != 1 {
-		t.Fatalf("spec.serving.probes.startup has %d rules, want 1", len(startup.Validations))
-	}
-	return startup.Validations[0].Rule
+	return node
 }
 
 // schemaNode is the part of an OpenAPI schema the rule lookup walks.
 type schemaNode struct {
 	Properties  map[string]schemaNode `json:"properties"`
+	Items       *schemaNode           `json:"items"`
 	Validations []struct {
 		Rule string `json:"rule"`
 	} `json:"x-kubernetes-validations"`

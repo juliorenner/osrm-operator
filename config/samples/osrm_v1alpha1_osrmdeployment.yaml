@@ -60,11 +60,17 @@ spec:
     # pod that fails to start leaves the old pods serving and the CR Ready;
     # the cause is on the serving Deployment's Progressing condition.
     # loadMode: mmap
-    # Extra osrm-routed arguments, passed through verbatim. Rolls out in place.
-    # The flags the operator owns (algorithm, mmap, port, ip, dataset path, ...)
-    # are rejected at admission. osrm-routed caps /table requests at 100
+    # osrm-routed arguments. Rolls out in place. threads defaults to twice
+    # limits.cpu (rounded up, at least 4); with no CPU limit no thread count is
+    # passed and osrm-routed runs one thread per CPU of the node. extra passes
+    # flags the API does not model, as --name=value, in order; the flags the
+    # operator sets or relies on (threads, algorithm, mmap, port, ip, ...) are
+    # rejected at admission. osrm-routed caps /table requests at 100
     # coordinates by default; matrix workloads raise it here.
-    # extraArgs: ["--max-table-size", "8000"]
+    # args:
+    #   threads: 6
+    #   extra:
+    #     - {name: max-table-size, value: "8000"}
     # Probe timings, with Kubernetes probe field names. An unset field keeps
     # its default. A new pod gets periodSeconds x failureThreshold of startup
     # to load the dataset (default 2 x 450 = 15 minutes) and is restarted

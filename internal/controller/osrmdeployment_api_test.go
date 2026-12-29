@@ -338,30 +338,127 @@ var _ = Describe("OSRMDeployment Controller", func() {
 			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
 		})
 
-		It("should reject extraArgs that set an operator-owned flag or a dataset path", func() {
-			for _, args := range [][]string{
-				{"--algorithm=mld"}, {"-a", "mld"}, {"--mmap=true"}, {"-p", "8080"}, {"--port=8080"},
-				{"--shared-memory"}, {"/data/other.osrm"}, {"--trial"},
+		It("should reject an extra flag the operator sets or relies on, or the start of one", func() {
+			// osrm-routed reads the start of a flag name as that flag, so
+			// "thread" and "algo" are rejected like the full names.
+			const useThreads = "set spec.serving.args.threads instead"
+			const stopsOSRM = "they stop osrm-routed before it serves"
+			for _, tc := range []struct{ name, message string }{
+				{"threads", useThreads},
+				{"thread", useThreads},
+				{"t", useThreads},
+				{"algorithm", "set spec.dataset.algorithm"},
+				{"algo", "set spec.dataset.algorithm"},
+				{"mmap", "set spec.serving.loadMode"},
+				{"memory", "set spec.serving.loadMode"},
+				{"shared-memory", "each serving pod loads its own copy of the dataset"},
+				{"dataset-name", "each serving pod loads its own copy of the dataset"},
+				{"port", "the Service and the probes rely on their defaults"},
+				{"ip", "the Service and the probes rely on their defaults"},
+				{"base", "the operator sets the dataset path"},
+				{"trial", stopsOSRM},
+				{"help", stopsOSRM},
+				{"vers", stopsOSRM},
 			} {
-				deployment := newDeployment("bad-extra-args")
-				deployment.Spec.Serving.ExtraArgs = args
+				deployment := newDeployment("managed-extra-arg")
+				deployment.Spec.Serving.Args.Extra = []osrmv1alpha1.ServingExtraArg{{Name: tc.name, Value: "1"}}
 				err := k8sClient.Create(ctx, deployment)
-				Expect(err).To(HaveOccurred(), "extraArgs %v should be rejected", args)
-				Expect(err.Error()).To(ContainSubstring("extraArgs must not set an argument the operator owns"))
+				Expect(err).To(HaveOccurred(), "extra name %q should be rejected", tc.name)
+				Expect(err.Error()).To(ContainSubstring(tc.message), tc.name)
 			}
 		})
 
-		It("should accept and round-trip pass-through extraArgs", func() {
-			deployment := newDeployment("extra-args")
-			deployment.Spec.Serving.ExtraArgs = []string{"--max-table-size", "8000", "--threads", "4"}
+		It("should reject a malformed extra flag", func() {
+			tooMany := make([]osrmv1alpha1.ServingExtraArg, 33)
+			for i := range tooMany {
+				tooMany[i] = osrmv1alpha1.ServingExtraArg{Name: fmt.Sprintf("max-table-size-%d", i)}
+			}
+			for name, extra := range map[string][]osrmv1alpha1.ServingExtraArg{
+				"dashes in the name":        {{Name: "--max-table-size", Value: "8000"}},
+				"an underscore":             {{Name: "max_table_size"}},
+				"an upper-case letter":      {{Name: "Max-table-size"}},
+				"a leading digit":           {{Name: "1max"}},
+				"a name over 64 characters": {{Name: "m" + strings.Repeat("a", 64)}},
+				"a value over 256":          {{Name: "max-matching-size", Value: strings.Repeat("9", 257)}},
+				"33 entries":                tooMany,
+			} {
+				deployment := newDeployment("bad-extra-arg")
+				deployment.Spec.Serving.Args.Extra = extra
+				Expect(k8sClient.Create(ctx, deployment)).NotTo(Succeed(), name)
+			}
+
+			// A missing name and an empty value only reach the API server when
+			// written out: the Go fields omit or require themselves.
+			for i, entry := range []map[string]any{{"value": "8000"}, {"name": "max-trip-size", "value": ""}} {
+				raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(
+					newDeployment(fmt.Sprintf("bad-extra-entry-%d", i)))
+				Expect(err).NotTo(HaveOccurred())
+				obj := &unstructured.Unstructured{Object: raw}
+				obj.SetGroupVersionKind(osrmv1alpha1.SchemeGroupVersion.WithKind("OSRMDeployment"))
+				Expect(unstructured.SetNestedSlice(obj.Object, []any{entry},
+					"spec", "serving", "args", "extra")).To(Succeed())
+				Expect(k8sClient.Create(ctx, obj)).NotTo(Succeed(), "%v", entry)
+			}
+		})
+
+		It("should reject threads below 1", func() {
+			for _, threads := range []int32{0, -1} {
+				deployment := newDeployment("bad-threads")
+				deployment.Spec.Serving.Args.Threads = ptr.To(threads)
+				err := k8sClient.Create(ctx, deployment)
+				Expect(err).To(HaveOccurred(), "threads %d", threads)
+				Expect(err.Error()).To(ContainSubstring("spec.serving.args.threads"))
+			}
+		})
+
+		It("should accept and round-trip args, and accept an edit of them", func() {
+			deployment := newDeployment("serving-args")
+			deployment.Spec.Serving.Args = osrmv1alpha1.ServingArgsSpec{
+				Threads: ptr.To[int32](1),
+				Extra: []osrmv1alpha1.ServingExtraArg{
+					{Name: "max-table-size", Value: "8000"},
+					{Name: "max-matching-radius", Value: "-1.0"},
+					{Name: "verbosity", Value: "WARNING"},
+					{Name: "keepalive-timeout", Value: "10"},
+					{Name: "disable-feature-dataset", Value: "ROUTE_STEPS"},
+					{Name: "m" + strings.Repeat("a", 63)},
+				},
+			}
+			want := deployment.Spec.Serving.Args.DeepCopy()
 			Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
 			})
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: deployment.Name, Namespace: deployment.Namespace},
-				deployment)).To(Succeed())
-			Expect(deployment.Spec.Serving.ExtraArgs).To(Equal([]string{"--max-table-size", "8000", "--threads", "4"}))
+			key := types.NamespacedName{Name: deployment.Name, Namespace: deployment.Namespace}
+			Expect(k8sClient.Get(ctx, key, deployment)).To(Succeed())
+			Expect(deployment.Spec.Serving.Args).To(Equal(*want))
+
+			deployment.Spec.Serving.Args.Threads = ptr.To[int32](64)
+			deployment.Spec.Serving.Args.Extra = nil
+			Expect(k8sClient.Update(ctx, deployment)).To(Succeed())
+		})
+
+		It("should drop a spec.serving.extraArgs field, which no longer exists", func() {
+			// The field was removed: the API server prunes it as an unknown
+			// field (strict clients such as kubectl reject it instead).
+			raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(newDeployment("old-extra-args"))
+			Expect(err).NotTo(HaveOccurred())
+			old := &unstructured.Unstructured{Object: raw}
+			old.SetGroupVersionKind(osrmv1alpha1.SchemeGroupVersion.WithKind("OSRMDeployment"))
+			Expect(unstructured.SetNestedStringSlice(old.Object, []string{"--max-table-size", "8000"},
+				"spec", "serving", "extraArgs")).To(Succeed())
+			Expect(k8sClient.Create(ctx, old)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+			})
+
+			stored := &unstructured.Unstructured{}
+			stored.SetGroupVersionKind(old.GroupVersionKind())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(old), stored)).To(Succeed())
+			_, found, err := unstructured.NestedFieldNoCopy(stored.Object, "spec", "serving", "extraArgs")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(found).To(BeFalse())
 		})
 
 		It("should accept updating spec.dataset.backendVersion", func() {
