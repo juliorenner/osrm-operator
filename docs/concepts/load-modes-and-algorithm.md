@@ -56,19 +56,27 @@ spec:
 
 ## Extra osrm-routed flags
 
-`spec.serving.extraArgs` passes more flags to `osrm-routed`, as given. For example, to raise the
-default limit of 100 coordinates per `/table` request:
+`spec.serving.args.extra` passes more flags to `osrm-routed`. Each entry is one flag: its long name
+without the dashes, and an optional value. For example, to raise the default limit of 100
+coordinates per `/table` request:
 
 ```yaml
 spec:
   serving:
-    extraArgs: ["--max-table-size", "8000"]
+    args:
+      extra:
+        - name: max-table-size
+          value: "8000"
 ```
 
-- The operator sets `--algorithm`, `--mmap` and the dataset path itself. The API server rejects
-  those, and also flags that are not supported or that the Service and probes rely on: `--memory_file`,
-  shared memory, dataset name, port, IP, `--trial`, help and version. Any argument ending in `.osrm`
-  is rejected too.
-- At most 32 arguments, each at most 256 characters.
+- Each entry becomes `--name=value`, or `--name` with no value, in the order you list them.
+- The API server rejects the flags the operator sets or relies on: `threads`, `algorithm`, `mmap`,
+  `memory_file`, `shared-memory`, `dataset-name`, `port`, `ip`, `base`, `trial`, `help` and
+  `version`. `osrm-routed` reads the start of a flag name as that flag, so `thread` or `algo` are
+  rejected too.
+- At most 32 entries. A name is lowercase letters, digits and dashes, up to 64 characters. A value
+  is up to 256 characters.
+- The thread count has its own field: [Threads](serving-pods.md#threads).
+- An edit rolls the serving pods. It never rebuilds or swaps the dataset.
 - A flag that `osrm-routed` rejects leaves the new pod crash-looping, and the old pods serving. With
   no old pod, `Ready` reads `Deploying` or `Unavailable` ([Troubleshooting](../operations/troubleshooting.md#pods-are-slow-to-start-or-never-become-ready)).

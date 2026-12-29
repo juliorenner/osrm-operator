@@ -869,6 +869,33 @@ kubectl --context kind-<name> delete pod startup-window
 
 Expect no `forbidden` in the manager log (section 5): the feature adds no RBAC.
 
+## 4l. Exercise it — osrm-routed arguments (proposal 0012)
+
+`spec.serving.args.threads` sets `--threads`. Unset, it is the CPU limit x 2, rounded up, at least 4;
+with no CPU limit, no `--threads` is passed and `osrm-routed` uses the node's CPU count.
+`spec.serving.args.extra` passes other flags as `--name=value`. Reuse a served deployment: every case
+below only rolls the pods, never a build.
+
+```bash
+show() {  # the serving command and the thread count osrm-routed logged
+  kubectl --context kind-<name> rollout status deploy "$1"
+  kubectl --context kind-<name> get deploy "$1" -o jsonpath='{.spec.template.spec.containers[0].command}{"\n"}'
+  kubectl --context kind-<name> logs deploy/"$1" | grep 'Threads:'
+}
+set_serving() { kubectl --context kind-<name> patch osrmdeployment osrmdeployment-sample --type merge -p "$1"; }
+```
+
+| Case | Do | Expect |
+| --- | --- | --- |
+| a. CPU limit | `set_serving '{"spec":{"serving":{"resources":{"limits":{"cpu":"3","memory":"1Gi"}}}}}'` | `--threads 6`; `Threads: 6` |
+| b. Explicit | `set_serving '{"spec":{"serving":{"args":{"threads":16}}}}'` | `--threads 16`; `Threads: 16`, even above the node's CPU count |
+| c. No CPU limit | `set_serving '{"spec":{"serving":{"args":null,"resources":null}}}'` | no `--threads`; `Threads:` is the node's CPU count |
+| d. Extra flag | `set_serving '{"spec":{"serving":{"args":{"extra":[{"name":"max-table-size","value":"8000"}]}}}}'` | `--max-table-size=8000`; a `/table` request with 120 coordinates answers `Ok` (without the flag: `TooBig`) |
+| e. Rejected | add `--dry-run=server` to the patch: extra name `threads`, `algo` or `port`; name `--max-table-size`; `threads: 0` | each rejected with its message |
+| f. Old field | `kubectl apply` a manifest with `spec.serving.extraArgs` | `strict decoding error: unknown field "spec.serving.extraArgs"`; with `--validate=ignore` it is dropped |
+
+After each of a to d: one new ReplicaSet, and `kubectl get osrmdatasets` still shows one dataset.
+
 ## 5. Check for RBAC gaps
 
 ```bash

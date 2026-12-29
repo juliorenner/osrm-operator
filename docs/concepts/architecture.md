@@ -119,7 +119,8 @@ Each serving pod mounts its disk read-only at `/data` and runs `osrm-routed` wit
 - the image `ghcr.io/project-osrm/osrm-backend:<version>` of the **dataset**, not of the spec,
 - `--algorithm` of the **dataset**,
 - `--mmap=true` when `spec.serving.loadMode` is `mmap`,
-- your `spec.serving.extraArgs`.
+- `--threads` from `spec.serving.args.threads` or the CPU limit ([Threads](serving-pods.md#threads)),
+- your `spec.serving.args.extra`.
 
 The version and the algorithm come from the dataset because compiled OSRM data only loads with the
 engine and the algorithm that built it. During a swap, old pods keep the old values and new pods get

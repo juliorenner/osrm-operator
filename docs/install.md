@@ -136,6 +136,53 @@ The metrics are listed on [Metrics](operations/metrics.md).
 | `v0.5.0` | The upstream check asks a date again after a timeout, a network error, a 5xx or a 429, up to 3 attempts. Before, the first such answer failed the check. |
 | `v0.5.1` | A VolumeSnapshot error is waited on for up to 2 hours before the build fails. Before, the first error failed the build. |
 | `v0.6.0` | `spec.upgrade.schedule` accepts only schedules that fire at most once a month: one day of the month and `*` for the weekday, or `@monthly` / `@yearly` / `@annually` ([Schedule upgrades](tasks/scheduled-upgrades.md)). Each new date is a full download of the region, and Geofabrik blocks addresses that download too much. On a deployment that follows upstream (no `sourceDate`), a daily or weekly schedule already saved keeps working and keeps firing at its old rate until someone edits it; from then on only a monthly schedule is accepted. Other edits to the deployment, and status and scale writes, are not blocked by it (checked on Kubernetes 1.30, 1.31, 1.32, 1.33, 1.34 and 1.36). Change it to a monthly one when you upgrade. |
+| `v0.7.0` | **Breaking.** `spec.serving.extraArgs` is removed. Its replacement is `spec.serving.args.extra`, a list of `{name, value}`. A saved `extraArgs` is dropped when the new CRD is installed, and `kubectl apply` rejects a manifest that still has it. Move the flags first ([Upgrading to `v0.7.0`](#upgrading-to-v070)). New: `spec.serving.args.threads`. Unset, `--threads` is the CPU limit × 2, rounded up, at least 4; with no CPU limit it is not passed ([Threads](concepts/serving-pods.md#threads)). A deployment with a CPU limit or `extraArgs` rolls once on upgrade. |
+
+### Upgrading to `v0.7.0`
+
+Only deployments that use `spec.serving.extraArgs` need steps. Move each one to `args.extra`, one
+entry per flag:
+
+```diff
+ spec:
+   serving:
+-    extraArgs: ["--max-table-size", "8000"]
++    args:
++      extra:
++        - name: max-table-size
++          value: "8000"
+```
+
+The old CRD does not know `args`, so the edit can only be made once the new CRD is in. To avoid a
+roll without the flags in between:
+
+1. Write down each deployment's `extraArgs`.
+2. Stop the old manager:
+   `kubectl -n osrm-operator-system scale deploy/osrm-operator-controller-manager --replicas=0`
+   (the name differs with a Helm release name; `kubectl -n <namespace> get deploy`).
+3. Apply the new `OSRMDeployment` CRD. After a Helm install, render it with the release's own name
+   and values, as in [Upgrading to `v0.5.0`](#upgrading-to-v050), with `--version 0.7.0`. After an
+   `install.yaml` install:
+
+    ```bash
+    kubectl apply --server-side -f https://raw.githubusercontent.com/juliorenner/osrm-operator/v0.7.0/config/crd/bases/osrm.juliorenner_osrmdeployments.yaml
+    ```
+
+4. Set `spec.serving.args.extra` on those deployments.
+5. Upgrade the operator: `helm upgrade`, or apply the new `install.yaml`. It starts the manager
+   again. Each deployment with a CPU limit or flags rolls once.
+
+Without steps 2 and 4, the pods roll once without the flags. Until you set `args.extra`, requests
+that need a flag fail: with `max-table-size` gone, a `/table` request over 100 coordinates gets
+`TooBig`. Setting `args.extra` then rolls the pods again.
+
+How the API server treats a manifest that still has `extraArgs`, once the new CRD is in:
+
+| Client | Result |
+| --- | --- |
+| `kubectl apply` (strict, the default) | rejected: `strict decoding error: unknown field "spec.serving.extraArgs"` |
+| `kubectl apply --validate=ignore` | accepted; `extraArgs` dropped without a word |
+| a client that sets no field validation | accepted; `extraArgs` dropped |
 
 ### Upgrading to `v0.5.0`
 

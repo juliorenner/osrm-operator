@@ -1,0 +1,260 @@
+# Proposal 0012 — osrm-routed arguments: `spec.serving.args`
+
+|                          |                                                                                              |
+| ------------------------ | -------------------------------------------------------------------------------------------- |
+| **Status**               | Adopted                                                                                      |
+| **Authors**              | @juliorenner                                                                                 |
+| **Created**              | 2026-12-29                                                                                   |
+| **Supersedes (in part)** | `spec.serving.extraArgs` (shipped without a proposal; named in [proposal 0006](./0006-production-config-surface.md)) |
+| **Tracking issue**       | none yet                                                                                     |
+
+> This is the design of record for what the operator passes to `osrm-routed` as arguments. It
+> replaces `spec.serving.extraArgs`, a list of raw strings, with a typed block, and adds a thread
+> count that follows the pod's CPU limit.
+
+## Summary
+
+- **New `spec.serving.args`** with `threads` and `extra`. It **replaces `spec.serving.extraArgs`**,
+  which is removed with no deprecation period (the API is `v1alpha1`).
+- **`args.threads`** sets `--threads`. Unset, it is derived from the CPU limit: limit × 2, rounded
+  up, at least 4. With no CPU limit, no `--threads` is passed.
+- **`args.extra`** is a list of `{name, value}`. Each entry becomes one `--name=value` (or `--name`)
+  token, in order. The operator never parses a raw argument string.
+- **Names the operator sets or relies on are rejected at admission**, and so is the start of one:
+  `osrm-routed` reads `--thread` as `--threads`.
+- An edit of `args` rolls the serving pods in place. It never rebuilds or swaps the dataset.
+- No new condition, event, metric or RBAC verb.
+
+## Table of contents
+
+- [Motivation](#motivation)
+- [Goals and non-goals](#goals-and-non-goals)
+- [API](#api)
+- [Rules](#rules)
+- [Status and reporting](#status-and-reporting)
+- [The reconcile pass](#the-reconcile-pass)
+- [Contract](#contract)
+- [Compatibility and rollout](#compatibility-and-rollout)
+- [Alternatives considered](#alternatives-considered)
+- [How comparable operators do it](#how-comparable-operators-do-it)
+- [Impact on earlier proposals and the ADRs](#impact-on-earlier-proposals-and-the-adrs)
+- [Open questions and future work](#open-questions-and-future-work)
+- [Verification record](#verification-record)
+
+## Motivation
+
+- With no `--threads`, `osrm-routed` runs one thread per CPU of the **node**. It ignores the pod's
+  CPU limit, and the count changes with the node type.
+- Each thread costs memory. On a 22-CPU node a 2Gi pod was OOM-killed; with `--threads 10` it fit
+  ([measured results](../operations/measured-results.md#heap)).
+- `extraArgs` took raw strings. Guarding the operator's own flags meant matching every spelling
+  (`--port`, `-p`, `--port=`), and a shortened name (`--algo`) still got through.
+
+## Goals and non-goals
+
+Goals:
+
+- A thread count that follows the CPU limit, with no setting needed.
+- A typed way to pass any other `osrm-routed` flag.
+- Reject, at admission, every flag the operator sets or relies on.
+
+Non-goals:
+
+- The thread count of the build Job.
+- Modelling each `osrm-routed` flag as its own field.
+
+## API
+
+```yaml
+spec:
+  serving:
+    args:
+      threads: 6            # optional, minimum 1
+      extra:                # flags the API does not model, passed in order
+        - name: max-table-size
+          value: "8000"     # optional: a flag without a value
+```
+
+| Field | Rule | Rejected examples | Accepted examples |
+| --- | --- | --- | --- |
+| `args.threads` | integer, minimum 1 | `0`, `-1` | `1`, `6`, `64` |
+| `args.extra` | at most 32 entries | 33 entries | `[]`, 32 entries |
+| `extra[].name` | required, 1 to 64 characters, `^[a-z][a-z0-9-]*$` | `--max-table-size`, `max_table_size`, `Max`, `1max`, 65 characters | `max-table-size`, `verbosity`, 64 characters |
+| `extra[].name` | not a managed name, nor the start of one (table below) | `threads`, `thread`, `t`, `algo`, `memory`, `vers` | `max-table-size`, `keepalive-timeout`, `disable-feature-dataset` |
+| `extra[].value` | optional, 1 to 256 characters | `""`, 257 characters | `"8000"`, `"-1.0"`, unset |
+
+Managed names. Each group is one CEL rule on the item, with its own message:
+
+| Names | Why | Message ends with |
+| --- | --- | --- |
+| `threads` | set by the operator (`args.threads`) | `set spec.serving.args.threads instead` |
+| `algorithm` | set by the operator, from the dataset | `set spec.dataset.algorithm` |
+| `mmap`, `memory_file` | set by the operator (`loadMode`); `memory_file` is an old alias of `mmap` | `set spec.serving.loadMode` |
+| `shared-memory`, `dataset-name` | not supported: each pod loads its own copy | `each serving pod loads its own copy of the dataset` |
+| `port`, `ip` | relied on: the Service and the probes use the defaults | `the Service and the probes rely on their defaults` |
+| `base` | set by the operator: the dataset path | `the operator sets the dataset path` |
+| `trial`, `help`, `version` | they stop `osrm-routed` before it serves | `they stop osrm-routed before it serves` |
+
+`osrm-routed` parses flags with Boost.Program_options, which accepts an unambiguous start of a long
+name (`--vers` prints the version). So each rule is `!'<name>'.startsWith(self.name)`.
+
+## Rules
+
+| # | Rule | Where | Pinned by |
+| --- | --- | --- | --- |
+| 1 | `args.threads: N` gives `--threads N` | `serving.threadsArgs` | `TestThreadsArgs` |
+| 2 | `threads` unset, CPU limit set: `--threads` = limit × 2, rounded up, at least 4 | `serving.threadsForCPULimit` | `TestThreadsArgs` |
+| 3 | `threads` unset, no CPU limit (or a limit of 0): no `--threads` | `serving.servingCPULimit` | `TestThreadsArgs` |
+| 4 | Each `extra` entry is one token, `--name=value` or `--name`, in order | `serving.extraFlags` | `TestExtraFlags` |
+| 5 | Order: `osrm-routed`, extra, `--threads`, `--algorithm`, `--mmap=true`, dataset path | `serving.servingCommand` | `TestBuildServingDeploymentCommand` |
+| 6 | Every flag the code renders has an admission rule on `extra` | the CRD | `TestExtraArgRulesRejectEveryOperatorFlag` |
+| 7 | An edit of `args`, or of the CPU limit, that changes the command rolls the serving pods; no rebuild, no swap | Kubernetes, the normal serving apply | Kind, runbook section 4l |
+
+Derivation (rule 2), ratio 2, floor 4:
+
+| CPU limit | `--threads` |
+| --- | --- |
+| `250m` | 4 (0.5, floor) |
+| `1250m` | 4 (2.5 → 3, floor) |
+| `2` | 4 |
+| `2500m` | 5 |
+| `3` | 6 |
+| `96` | 192 |
+| unset or `0` | no flag (OSRM uses the node's CPU count) |
+
+Why more threads than CPUs: extra threads add concurrency, not throughput. A short request or a
+health check does not wait behind a long table request. The cost of too many is memory.
+
+Why the no-limit case passes nothing: without a limit the pod may use the whole node, which is what
+OSRM's own default assumes. The operator has no better number. The CPU request is not used (see
+[Alternatives](#alternatives-considered)).
+
+Why `extra` goes first: `--disable-feature-dataset` takes several values. Placed last, it would
+take the dataset path as one of them.
+
+## Status and reporting
+
+No new condition, reason or event. A flag `osrm-routed` rejects crash-loops the new pod. The old
+pods keep serving, and the rollout stalls as for any bad pod template (proposal 0003, 0010).
+
+## The reconcile pass
+
+No new step. Step 3 (serving) builds the command from the spec, as for `loadMode`.
+
+```mermaid
+flowchart LR
+  E[args.extra] --> X["--name=value tokens"]
+  T{args.threads set?} -- yes --> N["--threads N"]
+  T -- no --> L{CPU limit above 0?}
+  L -- yes --> D["--threads ceil(limit x 2), at least 4"]
+  L -- no --> O[no --threads]
+  X --> C[osrm-routed command]
+  N --> C
+  D --> C
+  O --> C
+```
+
+## Contract
+
+| # | Invariant |
+| --- | --- |
+| I-A1 | The operator never parses an argument string; every token it renders comes from a typed field |
+| I-A2 | No flag the operator renders, nor its start, is accepted in `extra` (`TestExtraArgRulesRejectEveryOperatorFlag`) |
+| I-A3 | A spec with no `args` and no CPU limit renders the same command as before this proposal (`TestBuildServingDeploymentCommand`, row "defaults") |
+
+Test rows:
+
+| File | Tests |
+| --- | --- |
+| `internal/serving/args_test.go` | `TestThreadsArgs`, `TestExtraFlags`, `TestExtraArgRulesRejectEveryOperatorFlag` |
+| `internal/serving/pod_spec_test.go` | `TestBuildServingDeploymentCommand` |
+| `internal/controller/osrmdeployment_api_test.go` (envtest) | each managed name and a start of it rejected with its message; malformed names, values and 33 entries rejected; `threads` 0 and -1 rejected; a full `args` block round-trips and accepts an edit; a written-out `extraArgs` is dropped |
+
+## Compatibility and rollout
+
+What the upgrade does, per deployment:
+
+| Deployment has | Command changes? | Rolls once on upgrade? |
+| --- | --- | --- |
+| a CPU limit | yes, gains `--threads` | yes |
+| `extraArgs` | yes, they are gone | yes |
+| neither | no | no |
+
+**`extraArgs` is dropped.** Once the new CRD is installed, the API server prunes the unknown field,
+also from objects already stored (seen on Kind: a stored object reads back without it). A strict
+client (`kubectl apply`, the default) rejects a manifest that still has it:
+`strict decoding error: unknown field "spec.serving.extraArgs"`. With `--validate=ignore`, or a
+client that sets no field validation, it is dropped silently (Helm, Argo CD and Flux were not
+tried). The old CRD also rejects or drops `args`, so the move cannot be made before the new CRD is
+in.
+
+To move `extraArgs` with no window where pods run without them:
+
+| Step | Do |
+| --- | --- |
+| 1 | Write down each deployment's `extraArgs`. |
+| 2 | Scale the old manager to 0, so nothing rolls with the arguments gone. |
+| 3 | Apply the new `OSRMDeployment` CRD on its own: rendered from the new chart and applied with `--field-manager=helm` after a Helm install (as in proposal 0011), or `kubectl apply --server-side -f` the CRD after an `install.yaml` install. |
+| 4 | Set `spec.serving.args.extra` on those deployments. |
+| 5 | Upgrade the operator (`helm upgrade`, or the new `install.yaml`). It starts the manager again; each affected deployment rolls once. |
+
+Without steps 2 and 4, the pods roll once without the arguments. Requests that need one fail until
+`args.extra` is set (with `max-table-size` gone, a `/table` request over 100 coordinates gets
+`TooBig`), and setting it rolls the pods again. This path was not run end to end; the `TooBig`
+answer was seen with the flag removed.
+
+## Alternatives considered
+
+| Alternative | Why not |
+| --- | --- |
+| Keep a raw string list and parse it | Parsing argv is fragile: `--port`, `-p`, `--port=`, `--por` all mean the same flag. A typed list makes each rule one name check |
+| Flat `spec.serving.threads` | Splits the `osrm-routed` arguments over two places. One `args` block holds every argument |
+| Keep `extraArgs` deprecated for a release | Two fields that both feed the command, for an alpha API with few users. The owner chose a clean break |
+| Derive threads from the CPU request when there is no limit | A request is a floor, not a ceiling: the pod may use far more, and the count would be too low under load. No flag keeps OSRM's own default |
+
+## How comparable operators do it
+
+| Operator | Field | A managed argument |
+| --- | --- | --- |
+| Prometheus Operator | `additionalArgs`, a list of `{name, value}` | the reconcile fails and an error is logged |
+| Strimzi | `config` map on the Kafka resource | ignored, with a warning in the operator log |
+| CloudNativePG | `postgresql.parameters` map | rejected by its webhook; its fixed parameters are also written last, so they win |
+
+This operator rejects at admission, like CloudNativePG: the user sees the error on `kubectl apply`,
+not later in a log.
+
+## Impact on earlier proposals and the ADRs
+
+| Document | Change |
+| --- | --- |
+| Proposal 0006 | Two rows name the `extraArgs` validation; an amendment points here. The same flags stay rejected |
+| ADR-0005 | None: shared memory and `hostIPC` stay out of reach |
+| ADR-0011 | None: the command is part of the applied pod template, as before |
+| ADR-0006 | None: no new RBAC |
+
+## Open questions and future work
+
+- **The ratio (2) and the floor (4) are provisional.** A load test will confirm them. Each is one
+  named constant in `internal/serving/args.go`.
+- **The build Job's thread count** is out of scope. The build tools also use every node CPU.
+
+## Verification record
+
+Kind (single node, 12 CPUs, Kubernetes v1.37.0), `europe/monaco`, osrm-backend v6.0.0, 2026-12-29.
+
+| Case | What happened | Result |
+| --- | --- | --- |
+| Shortened flag names | `osrm-routed --vers`, `--thread=4 --version`, `--algo=mld --version`, `--memory=/x --version` | all accepted (`v6.0.0`); `--threadz=4` is `unrecognised option` |
+| Value form | `--max-matching-radius=-1.0` and the two-token form | both accepted |
+| Stored `extraArgs`, new CRD | object created under the old CRD, then the new CRD applied | `spec.serving` reads back without `extraArgs` |
+| `extraArgs` under the new CRD | `kubectl apply`; then `--validate=ignore` | rejected (`strict decoding error: unknown field "spec.serving.extraArgs"`); dropped silently |
+| `args` under the old CRD | `kubectl apply`; then `--validate=ignore` | rejected (`unknown field "spec.serving.args"`); dropped silently |
+| Upgrade, Helm path, steps 2, 3 and 5 (no OSRMDeployment) | `main`'s chart installed with Helm v4.3; manager scaled to 0; new CRD rendered and applied with `--field-manager=helm`; `helm upgrade` to this branch's chart | no conflict; the upgrade sets the manager back to 1 replica |
+| Comparable operators | Prometheus Operator API reference (`additionalArgs`), Strimzi "Configuring" guide (Kafka `config`), CloudNativePG `postgresql_conf.md` (fixed parameters) | as in the table above |
+| Upgrade, steps 1 to 5 (kustomize install) | operator from `main` serving `extraArgs: ["--max-table-size", "8000"]` with a CPU limit of 3 (`Threads: 12`, the node's CPUs); manager scaled to 0, new CRDs, `args.extra` set, then this branch's operator | one new ReplicaSet; command `--max-table-size=8000 --threads 6`; log `Threads: 6`; no new dataset |
+| Explicit threads | `args.threads: 16` on the 12-CPU node | `--threads 16`, log `Threads: 16`: no cap at the node's CPU count |
+| No CPU limit | `args: null`, CPU limit removed | no `--threads`; log `Threads: 12`; a 120-coordinate `/table` gets `TooBig` |
+| Extra flag | `args.extra` `max-table-size: 8000`, CPU limit `2500m` | `--max-table-size=8000 --threads 5`; the same `/table` request answers `Ok` |
+| Each edit above | new ReplicaSet, old pod gone | one dataset and one compile pod throughout: no rebuild, no swap |
+| Rejected at admission | extra `threads`, `algo`, `port`; name `--max-table-size`, `max_table_size`; `threads: 0` | each rejected with its message (server dry run) |
+| RBAC | manager log after the upgrade | no `forbidden` |

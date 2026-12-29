@@ -81,7 +81,7 @@ The operator checks these again every 5 minutes. No edit is needed once the clus
   refuses it. The swap is not reverted: the old pods keep serving, and the rollout goes on by itself
   once the block is lifted. The `DatasetUpToDate` message (or `Ready`, outside a swap) relays the
   Deployment's replica failure, for example `FailedCreate: … exceeded quota …`.
-- **The pod crash-loops right away.** A flag in `spec.serving.extraArgs` may be rejected by
+- **The pod crash-loops right away.** A flag in `spec.serving.args.extra` may be rejected by
   `osrm-routed`. Read the new pod's logs and events. The serving Deployment's `Progressing`
   condition only shows that the rollout stalled.
 

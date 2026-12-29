@@ -1306,3 +1306,10 @@ of this proposal stands.
 `autoscaling.minReplicas` keeps its minimum of 1. The verification record above says
 `--replicas=0` is rejected and "scaled to zero is unreachable, so `ScalingDisabled` cannot occur".
 Both are no longer true: proposal 0009's verification record has the HPA behaviour at zero.
+
+## Amendment (2026-12-29): `extraArgs` is replaced by `args.extra`
+
+[Proposal 0012](./0012-serving-args.md) removes `spec.serving.extraArgs`. Its replacement,
+`spec.serving.args.extra`, is a list of `{name, value}`. Where this proposal says "the `extraArgs`
+validation", read the admission rules on `args.extra`: `shared-memory`, `memory_file` and the
+other flags stay rejected, and so does the start of each name. The rest of this proposal stands.

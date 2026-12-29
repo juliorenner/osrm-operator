@@ -78,6 +78,27 @@ run with no requests or limits.
 In `heap` mode `osrm-routed` loads the whole dataset into memory, so set `limits.memory` above the
 dataset's size in memory. A tight limit means OOM-killed pods.
 
+## Threads
+
+`osrm-routed` answers requests on a pool of threads. The operator sets its size with `--threads`:
+
+| Spec | `--threads` |
+| --- | --- |
+| `spec.serving.args.threads: N` | `N` |
+| No `threads`, a CPU limit (`resources.limits.cpu`) | the CPU limit × 2, rounded up, at least 4. Limit `250m` gives 4, `2500m` gives 5, `3` gives 6. |
+| No `threads`, no CPU limit | not passed. `osrm-routed` then runs one thread per CPU of the **node**. |
+
+- **Why more threads than CPUs.** Extra threads add concurrency, not throughput. A short request
+  or a health check does not wait behind a long `/table` request.
+- **The cost is memory.** Each thread costs memory. On a 22-CPU node with no
+  thread count, a 2Gi pod was OOM-killed; with `--threads 10` it fit
+  ([Measured results](../operations/measured-results.md#heap)).
+- **With no CPU limit** the count follows the node, not the pod. It changes when the pod lands on a
+  bigger or smaller node. Set a CPU limit or `threads` to make it fixed.
+- The ratio 2 and the floor 4 are provisional: a load test will confirm them.
+- An edit of `threads`, or of the CPU limit, rolls the serving pods. It never rebuilds or swaps
+  the dataset.
+
 ## Security
 
 Every serving pod runs as user and group `65532`, non-root, with the `RuntimeDefault` seccomp

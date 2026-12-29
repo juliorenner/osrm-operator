@@ -423,6 +423,52 @@ _Appears in:_
 | `algorithm` _string_ | Algorithm is the routing algorithm the served dataset was compiled for —<br />the effective value, which lags spec.dataset.algorithm through a swap. |  | Optional <br /> |
 
 
+### ServingArgsSpec
+
+
+
+ServingArgsSpec holds the osrm-routed arguments of the serving pods.
+
+
+
+
+
+_Appears in:_
+- [ServingSpec](#servingspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `threads` _integer_ | Threads is how many threads osrm-routed runs to answer requests. When<br />unset and spec.serving.resources.limits.cpu is set, it is twice the CPU<br />limit, rounded up, and at least 4. When unset and there is no CPU limit,<br />no thread count is passed, and osrm-routed runs one thread per CPU of<br />the node: that count ignores the pod's share of the node and changes<br />with the node type. More threads than CPUs add concurrency, not<br />throughput: a short request or a health check does not wait behind a<br />long one. Each thread costs some memory. |  | Minimum: 1 <br />Optional <br /> |
+| `extra` _[ServingExtraArg](#servingextraarg) array_ | Extra are osrm-routed flags this API does not model, passed in order,<br />before the flags the operator sets. Each entry is one flag: its long<br />name without the leading dashes, and an optional value. For example<br />\{name: max-table-size, value: "8000"\} raises the default cap of 100<br />coordinates per table request. osrm-routed reads the start of a flag<br />name as that flag, so a name that is the start of a flag the operator<br />sets or relies on is rejected too. A flag osrm-routed rejects leaves<br />the new pod crash-looping while the old pods keep serving; the cause is<br />in the new pod's log. |  | MaxItems: 32 <br />Optional <br />Rule: name must not be threads or the start of it: set spec.serving.args.threads instead <br />Rule: name must not be algorithm or the start of it: the algorithm comes from the dataset, set spec.dataset.algorithm <br />Rule: name must not be mmap or memory_file or the start of either: set spec.serving.loadMode <br />Rule: name must not be shared-memory or dataset-name or the start of either: each serving pod loads its own copy of the dataset <br />Rule: name must not be port or ip or the start of either: the Service and the probes rely on their defaults <br />Rule: name must not be base or the start of it: the operator sets the dataset path <br />Rule: name must not be trial, help or version or the start of one: they stop osrm-routed before it serves <br /> |
+
+
+### ServingExtraArg
+
+
+
+ServingExtraArg is one osrm-routed flag, passed as --name=value, or as
+--name when it has no value.
+
+
+
+_Rules:_
+- name must not be threads or the start of it: set spec.serving.args.threads instead
+- name must not be algorithm or the start of it: the algorithm comes from the dataset, set spec.dataset.algorithm
+- name must not be mmap or memory_file or the start of either: set spec.serving.loadMode
+- name must not be shared-memory or dataset-name or the start of either: each serving pod loads its own copy of the dataset
+- name must not be port or ip or the start of either: the Service and the probes rely on their defaults
+- name must not be base or the start of it: the operator sets the dataset path
+- name must not be trial, help or version or the start of one: they stop osrm-routed before it serves
+
+_Appears in:_
+- [ServingArgsSpec](#servingargsspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name is the flag's long name without the leading dashes, for example<br />max-table-size: lowercase letters, digits and dashes, starting with a<br />letter. |  | MaxLength: 64 <br />MinLength: 1 <br />Pattern: <code>^&#91;a-z&#93;&#91;a-z0-9-&#93;&#42;$</code> <br />**Required** <br /> |
+| `value` _string_ | Value is the flag's value. Leave it unset for a flag that takes none. |  | MaxLength: 256 <br />MinLength: 1 <br />Optional <br /> |
+
+
 ### ServingProbeSpec
 
 
@@ -513,7 +559,7 @@ _Appears in:_
 | `priorityClassName` _string_ | PriorityClassName is the PriorityClass the serving pods run under, with<br />standard pod priority semantics. The class itself is the cluster's to<br />define: a name no PriorityClass matches is rejected when the pod is<br />created, which leaves the deployment stuck without a pod. |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: <code>^&#91;a-z0-9&#93;(&#91;-a-z0-9&#93;&#42;&#91;a-z0-9&#93;)?(&#92;.&#91;a-z0-9&#93;(&#91;-a-z0-9&#93;&#42;&#91;a-z0-9&#93;)?)&#42;$</code> <br />Optional <br /> |
 | `resources` _[ComputeResources](#computeresources)_ | Resources sets CPU and memory requests and limits for the serving<br />pods. Serving config, like nodeSelector: an edit rolls the serving<br />Deployment in place, never a rebuild or dataset swap. When unset,<br />the serving containers run without requests or limits. |  | Optional <br />Rule: cpu request must not exceed cpu limit <br />Rule: memory request must not exceed memory limit <br /> |
 | `loadMode` _string_ | LoadMode is how osrm-routed holds the dataset: "heap" (the default)<br />loads it into process memory; "mmap" maps the data files instead, so<br />committed memory drops to the page cache the kernel keeps, which is<br />reclaimable under pressure at the cost of paging. Serving config, like<br />replicas: an edit rolls the serving Deployment in place, never a rebuild<br />or dataset swap. mmap needs osrm-backend v5.23.0 or newer and keeps the<br />backing disk in the hot path for the life of the pod, so pair it with an<br />SSD-class storage class — chosen at creation, since spec.storage is<br />immutable. | heap | Enum: [heap mmap] <br />Optional <br /> |
-| `extraArgs` _string array_ | ExtraArgs are additional osrm-routed command-line arguments, passed<br />through as given (for example ["--max-table-size", "8000"] to raise the<br />default cap of 100 coordinates per table request). They are placed<br />before the arguments the operator sets itself, and the flags the<br />operator owns are rejected: the algorithm and load mode come from the<br />dataset and loadMode, shared memory is not supported, and the port,<br />bind address and dataset path are what the Service and probes rely on.<br />Serving config, like loadMode: an edit rolls the serving Deployment in<br />place. An argument osrm-routed rejects leaves the new pod crash-looping<br />while the old pods keep serving; the cause is on the serving<br />Deployment's Progressing condition. |  | MaxItems: 32 <br />items:MaxLength: 256 <br />Optional <br />Rule: extraArgs must not set an argument the operator owns (algorithm, mmap/memory_file, shared-memory, dataset-name, port, ip, trial, help, version) or a dataset path <br /> |
+| `args` _[ServingArgsSpec](#servingargsspec)_ | Args holds what the operator passes to osrm-routed as arguments: the<br />thread count, and any flag this API does not model. Serving config,<br />like loadMode: an edit rolls the serving Deployment in place, never a<br />rebuild or dataset swap. |  | Optional <br /> |
 | `probes` _[ServingProbesSpec](#servingprobesspec)_ | Probes tunes the health checks of the serving pods. Every field is<br />optional, and an unset field keeps its default. |  | Optional <br /> |
 
 
