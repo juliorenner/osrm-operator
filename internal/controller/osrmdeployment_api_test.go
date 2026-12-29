@@ -490,9 +490,8 @@ var _ = Describe("OSRMDeployment Controller", func() {
 					{Name: "max-nearest-size", Value: "1000"},
 					{Name: "max-alternatives", Value: "5"},
 					{Name: "max-matching-radius", Value: "-1.0"},
-					// Starts shared with max-trip-size: osrm-routed refuses them
-					// as ambiguous, so admission must not read them as
-					// max-table-size.
+					// Neither reads as max-table-size: osrm-routed refuses max-t as
+					// ambiguous, and max-tr can only mean max-trip-size.
 					{Name: "max-t", Value: "1000"},
 					{Name: "max-tr", Value: "1000"},
 					{Name: "verbosity", Value: "WARNING"},
