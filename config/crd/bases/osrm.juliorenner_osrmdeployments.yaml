@@ -1254,7 +1254,8 @@ spec:
                   args:
                     description: |-
                       Args holds what the operator passes to osrm-routed as arguments: the
-                      thread count, and any flag this API does not model. Serving config,
+                      thread count (threads), the table size (maxTableSize), and any flag
+                      this API does not model (extra). Serving config,
                       like loadMode: an edit rolls the serving Deployment in place, never a
                       rebuild or dataset swap.
                     properties:
@@ -1265,8 +1266,8 @@ spec:
                           name without the leading dashes, and an optional value. For example
                           {name: max-matching-size, value: "1000"} raises the default cap of 100
                           coordinates per match request. osrm-routed reads the start of a flag
-                          name as that flag, so a name that is the start of a flag the operator
-                          sets or relies on is rejected too. A flag that takes several values
+                          name as that flag, so a name osrm-routed would read as a flag the
+                          operator sets or relies on is rejected too. A flag that takes several values
                           takes one entry per value; any other flag given twice stops the new pod
                           from starting. A flag osrm-routed rejects leaves the new pod
                           crash-looping while the old pods keep serving; the cause is in the new

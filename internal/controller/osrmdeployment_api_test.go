@@ -490,6 +490,11 @@ var _ = Describe("OSRMDeployment Controller", func() {
 					{Name: "max-nearest-size", Value: "1000"},
 					{Name: "max-alternatives", Value: "5"},
 					{Name: "max-matching-radius", Value: "-1.0"},
+					// Starts shared with max-trip-size: osrm-routed refuses them
+					// as ambiguous, so admission must not read them as
+					// max-table-size.
+					{Name: "max-t", Value: "1000"},
+					{Name: "max-tr", Value: "1000"},
 					{Name: "verbosity", Value: "WARNING"},
 					{Name: "keepalive-timeout", Value: "10"},
 					// A list flag takes one entry per value, so a name may repeat.

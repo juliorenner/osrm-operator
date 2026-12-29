@@ -97,8 +97,9 @@ ready within that time), the swap is reverted ([Recover from a failed swap](../t
 `osrm-routed` caps the coordinates of one request, 100 by default for `/table`, `/trip` and
 `/match`. A `/table` request over the cap gets `TooBig`: raise `spec.serving.args.maxTableSize`
 ([Table size](../concepts/load-modes-and-algorithm.md#table-size)). For the other caps, pass the
-flag in `spec.serving.args.extra`, for example `max-matching-size` for `/match`. Either edit rolls
-the serving pods, with no rebuild.
+flag in `spec.serving.args.extra`, with a value: `{name: max-matching-size, value: "1000"}` for
+`/match`, `{name: max-trip-size, value: "1000"}` for `/trip`. Either edit rolls the serving pods,
+with no rebuild.
 
 ## An upstream check failed
 

@@ -22,8 +22,8 @@
   100 coordinates stays. No derivation.
 - **`args.extra`** is a list of `{name, value}`. Each entry becomes one `--name=value` (or `--name`)
   token, in order. The operator never parses a raw argument string.
-- **Names the operator sets or relies on are rejected at admission**, and so is the start of one:
-  `osrm-routed` reads `--thread` as `--threads`.
+- **Names the operator sets or relies on are rejected at admission**, and so is any name
+  `osrm-routed` would read as one of them: it reads `--thread` as `--threads`.
 - An edit of `args` rolls the serving pods in place. It never rebuilds or swaps the dataset.
 - No new condition, event, metric or RBAC verb.
 
@@ -85,7 +85,7 @@ spec:
 | `args.maxTableSize` | integer, minimum 1 | `0`, `-1` | `8000`, unset |
 | `args.extra` | at most 32 entries | 33 entries | `[]`, 32 entries |
 | `extra[].name` | required, 1 to 64 characters, `^[a-z][a-z0-9-]*$` | `--max-matching-size`, `max_matching_size`, `memory_file`, `Max`, `1max`, 65 characters | `max-matching-size`, `verbosity`, 64 characters |
-| `extra[].name` | not a managed name, nor the start of one (table below) | `threads`, `thread`, `t`, `max-table-size`, `max-ta`, `algo`, `memory`, `vers` | the six other `max-*` limits, `keepalive-timeout`, `disable-feature-dataset` (also twice) |
+| `extra[].name` | not a managed name, nor a name `osrm-routed` would read as one (table below) | `threads`, `thread`, `t`, `max-table-size`, `max-ta`, `algo`, `memory`, `vers` | the six other `max-*` limits, `keepalive-timeout`, `disable-feature-dataset` (also twice) |
 | `extra[].value` | optional, 1 to 256 characters | `""`, 257 characters | `"8000"`, `"-1.0"`, unset |
 
 Managed names. Each group is one CEL rule on the item, with its own message:
@@ -318,6 +318,6 @@ that entry.
 | Ambiguous starts, parser **(maxTableSize)** | `osrm-routed --max-table=8000 --version`, `--max-ta=8000`; `--max-t=8000`, `--max-=8000`, `--ma=8000` | the first two parse (`v6.0.0`); the others fail: `option '--max-t=8000' is ambiguous and matches '--max-table-size', and '--max-trip-size'`, and for `max-`, `max`, `ma` all seven `max-*` flags |
 | Upgrade, `install.yaml`, steps 1 to 5 **(maxTableSize)** | `v0.6.0` release `install.yaml`, `extraArgs: ["--max-table-size", "8000", "--threads", "10"]`, CPU limit 3; step 1 listed `default/routing ["--max-table-size","8000","--threads","10"]`; manager scaled to 0; new CRD (`extraArgs` then read empty); at step 4 the edited manifest (`args: {threads: 10, maxTableSize: 8000}`) applied with strict `kubectl apply`; then the new `install.yaml` with `kubectl apply -f` | no roll until step 5; one roll after it; command `--threads 10 --max-table-size 8000`, log `Threads: 10`, 120-coordinate `/table` `Ok`; one dataset, one compile pod |
 | Table size **(maxTableSize)** | `maxTableSize` removed, then set to `8000` | `--max-table-size` gone and the `/table` request gets `TooBig` (`Too many table coordinates`); back on the command and `Ok` |
-| Extra names **(maxTableSize)** | server dry run of `extra` `max-table-size`, `max-table`, `max-ta`; `max-t` and the five other limits; `maxTableSize: 0` | the first three rejected: `name must not be max-table-size or a start of it from max-ta on: set spec.serving.args.maxTableSize instead`; the rest accepted; `0`: `should be greater than or equal to 1` |
+| Extra names **(maxTableSize)** | server dry run of `extra` `max-table-size`, `max-table`, `max-ta`; `max-t` and the five other limits besides `max-matching-size`; `maxTableSize: 0` | the first three rejected: `name must not be max-table-size or a start of it from max-ta on: set spec.serving.args.maxTableSize instead`; the rest accepted; `0`: `should be greater than or equal to 1` |
 | Sibling flag **(maxTableSize)** | `extra` `max-matching-size: 1000` | command `--max-matching-size=1000 --threads 10 --max-table-size 8000 --algorithm ch ...`; `/table` still `Ok`; no rebuild |
 | RBAC **(maxTableSize)** | manager log at the end | no `forbidden` |

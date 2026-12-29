@@ -159,8 +159,8 @@ Only deployments that use `spec.serving.extraArgs` need steps. Each flag moves t
 | `"--max-matching-size", "1000"` (two items) | one entry: `{name: max-matching-size, value: "1000"}` |
 | `"--max-matching-size=1000"` | the same one entry |
 | a short flag, such as `"-l", "WARNING"` | the long name: `{name: verbosity, value: WARNING}` |
-| `"--threads", "10"` or `"-t", "10"` | `args.threads: 10`. `extra` rejects `threads` |
-| `"--max-table-size", "8000"` | `args.maxTableSize: 8000`. `extra` rejects `max-table-size` |
+| `"--threads", "10"`, `"--threads=10"` or `"-t", "10"` | `args.threads: 10`. `extra` rejects `threads` |
+| `"--max-table-size", "8000"` or `"--max-table-size=8000"` | `args.maxTableSize: 8000`. `extra` rejects `max-table-size` |
 | a flag with several values after it | one entry per value, same name ([Extra osrm-routed flags](concepts/load-modes-and-algorithm.md#extra-osrm-routed-flags)) |
 
 A dropped `--threads` is not an error: the count goes back to the CPU limit × 2 (at least 4), or,
